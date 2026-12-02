@@ -18,11 +18,13 @@ from .exceptions import (
     ERR_NOT_FOUND,
     ERR_QUOTA_EXCEEDED,
     ERR_RATE_LIMITED,
+    ERR_RISK_CHALLENGED,
     ERR_UPSTREAM_ERROR,
     AuthError,
     NotFoundError,
     QuotaExceededError,
     RateLimitedError,
+    RiskChallengedError,
     RpcError,
     ValidationError,
 )
@@ -127,10 +129,15 @@ _PUBLIC_ERROR_NAME_TO_CODE: dict[str, int] = {
     name: code for code, name in PUBLIC_ERROR_CODE_MAP.items()
 }
 _QUOTA_PUBLIC_CODES: frozenset[int] = frozenset({2, 32, 34, 48, 57, 70, 71})
-_RATE_LIMIT_PUBLIC_CODES: frozenset[int] = frozenset({3, 4, 5, 9, 28, 49, 50, 51})
+_RISK_CHALLENGED_PUBLIC_CODES: frozenset[int] = frozenset({49, 50, 76})
+_RATE_LIMIT_PUBLIC_CODES: frozenset[int] = frozenset({3, 4, 5, 9, 28, 51})
 _UPSTREAM_PUBLIC_CODES: frozenset[int] = frozenset({0, 27, 35, 42, 54, 58, 72})
 _INVALID_INPUT_PUBLIC_CODES: frozenset[int] = frozenset(
-    set(PUBLIC_ERROR_CODE_MAP) - _QUOTA_PUBLIC_CODES - _RATE_LIMIT_PUBLIC_CODES - _UPSTREAM_PUBLIC_CODES
+    set(PUBLIC_ERROR_CODE_MAP)
+    - _QUOTA_PUBLIC_CODES
+    - _RISK_CHALLENGED_PUBLIC_CODES
+    - _RATE_LIMIT_PUBLIC_CODES
+    - _UPSTREAM_PUBLIC_CODES
 )
 
 
@@ -275,6 +282,12 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
 
     # 1. Decode explicit Google Flow `PublicAitkError` (`_.pta`) first (authoritative when present)
     if pub_code is not None:
+        if pub_code in _RISK_CHALLENGED_PUBLIC_CODES:
+            return RiskChallengedError(
+                f"Google Flow blocked automated request due to unusual activity or risk policy ({rpc_id}, {pub_name}). "
+                f"Stop automated retries and verify or cool down the session in a normal browser: {detail}",
+                details=base_details,
+            )
         if pub_code in _QUOTA_PUBLIC_CODES:
             return QuotaExceededError(
                 f"Google Flow quota or AI credits exhausted ({rpc_id}, {pub_name}): {detail}",
@@ -305,6 +318,11 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     if code == 5 or "not_found" in low or "not found" in low:
         return NotFoundError(
             f"Requested Google Flow resource not found ({rpc_id}): {text}",
+            details=base_details,
+        )
+    if any(k in low for k in ("unusual_activity", "user_banned")):
+        return RiskChallengedError(
+            f"Google Flow blocked automated request due to unusual activity or risk policy ({rpc_id}): {text}",
             details=base_details,
         )
     if code == 8:
@@ -339,7 +357,6 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
             "requests_throttled",
             "stream_error_rate_limit",
             "too_much_traffic",
-            "unusual_activity",
         )
     ):
         return RateLimitedError(

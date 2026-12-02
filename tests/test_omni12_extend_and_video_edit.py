@@ -28,7 +28,9 @@ from gflow.client import FlowClient
 from gflow.exceptions import (
     ERR_INVALID_INPUT,
     ERR_RATE_LIMITED,
+    ERR_RISK_CHALLENGED,
     RateLimitedError,
+    RiskChallengedError,
     ValidationError,
 )
 from gflow.mcp._filelink import FileLinkSigner, FileTransferConfig
@@ -342,9 +344,9 @@ def test_error_info_public_error_name_classification() -> None:
         7,
         [7, None, [["type.googleapis.com/google.rpc.ErrorInfo", ["PUBLIC_ERROR_UNUSUAL_ACTIVITY"]]]],
     )
-    assert isinstance(err_unusual, RateLimitedError)
-    assert err_unusual.error_code == ERR_RATE_LIMITED
-    assert err_unusual.retriable is True
+    assert isinstance(err_unusual, RiskChallengedError)
+    assert err_unusual.error_code == ERR_RISK_CHALLENGED
+    assert err_unusual.retriable is False
 
     err_dur = _classify_rpc_error(
         "jIps6",

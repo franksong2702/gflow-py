@@ -21,7 +21,7 @@ from ..auth import (
     login_via_browser,
 )
 from ..client import FlowClient
-from ..exceptions import GFlowError
+from ..exceptions import GFlowError, ValidationError
 from ..paths import (
     get_active_profile,
     list_profiles,
@@ -56,9 +56,14 @@ def _emit_json(payload: Any) -> None:
 
 
 def _run(coro: Any) -> Any:
+    ctx = click.get_current_context(silent=True)
+    as_json = bool(getattr(getattr(ctx, "obj", None), "as_json", False))
     try:
         return asyncio.run(coro)
     except GFlowError as exc:
+        if as_json:
+            _emit_json(exc.to_error_payload())
+            sys.exit(2)
         err_console.print(f"[bold red]Error:[/bold red] {exc}")
         sys.exit(2)
 
@@ -402,21 +407,30 @@ def cmd_media(state: CliState, project: str | None, media_type: str) -> None:
 
 
 @cli.command("upload")
-@click.argument("image_path", type=click.Path(exists=True))
+@click.argument("image_paths", nargs=-1, required=True, type=click.Path(exists=True))
 @click.option("-P", "--project", default=None, help="Project ID (default: active project).")
 @click.pass_obj
-def cmd_upload(state: CliState, image_path: str, project: str | None) -> None:
-    """Upload a local reference/frame image into a Google Flow project."""
-    async def _do() -> dict[str, Any]:
+def cmd_upload(state: CliState, image_paths: tuple[str, ...], project: str | None) -> None:
+    """Upload one or more local reference/frame images in a single warm browser session."""
+    async def _do() -> list[dict[str, Any]]:
         async with state.make_client() as client:
-            item = await client.upload_image(project, image_path)
-            return item.to_dict()
+            if len(image_paths) == 1:
+                item = await client.upload_image(project, image_paths[0])
+                return [item.to_dict()]
+            items = await client.upload_images(project, list(image_paths))
+            return [it.to_dict() for it in items]
 
     data = _run(_do())
     if state.as_json:
-        _emit_json(data)
+        _emit_json(data[0] if len(data) == 1 else data)
         return
-    console.print(f"[bold green]Uploaded image![/bold green] Media ID: [cyan]{data['id']}[/cyan]")
+    if len(data) == 1:
+        console.print(f"[bold green]Uploaded image![/bold green] Media ID: [cyan]{data[0]['id']}[/cyan]")
+    else:
+        for idx, entry in enumerate(data, start=1):
+            console.print(
+                f"[bold green]Uploaded image [{idx}/{len(data)}]![/bold green] Media ID: [cyan]{entry['id']}[/cyan]"
+            )
 
 
 @cli.command("upload-video")
@@ -1050,6 +1064,275 @@ def cmd_scene_export(state: CliState, scene_id: str, project: str | None, output
         _emit_json(data)
         return
     console.print(f"[bold green]Exported Scene MP4![/bold green] Saved to: {data['saved_path']}")
+
+
+# ── Single-Session Batch Pipeline Command ────────────────────────────────────
+
+
+def _resolve_batch_var(value: Any, step_vars: dict[str, str], prev_id: str | None) -> Any:
+    """Resolve ``$step_id``, ``${step_id}``, or ``$prev`` placeholders in batch step fields."""
+    if isinstance(value, list):
+        return [_resolve_batch_var(v, step_vars, prev_id) for v in value]
+    if not isinstance(value, str) or not value.startswith("$"):
+        return value
+    token = value[2:-1].strip() if (value.startswith("${") and value.endswith("}")) else value[1:].strip()
+    if token == "prev":
+        if not prev_id:
+            raise ValidationError("Batch step referenced '$prev' before any prior step produced an ID.")
+        return prev_id
+    if token not in step_vars:
+        known = ", ".join(sorted(step_vars)) or "none"
+        raise ValidationError(f"Unknown batch step variable {value!r} (defined step_ids: {known}).")
+    return step_vars[token]
+
+
+@cli.command("batch")
+@click.argument("manifest_path")
+@click.option("-P", "--project", default=None, help="Default Project ID (overrides active project unless manifest sets one).")
+@click.pass_obj
+def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
+    """Execute multiple uploads and chained generations sequentially in ONE warm browser session.
+
+    Pass a JSON manifest file path (or '-' for stdin) containing ``{"steps": [...]}``.
+    Steps can set ``"step_id": "kf1"`` and later steps can reference ``"$kf1"`` or ``"$prev"``
+    in ``base_image``, ``start_frame``, ``end_frame``, ``refs``, or ``video_media_id``.
+    """
+    prof = get_active_profile(state.profile)
+
+    async def _do() -> dict[str, Any]:
+        try:
+            raw_text = (
+                sys.stdin.read()
+                if manifest_path.strip() == "-"
+                else Path(manifest_path).expanduser().read_text(encoding="utf-8")
+            )
+            manifest = json.loads(raw_text)
+        except (OSError, ValueError) as exc:
+            raise ValidationError(f"Invalid batch manifest {manifest_path!r}: {exc}") from exc
+
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("steps"), list) or not manifest["steps"]:
+            raise ValidationError("Batch manifest must be a JSON object with a non-empty 'steps' list.")
+
+        steps: list[Any] = manifest["steps"]
+        step_vars: dict[str, str] = {}
+        step_results: list[dict[str, Any]] = []
+        prev_id: str | None = None
+        current_pid: str | None = manifest.get("project_id") or project
+
+        async with state.make_client() as client:
+            if manifest.get("create_project"):
+                proj = await client.create_project(str(manifest["create_project"]))
+                current_pid = proj.id
+                if manifest.get("use_project"):
+                    ctx = load_context(prof)
+                    ctx["project_id"] = proj.id
+                    ctx["project_title"] = proj.title
+                    save_context(ctx, prof)
+
+            for idx, step in enumerate(steps):
+                if not isinstance(step, dict) or not isinstance(step.get("op"), str):
+                    raise ValidationError(f"Batch step #{idx} must be an object with a string 'op' field.")
+                op = step["op"].strip().lower().replace("-", "_")
+                step_id = str(step["step_id"]).strip() if step.get("step_id") else None
+                eff_pid = _resolve_batch_var(step.get("project_id"), step_vars, prev_id) or current_pid
+
+                try:
+                    if op == "create_project":
+                        proj = await client.create_project(str(step.get("title") or "Untitled project"))
+                        current_pid = proj.id
+                        if step.get("use"):
+                            ctx = load_context(prof)
+                            ctx["project_id"] = proj.id
+                            ctx["project_title"] = proj.title
+                            save_context(ctx, prof)
+                        produced_id: str | None = proj.id
+                        entry: dict[str, Any] = {"index": idx, "op": op, "step_id": step_id, "project": proj.to_dict()}
+                    elif op in ("upload", "upload_image"):
+                        if "paths" in step:
+                            paths = step["paths"]
+                            if not isinstance(paths, list) or not paths:
+                                raise ValidationError(f"Step #{idx} ({op}): 'paths' must be a non-empty list.")
+                            items = await client.upload_images(eff_pid, paths)
+                            produced_id = items[0].id
+                            entry = {
+                                "index": idx,
+                                "op": op,
+                                "step_id": step_id,
+                                "media_id": produced_id,
+                                "items": [it.to_dict() for it in items],
+                            }
+                        else:
+                            p = step.get("path") or step.get("file_path")
+                            if not p:
+                                raise ValidationError(f"Step #{idx} ({op}): missing 'path' or 'paths'.")
+                            it = await client.upload_image(eff_pid, str(p))
+                            produced_id = it.id
+                            entry = {"index": idx, "op": op, "step_id": step_id, "media_id": it.id, "item": it.to_dict()}
+                    elif op == "upload_video":
+                        p = step.get("path") or step.get("file_path")
+                        if not p:
+                            raise ValidationError(f"Step #{idx} ({op}): missing 'path'.")
+                        it = await client.upload_video(
+                            eff_pid,
+                            str(p),
+                            trim_start_seconds=step.get("trim_start"),
+                            trim_end_seconds=step.get("trim_end"),
+                            wait=bool(step.get("wait", True)),
+                        )
+                        produced_id = it.id
+                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": it.id, "item": it.to_dict()}
+                    elif op == "generate_image":
+                        refs_raw = step.get("refs", step.get("references"))
+                        refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
+                        base_resolved = _resolve_batch_var(step.get("base_image"), step_vars, prev_id)
+                        items = await client.generate_image(
+                            eff_pid,
+                            str(step.get("prompt") or ""),
+                            model=str(step.get("model") or "pro"),
+                            aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
+                            count=int(step.get("count", 1)),
+                            references=refs_resolved,
+                            base_image=base_resolved,
+                            seed=step.get("seed"),
+                            wait=bool(step.get("wait", True)),
+                        )
+                        out_items: list[dict[str, Any]] = []
+                        for it in items:
+                            d = it.to_dict()
+                            if step.get("download") and it.download_url:
+                                saved = await client.download_media(it, output_path=step.get("output"))
+                                d["saved_path"] = str(saved)
+                            out_items.append(d)
+                        produced_id = items[0].id if items else None
+                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
+                    elif op == "generate_video":
+                        refs_raw = step.get("refs", step.get("references"))
+                        refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
+                        sf = _resolve_batch_var(step.get("start_frame"), step_vars, prev_id)
+                        ef = _resolve_batch_var(step.get("end_frame"), step_vars, prev_id)
+                        items = await client.generate_video(
+                            eff_pid,
+                            str(step.get("prompt") or ""),
+                            model=str(step.get("model") or "fast"),
+                            aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
+                            resolution=str(step.get("resolution") or "720p"),
+                            duration_seconds=int(step.get("duration") or step.get("duration_seconds") or 8),
+                            count=int(step.get("count", 1)),
+                            start_frame=sf,
+                            end_frame=ef,
+                            references=refs_resolved,
+                            scene_id=_resolve_batch_var(step.get("scene_id"), step_vars, prev_id),
+                            seed=step.get("seed"),
+                            wait=bool(step.get("wait", True)),
+                        )
+                        out_items = []
+                        for it in items:
+                            d = it.to_dict()
+                            if step.get("download") and it.download_url:
+                                saved = await client.download_media(it, output_path=step.get("output"))
+                                d["saved_path"] = str(saved)
+                            out_items.append(d)
+                        produced_id = items[0].id if items else None
+                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
+                    elif op == "frame_save":
+                        vid_id = _resolve_batch_var(step.get("video_media_id"), step_vars, prev_id)
+                        if not vid_id:
+                            raise ValidationError(f"Step #{idx} (frame_save): missing 'video_media_id'.")
+                        ts = float(step.get("at", step.get("timestamp", 0.0)))
+                        it = await client.save_video_frame(eff_pid, str(vid_id), ts)
+                        produced_id = it.id
+                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": it.id, "item": it.to_dict()}
+                    elif op in ("extend", "extend_video"):
+                        vid_id = _resolve_batch_var(step.get("video_media_id"), step_vars, prev_id)
+                        if not vid_id:
+                            raise ValidationError(f"Step #{idx} ({op}): missing 'video_media_id'.")
+                        refs_raw = step.get("refs", step.get("references"))
+                        refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
+                        items = await client.extend_video(
+                            eff_pid,
+                            str(vid_id),
+                            str(step.get("prompt") or ""),
+                            model=str(step.get("model") or "fast"),
+                            aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
+                            resolution=str(step.get("resolution") or "720p"),
+                            duration_seconds=int(step.get("duration") or step.get("duration_seconds") or 8),
+                            references=refs_resolved,
+                            wait=bool(step.get("wait", True)),
+                        )
+                        out_items = []
+                        for it in items:
+                            d = it.to_dict()
+                            if step.get("download") and it.download_url:
+                                saved = await client.download_media(it, output_path=step.get("output"))
+                                d["saved_path"] = str(saved)
+                            out_items.append(d)
+                        produced_id = items[0].id if items else None
+                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
+                    elif op in ("edit", "edit_video"):
+                        vid_src = _resolve_batch_var(step.get("video") or step.get("video_media_id"), step_vars, prev_id)
+                        if not vid_src:
+                            raise ValidationError(f"Step #{idx} ({op}): missing 'video' or 'video_media_id'.")
+                        refs_raw = step.get("refs", step.get("references"))
+                        refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
+                        items = await client.edit_video(
+                            eff_pid,
+                            str(vid_src),
+                            str(step.get("prompt") or ""),
+                            model=str(step.get("model") or "omni"),
+                            aspect_ratio=step.get("aspect") or step.get("aspect_ratio"),
+                            resolution=str(step.get("resolution") or "720p"),
+                            start_time_seconds=step.get("start_time_seconds"),
+                            end_time_seconds=step.get("end_time_seconds"),
+                            references=refs_resolved,
+                            seed=step.get("seed"),
+                            wait=bool(step.get("wait", True)),
+                        )
+                        out_items = []
+                        for it in items:
+                            d = it.to_dict()
+                            if step.get("download") and it.download_url:
+                                saved = await client.download_media(it, output_path=step.get("output"))
+                                d["saved_path"] = str(saved)
+                            out_items.append(d)
+                        produced_id = items[0].id if items else None
+                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
+                    else:
+                        raise ValidationError(
+                            f"Unsupported batch op {op!r} at step #{idx}. Supported: create_project, upload, "
+                            "upload_video, generate_image, generate_video, frame_save, extend_video, edit_video."
+                        )
+                except GFlowError as exc:
+                    exc.details = {
+                        **exc.details,
+                        "failed_step_index": idx,
+                        "failed_step_id": step_id,
+                        "step_ids": dict(step_vars),
+                        "completed_steps": list(step_results),
+                    }
+                    raise
+
+                if produced_id:
+                    prev_id = produced_id
+                    if step_id:
+                        step_vars[step_id] = produced_id
+                step_results.append(entry)
+
+        return {
+            "ok": True,
+            "project_id": current_pid,
+            "step_ids": step_vars,
+            "results": step_results,
+        }
+
+    result = _run(_do())
+    if state.as_json:
+        _emit_json(result)
+        return
+    console.print(f"[bold green]Batch completed![/bold green] ({len(result['results'])} steps)")
+    for row in result["results"]:
+        sid_label = f" [{row['step_id']}]" if row.get("step_id") else ""
+        mid_label = f" -> [cyan]{row.get('media_id') or row.get('project', {}).get('id', '-')}[/cyan]"
+        console.print(f"  #{row['index']} {row['op']}{sid_label}{mid_label}")
 
 
 # ── Profile, Skill & MCP Installer Commands ──────────────────────────────────

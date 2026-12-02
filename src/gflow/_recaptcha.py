@@ -6,7 +6,9 @@ import asyncio
 from collections.abc import Callable
 import json
 import logging
+import os
 import random
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,22 @@ from .exceptions import (
 )
 
 logger = logging.getLogger(__name__)
+
+MUTATION_INTERVAL_ENV = "GFLOW_MIN_MUTATION_INTERVAL"
+DEFAULT_MIN_MUTATION_INTERVAL_SECONDS = 3.0
+DEFAULT_MUTATION_JITTER_SECONDS = 0.6
+
+
+def _resolve_min_mutation_interval(explicit: float | None) -> float:
+    if explicit is not None:
+        return max(0.0, float(explicit))
+    raw = (os.environ.get(MUTATION_INTERVAL_ENV) or "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return DEFAULT_MIN_MUTATION_INTERVAL_SECONDS
 
 
 def _load_playwright_storage_state(storage_state_path: Path) -> dict[str, Any]:
@@ -94,10 +112,13 @@ class RecaptchaTokenProvider:
         *,
         default_sitekey: str | None = None,
         headless: bool = True,
+        min_mutation_interval: float | None = None,
     ) -> None:
         self._storage_state_path = storage_state_path
         self._default_sitekey = default_sitekey
         self._headless = headless
+        self._min_mutation_interval = _resolve_min_mutation_interval(min_mutation_interval)
+        self._last_mutation_ts: float | None = None
         self._lock = asyncio.Lock()
         self._pw: Any = None
         self._browser: Any = None
@@ -106,6 +127,16 @@ class RecaptchaTokenProvider:
         self._sitekey: str | None = default_sitekey
         self._wiz_meta: dict[str, str] = {}
         self._req_counter = random.randint(20000, 80000)
+
+    async def _pace_unlocked(self) -> None:
+        """Enforce polite spacing between back-to-back guarded mutations on the same session."""
+        interval = self._min_mutation_interval
+        if interval <= 0.0 or self._last_mutation_ts is None:
+            return
+        target_gap = interval + random.uniform(0.0, min(DEFAULT_MUTATION_JITTER_SECONDS, interval * 0.25))
+        elapsed = time.monotonic() - self._last_mutation_ts
+        if elapsed < target_gap:
+            await asyncio.sleep(target_gap - elapsed)
 
     async def _close_unlocked(self) -> None:
         for obj, method in (
@@ -273,8 +304,11 @@ class RecaptchaTokenProvider:
         async with self._lock:
             for attempt in range(2):
                 try:
+                    await self._pace_unlocked()
                     page = await self._ensure_page(project_id=project_id)
-                    return await self._mint_unlocked(page, action)
+                    tok = await self._mint_unlocked(page, action)
+                    self._last_mutation_ts = time.monotonic()
+                    return tok
                 except AuthError:
                     raise
                 except Exception:
@@ -298,8 +332,10 @@ class RecaptchaTokenProvider:
         async with self._lock:
             for attempt in range(2):
                 try:
+                    await self._pace_unlocked()
                     page = await self._ensure_page(project_id=project_id)
                     token = await self._mint_unlocked(page, action)
+                    self._last_mutation_ts = time.monotonic()
                     rpc_id, payload = build_fn(token)
                     self._req_counter += 100000
 

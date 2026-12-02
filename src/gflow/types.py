@@ -100,6 +100,11 @@ class MediaItem:
     dimensions_source: str | None = None
 
     @property
+    def media_id(self) -> str:
+        """Alias of ``id`` for parity across SDK, CLI ``--json``, and MCP tool responses."""
+        return self.id
+
+    @property
     def download_url(self) -> str | None:
         return self.video_url or self.image_url or self.thumbnail_url
 
@@ -109,6 +114,7 @@ class MediaItem:
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        d["media_id"] = self.id
         d["download_url"] = self.download_url
         d["created_at"] = self.created_at
         return d

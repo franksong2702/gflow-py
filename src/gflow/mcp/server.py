@@ -12,6 +12,7 @@ import inspect
 import json
 import math
 import mimetypes
+import random
 import shutil
 import time
 from collections.abc import AsyncIterator, Callable
@@ -30,7 +31,7 @@ from .._proto import (
     resolve_video_model_key,
     resolve_video_resolution,
 )
-from ..auth import DEFAULT_KEEPALIVE_INTERVAL_SECONDS
+from ..auth import DEFAULT_KEEPALIVE_INTERVAL_SECONDS, get_rotation_cooldown_remaining
 from ..client import (
     ALLOWED_VIDEO_MIMES,
     MAX_EDIT_VIDEO_SECONDS,
@@ -132,7 +133,8 @@ SERVER_INSTRUCTIONS = (
     "9 minutes (540s) with 3-rung reactive recovery; if unrecoverable, tools fail fast with `AUTH_EXPIRED` "
     "instructing the operator to run `gflow login` on the server host (verifiable via `flow_account_usage(profile='expired-test')`). "
     "All tool failures return structured JSON with `error_code` in "
-    "{`AUTH_EXPIRED`, `QUOTA_EXCEEDED`, `INVALID_INPUT`, `RATE_LIMITED`, `UPSTREAM_ERROR`, `NOT_FOUND`}.\n"
+    "{`AUTH_EXPIRED`, `QUOTA_EXCEEDED`, `INVALID_INPUT`, `RATE_LIMITED`, `RISK_CHALLENGED`, `UPSTREAM_ERROR`, `NOT_FOUND`}. "
+    "On `RISK_CHALLENGED` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY` / `USER_BANNED`, `retriable=false`), STOP automated retries immediately.\n"
     "5. Verified Concurrency & Limits: Max 4 concurrent active Google Flow video renders per account "
     "(`PUBLIC_ERROR_CONCURRENT_LIMIT_REACHED` -> `RATE_LIMITED`); batch `count` 1..4; max 3 `reference_media_ids`; "
     "max 4 concurrent `/files/ul` HTTP uploads; max 4 concurrent `/files/dl` HTTP downloads."
@@ -319,6 +321,8 @@ class _ClientManager:
                     self._success_count += 1
                     self._last_success_ts = time.time()
                     self._last_status = "ok"
+                elif hasattr(client, "_storage_state_path") and get_rotation_cooldown_remaining(client._storage_state_path) > 0:
+                    self._last_status = "rate_limited_backoff"
                 else:
                     self._last_status = "skipped_or_noop"
             else:
@@ -364,7 +368,11 @@ class _ClientManager:
         async def _loop() -> None:
             await self._run_single_rotation()
             while True:
-                await asyncio.sleep(self._keepalive_interval)
+                jittered = self._keepalive_interval * random.uniform(0.9, 1.1)
+                cooldown = 0.0
+                if self._client is not None and hasattr(self._client, "_storage_state_path"):
+                    cooldown = get_rotation_cooldown_remaining(self._client._storage_state_path)
+                await asyncio.sleep(max(jittered, cooldown))
                 await self._run_single_rotation()
 
         self._keepalive_task = asyncio.create_task(_loop())
@@ -455,11 +463,13 @@ def create_server(
             deadline = time.monotonic() + bounded_timeout
             while True:
                 items = await client.poll_media(media_ids, wait=False)
-                if all(bool(it.download_url) for it in items):
+                if items and all(bool(it.download_url) or it.status == "failed" for it in items):
                     break
                 if time.monotonic() >= deadline:
                     break
                 await asyncio.sleep(3.0)
+        if items and any(it.status == "failed" for it in items):
+            return "failed", items
         all_done = bool(items) and all(bool(it.download_url) for it in items)
         return ("completed" if all_done else "running"), items
 

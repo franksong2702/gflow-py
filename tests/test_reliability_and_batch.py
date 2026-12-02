@@ -1,0 +1,535 @@
+"""Tests for the 6 production reliability & batching improvements:
+
+1. `RISK_CHALLENGED` (`retriable=False`) separation for `PUBLIC_ERROR_UNUSUAL_ACTIVITY*` & `USER_BANNED`
+2. Single-session multi-file `gflow upload` and `gflow batch` pipeline with `$step_id` / `$prev` variables
+3. `RecaptchaTokenProvider` polite mutation pacing (`GFLOW_MIN_MUTATION_INTERVAL`)
+4. CLI `--json` structured error envelopes & `MediaItem.media_id` parity
+5. `RotateCookies` recent-file mtime dedup & HTTP `429` exponential backoff
+6. MCP `structured_tool` warning logging, `_poll_soft` failed-item convergence, & stale `"running"` job timeout
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from click.testing import CliRunner
+from fastmcp.exceptions import ToolError
+
+from gflow import MediaItem, RiskChallengedError
+from gflow._recaptcha import RecaptchaTokenProvider
+from gflow._rpc import _classify_rpc_error
+from gflow.auth import (
+    ROTATE_COOKIES_URL,
+    clear_rotation_cooldown,
+    get_rotation_cooldown_remaining,
+    rotate_google_cookies,
+)
+from gflow.cli.main import CliState, cli
+from gflow.exceptions import (
+    ERR_INVALID_INPUT,
+    ERR_RATE_LIMITED,
+    ERR_RISK_CHALLENGED,
+    RateLimitedError,
+)
+from gflow.mcp._jobs import STALE_RUNNING_JOB_SECONDS, JobStore
+from gflow.mcp.server import create_server
+
+TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+    b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+# ── 1. `RISK_CHALLENGED` non-retriable classification ─────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("code", "detail", "expected_pub_code"),
+    [
+        (
+            7,
+            [7, None, [["type.googleapis.com/google.rpc.ErrorInfo", ["PUBLIC_ERROR_UNUSUAL_ACTIVITY"]]]],
+            49,
+        ),
+        (
+            8,
+            [8, None, [["type.googleapis.com/google.rpc.ErrorInfo", ["PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC"]]]],
+            50,
+        ),
+        (
+            7,
+            [7, None, [["type.googleapis.com/google.rpc.ErrorInfo", ["PUBLIC_ERROR_USER_BANNED"]]]],
+            76,
+        ),
+    ],
+)
+def test_risk_challenged_codes_are_non_retriable(
+    code: int,
+    detail: Any,
+    expected_pub_code: int,
+) -> None:
+    err = _classify_rpc_error("ogiZ0b", code, detail)
+    assert isinstance(err, RiskChallengedError)
+    assert err.error_code == ERR_RISK_CHALLENGED
+    assert err.retriable is False
+    assert err.details["public_error_code"] == expected_pub_code
+    payload = err.to_error_payload()
+    assert payload["ok"] is False
+    assert payload["error_code"] == ERR_RISK_CHALLENGED
+    assert payload["error"]["retriable"] is False
+
+
+def test_normal_concurrency_limit_remains_retriable_rate_limited() -> None:
+    err = _classify_rpc_error(
+        "YhhmEf",
+        8,
+        [8, None, [["type.googleapis.com/google.rpc.ErrorInfo", ["PUBLIC_ERROR_CONCURRENT_LIMIT_REACHED"]]]],
+    )
+    assert isinstance(err, RateLimitedError)
+    assert err.error_code == ERR_RATE_LIMITED
+    assert err.retriable is True
+
+
+# ── 2 & 4. `MediaItem.media_id`, CLI `--json` errors, multi-upload & `batch` ──
+
+
+def test_media_item_exposes_media_id_alias_and_dict_key() -> None:
+    item = MediaItem(id="mid-abc-123", project_id="proj-1", media_type="image")
+    assert item.id == "mid-abc-123"
+    assert item.media_id == "mid-abc-123"
+    d = item.to_dict()
+    assert d["id"] == "mid-abc-123"
+    assert d["media_id"] == "mid-abc-123"
+
+
+class _FakeSessionClient:
+    """Tracks client session entries to prove single-session reuse across multi-step CLI calls."""
+
+    enter_count = 0
+    fail_on_generate_idx: int | None = None
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+        self._gen_count = 0
+        self._up_count = 0
+
+    async def __aenter__(self) -> _FakeSessionClient:
+        _FakeSessionClient.enter_count += 1
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        return None
+
+    async def create_project(self, title: str) -> Any:
+        from gflow.types import Project
+
+        self.calls.append(("create_project", title))
+        return Project(id="proj-batch-001", title=title)
+
+    async def upload_image(self, project_id: str | None, source: Any, **kwargs: Any) -> MediaItem:
+        self._up_count += 1
+        self.calls.append(("upload_image", (project_id, str(source))))
+        return MediaItem(
+            id=f"up-{self._up_count:03d}",
+            project_id=project_id or "proj-default",
+            media_type="image",
+            image_url=f"https://example.com/up-{self._up_count:03d}.png",
+        )
+
+    async def upload_images(self, project_id: str | None, sources: list[Any], **kwargs: Any) -> list[MediaItem]:
+        return [await self.upload_image(project_id, s) for s in sources]
+
+    async def generate_image(
+        self,
+        project_id: str | None,
+        prompt: str,
+        *,
+        model: str = "pro",
+        aspect_ratio: str = "16:9",
+        count: int = 1,
+        references: list[Any] | None = None,
+        base_image: Any = None,
+        seed: int | None = None,
+        wait: bool = True,
+    ) -> list[MediaItem]:
+        self._gen_count += 1
+        self.calls.append(
+            (
+                "generate_image",
+                {
+                    "project_id": project_id,
+                    "prompt": prompt,
+                    "references": references,
+                    "base_image": base_image,
+                    "seed": seed,
+                },
+            )
+        )
+        if _FakeSessionClient.fail_on_generate_idx == self._gen_count:
+            raise RiskChallengedError(
+                "Blocked by PUBLIC_ERROR_UNUSUAL_ACTIVITY",
+                details={"rpc_id": "ogiZ0b", "public_error": "PUBLIC_ERROR_UNUSUAL_ACTIVITY"},
+            )
+        return [
+            MediaItem(
+                id=f"kf-{self._gen_count:03d}",
+                project_id=project_id or "proj-default",
+                media_type="image",
+                image_url=f"https://example.com/kf-{self._gen_count:03d}.jpg",
+            )
+        ]
+
+    async def download_media(self, media: Any, output_path: Any = None) -> Path:
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(TINY_PNG)
+        return out
+
+
+def test_cli_multi_upload_reuses_single_session_and_preserves_single_file_shape(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _FakeSessionClient.enter_count = 0
+    _FakeSessionClient.fail_on_generate_idx = None
+    fake_instance = _FakeSessionClient()
+    monkeypatch.setattr(CliState, "make_client", lambda self: fake_instance)
+
+    f1 = tmp_path / "a.png"
+    f2 = tmp_path / "b.png"
+    f1.write_bytes(TINY_PNG)
+    f2.write_bytes(TINY_PNG)
+
+    runner = CliRunner()
+    # Single file -> JSON object (backward compatible)
+    res_one = runner.invoke(cli, ["--json", "upload", "-P", "proj-1", str(f1)])
+    assert res_one.exit_code == 0, res_one.output
+    data_one = json.loads(res_one.output)
+    assert isinstance(data_one, dict)
+    assert data_one["id"] == "up-001"
+    assert data_one["media_id"] == "up-001"
+    assert _FakeSessionClient.enter_count == 1
+
+    # Multiple files -> JSON list, all uploaded inside ONE session entry!
+    res_multi = runner.invoke(cli, ["--json", "upload", "-P", "proj-1", str(f1), str(f2)])
+    assert res_multi.exit_code == 0, res_multi.output
+    data_multi = json.loads(res_multi.output)
+    assert isinstance(data_multi, list) and len(data_multi) == 2
+    assert [d["media_id"] for d in data_multi] == ["up-002", "up-003"]
+    assert _FakeSessionClient.enter_count == 2  # Only +1 session for 2 files!
+
+
+def test_cli_batch_executes_chained_steps_in_one_session_and_reports_partial_progress_on_risk_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
+    _FakeSessionClient.enter_count = 0
+    _FakeSessionClient.fail_on_generate_idx = None
+    fake_instance = _FakeSessionClient()
+    monkeypatch.setattr(CliState, "make_client", lambda self: fake_instance)
+
+    ref_img = tmp_path / "master.png"
+    ref_img.write_bytes(TINY_PNG)
+    out_kf1 = tmp_path / "out" / "kf1.png"
+    out_kf2 = tmp_path / "out" / "kf2.png"
+
+    manifest = {
+        "create_project": "Batch Storyboard",
+        "steps": [
+            {"step_id": "master", "op": "upload", "path": str(ref_img)},
+            {
+                "step_id": "kf1",
+                "op": "generate_image",
+                "prompt": "Shot 1 puppy sitting",
+                "aspect": "9:16",
+                "refs": ["$master"],
+                "seed": 101,
+                "download": True,
+                "output": str(out_kf1),
+            },
+            {
+                "step_id": "kf2",
+                "op": "generate_image",
+                "prompt": "Shot 2 puppy tilting head",
+                "aspect": "9:16",
+                "base_image": "$prev",
+                "refs": ["${master}"],
+                "seed": 102,
+                "download": True,
+                "output": str(out_kf2),
+            },
+        ],
+    }
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+
+    runner = CliRunner()
+    res = runner.invoke(cli, ["--json", "batch", str(manifest_file)])
+    assert res.exit_code == 0, res.output
+    body = json.loads(res.output)
+    assert body["ok"] is True
+    assert body["project_id"] == "proj-batch-001"
+    assert body["step_ids"] == {"master": "up-001", "kf1": "kf-001", "kf2": "kf-002"}
+    assert out_kf1.is_file() and out_kf2.is_file()
+    assert _FakeSessionClient.enter_count == 1
+    # Verify kf2 received base_image == kf1 ("kf-001") and refs == ["up-001"]
+    gen_calls = [c[1] for c in fake_instance.calls if c[0] == "generate_image"]
+    assert gen_calls[0]["references"] == ["up-001"]
+    assert gen_calls[0]["base_image"] is None
+    assert gen_calls[1]["base_image"] == "kf-001"
+    assert gen_calls[1]["references"] == ["up-001"]
+
+    # Now verify CLI `--json` structured error + immediate stop + preserved completed_steps on RISK_CHALLENGED
+    fake_fail = _FakeSessionClient()
+    _FakeSessionClient.fail_on_generate_idx = 2  # kf2 triggers RISK_CHALLENGED; step #3 must NOT run
+    manifest["steps"].append(
+        {"step_id": "kf3_never", "op": "generate_image", "prompt": "Should never execute"}
+    )
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(CliState, "make_client", lambda self: fake_fail)
+
+    res_err = runner.invoke(cli, ["--json", "batch", str(manifest_file)])
+    assert res_err.exit_code == 2
+    err_json = json.loads(res_err.output)
+    assert err_json["ok"] is False
+    assert err_json["error_code"] == ERR_RISK_CHALLENGED
+    assert err_json["error"]["retriable"] is False
+    details = err_json["error"]["details"]
+    assert details["failed_step_index"] == 2
+    assert details["failed_step_id"] == "kf2"
+    assert details["step_ids"] == {"master": "up-001", "kf1": "kf-001"}
+    assert len(details["completed_steps"]) == 2
+    assert not any(c[0] == "generate_image" and c[1]["prompt"] == "Should never execute" for c in fake_fail.calls)
+
+
+def test_cli_json_flag_emits_structured_validation_error(tmp_path: Path) -> None:
+    bad_manifest = tmp_path / "empty.json"
+    bad_manifest.write_text(json.dumps({"steps": []}), encoding="utf-8")
+    runner = CliRunner()
+    res = runner.invoke(cli, ["--json", "batch", str(bad_manifest)])
+    assert res.exit_code == 2
+    payload = json.loads(res.output)
+    assert payload["ok"] is False
+    assert payload["error_code"] == ERR_INVALID_INPUT
+    assert payload["error"]["retriable"] is False
+
+
+# ── 3. `RecaptchaTokenProvider` Polite Mutation Pacing ───────────────────────
+
+
+async def test_recaptcha_provider_polite_pacing_and_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    storage = tmp_path / "storage_state.json"
+    storage.write_text(json.dumps({"cookies": [], "origins": []}), encoding="utf-8")
+
+    provider = RecaptchaTokenProvider(storage, min_mutation_interval=0.12)
+
+    async def _fake_ensure_page(project_id: str | None = None) -> object:
+        return object()
+
+    async def _fake_mint(page: Any, action: str) -> str:
+        return f"tok-{action}"
+
+    monkeypatch.setattr(provider, "_ensure_page", _fake_ensure_page)
+    monkeypatch.setattr(provider, "_mint_unlocked", _fake_mint)
+
+    t0 = time.monotonic()
+    tok1 = await provider.get_token("UPLOAD_IMAGE")
+    t1 = time.monotonic()
+    tok2 = await provider.get_token("IMAGE_GENERATION")
+    t2 = time.monotonic()
+
+    assert tok1 == "tok-UPLOAD_IMAGE"
+    assert tok2 == "tok-IMAGE_GENERATION"
+    assert (t1 - t0) < 0.06  # First mutation never sleeps
+    assert (t2 - t1) >= 0.11  # Back-to-back mutation politely waits >= min_mutation_interval
+
+    # Env override `GFLOW_MIN_MUTATION_INTERVAL=0` disables sleep
+    monkeypatch.setenv("GFLOW_MIN_MUTATION_INTERVAL", "0")
+    fast_provider = RecaptchaTokenProvider(storage)
+    monkeypatch.setattr(fast_provider, "_ensure_page", _fake_ensure_page)
+    monkeypatch.setattr(fast_provider, "_mint_unlocked", _fake_mint)
+    t_a = time.monotonic()
+    await fast_provider.get_token("UPLOAD_IMAGE")
+    await fast_provider.get_token("UPLOAD_IMAGE")
+    assert (time.monotonic() - t_a) < 0.06
+
+
+# ── 5. `RotateCookies` mtime dedup & HTTP 429 exponential backoff ─────────────
+
+
+async def test_rotate_cookies_mtime_dedup_and_http_429_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    storage = tmp_path / "storage_state.json"
+    storage.write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {"name": "SID", "value": "sid1", "domain": ".google.com", "path": "/"},
+                    {"name": "__Secure-1PSID", "value": "psid1", "domain": ".google.com", "path": "/", "secure": True},
+                ],
+                "origins": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    clear_rotation_cooldown()
+    post_calls = {"count": 0, "status": 429}
+
+    class _MockAsyncClient:
+        def __init__(self, *, cookies: httpx.Cookies, **kwargs: Any) -> None:
+            self.cookies = cookies
+
+        async def __aenter__(self) -> _MockAsyncClient:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+            assert url == ROTATE_COOKIES_URL
+            post_calls["count"] += 1
+            if post_calls["status"] == 429:
+                return httpx.Response(429, headers={"Retry-After": "120"})
+            self.cookies.set("__Secure-1PSIDTS", "rotated_ts", domain=".google.com", path="/")
+            return httpx.Response(200, text="[1]")
+
+    monkeypatch.setattr("gflow.auth.httpx.AsyncClient", _MockAsyncClient)
+
+    # 1. Recent file (< 240s old) -> skips network POST completely!
+    reused = await rotate_google_cookies(storage, min_fresh_age_seconds=240.0, respect_cooldown=True)
+    assert reused is not None
+    assert post_calls["count"] == 0
+
+    # Age file beyond dedup window so proactive rotation fires
+    old_ts = time.time() - 600.0
+    os.utime(storage, (old_ts, old_ts))
+
+    # 2. Upstream returns HTTP 429 with Retry-After=120 -> sets cooldown and skips subsequent proactive calls
+    res_429 = await rotate_google_cookies(storage, min_fresh_age_seconds=240.0, respect_cooldown=True)
+    assert res_429 is None
+    assert post_calls["count"] == 1
+    assert 100.0 <= get_rotation_cooldown_remaining(storage) <= 125.0
+
+    res_skipped = await rotate_google_cookies(storage, min_fresh_age_seconds=240.0, respect_cooldown=True)
+    assert res_skipped is None
+    assert post_calls["count"] == 1  # Did NOT hammer RotateCookies while in cooldown!
+
+    # 3. Direct reactive recovery (`respect_cooldown=False`) still works & clears cooldown on HTTP 200
+    post_calls["status"] = 200
+    recovered = await rotate_google_cookies(storage, respect_cooldown=False)
+    assert recovered is not None
+    assert post_calls["count"] == 2
+    assert get_rotation_cooldown_remaining(storage) == 0.0
+    clear_rotation_cooldown()
+
+
+# ── 6. MCP warning logs, failed-item poll convergence, & stale running jobs ───
+
+
+async def test_mcp_structured_tool_logs_warning_and_converges_failed_and_stale_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
+
+    # 6a. Stale `"running"` job older than STALE_RUNNING_JOB_SECONDS converges to `"timed_out"` on load
+    jobs_path = tmp_path / "gflow_home" / "jobs.json"
+    jobs_path.parent.mkdir(parents=True, exist_ok=True)
+    stale_epoch = int(time.time()) - (STALE_RUNNING_JOB_SECONDS + 120)
+    jobs_path.write_text(
+        json.dumps(
+            {
+                "jobs": {
+                    "job_stale001": {
+                        "job_id": "job_stale001",
+                        "op": "edit_video",
+                        "idempotency_key": "stale-edit-key",
+                        "created_at_epoch": stale_epoch,
+                        "kind": "media",
+                        "project_id": "proj-1",
+                        "media_ids": ["vid-failed-1"],
+                        "status": "running",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = JobStore(jobs_path)
+    loaded_rec = store.lookup(job_id="job_stale001")
+    assert loaded_rec["status"] == "timed_out"
+
+    # 6b. `_poll_soft` immediately returns status="failed" (without hanging 25s) if upstream media item failed,
+    #     and `structured_tool` logs a warning with `error_code` & `rpc_id` when a tool errors.
+    class _FailMockClient:
+        async def __aenter__(self) -> _FailMockClient:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        async def close(self) -> None:
+            return None
+
+        async def poll_media(self, media_ids: list[str], *, wait: bool = False, **kwargs: Any) -> list[MediaItem]:
+            return [
+                MediaItem(
+                    id=mid,
+                    project_id="proj-1",
+                    media_type="failed",
+                    status="failed",
+                    error_message="Upstream video edit failed",
+                )
+                for mid in media_ids
+            ]
+
+        async def whoami(self) -> Any:
+            raise RiskChallengedError(
+                "Blocked by unusual activity",
+                details={"rpc_id": "jIps6", "public_error": "PUBLIC_ERROR_UNUSUAL_ACTIVITY"},
+            )
+
+        async def get_credits(self) -> Any:
+            raise AssertionError("unreachable")
+
+    server = create_server(client_factory=lambda: _FailMockClient(), job_store=store)  # type: ignore[arg-type,return-value]
+
+    t_poll = time.monotonic()
+    poll_res = await server.call_tool(
+        "flow_poll_media",
+        {"job_id": "job_stale001", "wait": True, "timeout_seconds": 15.0},
+    )
+    elapsed_poll = time.monotonic() - t_poll
+    # FastMCP ToolResult content parsing
+    raw_txt = poll_res.content[0].text if hasattr(poll_res, "content") else poll_res[0].text  # type: ignore[index]
+    poll_data = json.loads(raw_txt)
+    assert elapsed_poll < 1.0  # Broke out immediately instead of looping 15s!
+    assert poll_data["status"] == "failed"
+    assert store.lookup(job_id="job_stale001")["status"] == "failed"
+
+    with caplog.at_level(logging.WARNING, logger="gflow.mcp._errors"):
+        with pytest.raises(ToolError) as exc_info:
+            await server.call_tool("flow_account_usage", {})
+    err_payload = json.loads(str(exc_info.value))
+    assert err_payload["error_code"] == ERR_RISK_CHALLENGED
+    assert any(
+        "flow_account_usage" in rec.message
+        and "error_code=RISK_CHALLENGED" in rec.message
+        and "rpc_id=jIps6" in rec.message
+        for rec in caplog.records
+    )

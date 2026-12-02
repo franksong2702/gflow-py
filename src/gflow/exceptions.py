@@ -9,6 +9,7 @@ ERR_AUTH_EXPIRED = "AUTH_EXPIRED"
 ERR_QUOTA_EXCEEDED = "QUOTA_EXCEEDED"
 ERR_INVALID_INPUT = "INVALID_INPUT"
 ERR_RATE_LIMITED = "RATE_LIMITED"
+ERR_RISK_CHALLENGED = "RISK_CHALLENGED"
 ERR_UPSTREAM_ERROR = "UPSTREAM_ERROR"
 ERR_NOT_FOUND = "NOT_FOUND"
 
@@ -82,6 +83,13 @@ class RateLimitedError(GFlowError):
 
     error_code = ERR_RATE_LIMITED
     retriable = True
+
+
+class RiskChallengedError(GFlowError):
+    """Google Flow flagged unusual automated activity or account risk; stop automated retries immediately."""
+
+    error_code = ERR_RISK_CHALLENGED
+    retriable = False
 
 
 class RpcError(GFlowError):

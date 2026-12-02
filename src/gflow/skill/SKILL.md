@@ -25,21 +25,29 @@ gflow create "Story v1"       # Create a new project
 gflow use <project_id_prefix> # Pin active project so subsequent commands omit -P
 ```
 
-All commands support `--json` for structured machine parsing and `-P / --project <id>` to target a specific project without changing global state.
+All commands support `--json` for structured machine parsing (including structured JSON error payloads on failure) and `-P / --project <id>` to target a specific project without changing global state.
 
-## 2. Image Generation & Reference Consistency (Nano Banana)
+> **Runtime Footprint & Anti-Automation Boundaries (Important)**:
+> - **Local Headless Browser Overhead**: Read-only queries (`status`, `usage`, `list`, `media`) are pure HTTP, but every mutation (`upload`, `generate`, `extend`, `edit`) launches a local headless Chromium page to mint Enterprise reCAPTCHA tokens (`~300–600 MB` RAM). It is **not** zero-local-compute.
+> - **Never Loop One-Shot CLI Mutations**: Spawning repeated `gflow` subprocesses in a tight shell/Python loop cold-boots a new Chromium context each time and rapidly triggers Google's `PUBLIC_ERROR_UNUSUAL_ACTIVITY` (`RISK_CHALLENGED`). Always prefer mounted `gflow-mcp` tools, a single `FlowClient` Python session, multi-file `gflow upload`, or `gflow batch <manifest.json>`.
+> - **Not for 24×7 Unattended High-Frequency Pipelines**: If any call returns `error_code: "RISK_CHALLENGED"` (`retriable: false`), **stop automated calls immediately** rather than retrying.
+
+## 2. Image Generation, Multi-Upload & Single-Session Batching (Nano Banana)
 
 Generate character sheets, keyframes, or start/end frames first for multi-shot consistency:
 
 ```bash
 # Text-to-Image (models: pro [Nano Banana Pro], 2.1 [Beluga], lite [Nano Banana 2 Lite])
-gflow generate image " Pixar-style golden puppy wearing a tiny security cap" \
+gflow generate image "Pixar-style golden puppy wearing a tiny security cap" \
   --model pro --aspect 9:16 --download
 
-# Upload local reference photo(s) or pass existing media IDs for character consistency
-gflow upload ./puppy_ref.png
+# Upload one or multiple reference photos in a single warm browser session
+gflow upload ./puppy_front.png ./puppy_side.png
 gflow generate image "Same puppy holding a megaphone on a wooden crate" \
-  --ref <media_id_or_local_path> --aspect 9:16 --download
+  --ref <media_id_or_local_path> --base-image <optional_prev_frame_id> --aspect 9:16 --download
+
+# Execute multi-step uploads + chained keyframes/videos in ONE browser session
+gflow --json batch ./storyboard_steps.json
 ```
 
 ## 3. Video Generation & Advanced Shot Control (Veo 3.1 & Omni 1.2 Flash)
@@ -100,4 +108,4 @@ When driving `gflow-mcp` from a remote VM or `claude.ai` custom connector:
 - **Direct Keyframe & Own-Footage Upload (No Human Relay)**: Call `flow_upload_image(image_base64="<base64>", file_name="shot01.png")` (max `15 MiB` decoded `PNG`/`JPEG`/`WebP`) or `PUT` raw bytes to `flow_create_upload_link(kind="image")` (`20 MiB` max, `30m` TTL) for frames/references. For own 3–15s video editing, call `flow_upload_video(video_base64=...)` (`15 MiB` max) or `PUT` raw MP4/MOV/WebM bytes to `flow_create_upload_link(kind="video")` (`100 MiB` max, `30m` TTL), then call `flow_edit_video(video_media_id=..., prompt=...)`.
 - **Direct Finished Asset Download**: Generated items and `flow_scene_export_mp4` return unauthenticated HMAC-signed `download_link` URLs (`24h` / `86,400s` TTL) plus `file_size_bytes` & `sha256` (`X-GFlow-Bytes`, `X-GFlow-SHA256` headers). Scene exports and job records are retained on server disk for `7 days`.
 - **Timeout Safety & Idempotency**: Always pass a deterministic `idempotency_key` on `flow_generate_*` / `flow_scene_export_mp4`. Tools return `job_id` within `wait_timeout_seconds` (`25s` default, `35s` max) before client HTTP timeout; poll completion with `flow_poll_media(job_id=...)`. Retrying with the same `idempotency_key` never creates a duplicate task or charges duplicate Flow credits.
-- **Structured Error Codes**: Inspect `error_code` on tool errors: `AUTH_EXPIRED` (stop & ask operator to login), `QUOTA_EXCEEDED` (stop & check credits), `INVALID_INPUT` (fix params/prompt), `RATE_LIMITED` (backoff & retry with same `idempotency_key`), `UPSTREAM_ERROR` (transient retry), `NOT_FOUND` (verify ID).
+- **Structured Error Codes**: Inspect `error_code` on tool/CLI `--json` errors: `AUTH_EXPIRED` (stop & ask operator to login), `QUOTA_EXCEEDED` (stop & check credits), `RISK_CHALLENGED` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY` / `USER_BANNED` — **stop automated calls immediately**, never auto-retry), `INVALID_INPUT` (fix params/prompt), `RATE_LIMITED` (backoff & retry with same `idempotency_key`), `UPSTREAM_ERROR` (transient retry), `NOT_FOUND` (verify ID).

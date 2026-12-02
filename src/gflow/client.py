@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 import math
 import mimetypes
 import time
@@ -65,7 +66,12 @@ import httpx
 
 from ._recaptcha import RecaptchaTokenProvider
 from ._rpc import FlowHttpRpc
-from .auth import load_cookies_from_storage, recover_google_session, rotate_google_cookies
+from .auth import (
+    DEFAULT_RECENT_ROTATION_DEDUP_SECONDS,
+    load_cookies_from_storage,
+    recover_google_session,
+    rotate_google_cookies,
+)
 from .exceptions import (
     AuthError,
     GenerationError,
@@ -112,6 +118,7 @@ class FlowClient:
         storage_state_path: Path,
         profile: str = "default",
         headless_recaptcha: bool = True,
+        min_mutation_interval: float | None = None,
     ) -> None:
         self._rpc = rpc
         self._storage_state_path = storage_state_path
@@ -119,6 +126,7 @@ class FlowClient:
         self._recaptcha = RecaptchaTokenProvider(
             storage_state_path,
             headless=headless_recaptcha,
+            min_mutation_interval=min_mutation_interval,
         )
         self._recovery_lock = asyncio.Lock()
         self._rpc._on_auth_expired = self._recover_session
@@ -135,10 +143,18 @@ class FlowClient:
             await self._recaptcha.reset()
             return jar
 
-    async def keepalive_rotate(self) -> bool:
+    async def keepalive_rotate(
+        self,
+        *,
+        min_fresh_age_seconds: float = DEFAULT_RECENT_ROTATION_DEDUP_SECONDS,
+    ) -> bool:
         """Proactively rotate Google `__Secure-1PSIDTS` / `SIDCC` cookies and persist to disk."""
         async with self._recovery_lock:
-            rotated = await rotate_google_cookies(self._storage_state_path)
+            rotated = await rotate_google_cookies(
+                self._storage_state_path,
+                min_fresh_age_seconds=min_fresh_age_seconds,
+                respect_cooldown=True,
+            )
             if rotated is not None:
                 await self._rpc.replace_cookies(rotated)
                 return True
@@ -151,6 +167,7 @@ class FlowClient:
         profile: str | None = None,
         storage_path: str | Path | None = None,
         timeout: float = 45.0,
+        min_mutation_interval: float | None = None,
     ) -> FlowClient:
         resolved_profile = get_active_profile(profile)
         path = get_storage_state_path(resolved_profile, explicit_storage=storage_path)
@@ -159,7 +176,12 @@ class FlowClient:
         except AuthError:
             cookies = httpx.Cookies()
         rpc = FlowHttpRpc(cookies, timeout=timeout)
-        return cls(rpc, storage_state_path=path, profile=resolved_profile)
+        return cls(
+            rpc,
+            storage_state_path=path,
+            profile=resolved_profile,
+            min_mutation_interval=min_mutation_interval,
+        )
 
     async def __aenter__(self) -> FlowClient:
         await self._rpc.bootstrap()
@@ -355,6 +377,22 @@ class FlowClient:
         if not items:
             raise GenerationError(f"Image upload succeeded but returned no MediaItem: {raw}")
         return await self.get_media(items[0].id)
+
+    async def upload_images(
+        self,
+        project_id: str | None,
+        sources: Sequence[str | Path | bytes],
+        *,
+        is_hidden: bool = False,
+    ) -> list[MediaItem]:
+        """Upload multiple reference/frame images sequentially within a single warm browser session."""
+        if not sources:
+            raise ValidationError("sources must contain at least one image.")
+        pid = await self.resolve_project_id(project_id)
+        uploaded: list[MediaItem] = []
+        for src in sources:
+            uploaded.append(await self.upload_image(pid, src, is_hidden=is_hidden))
+        return uploaded
 
     async def upload_video(
         self,
