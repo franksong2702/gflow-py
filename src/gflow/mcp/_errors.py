@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, ParamSpec, TypeVar
 
@@ -14,6 +15,8 @@ from ..exceptions import (
     ERR_UPSTREAM_ERROR,
     GFlowError,
 )
+
+logger = logging.getLogger(__name__)
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -55,6 +58,17 @@ def structured_tool(fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
             raise
         except Exception as exc:
             payload = exception_to_error_payload(exc)
+            err_obj = payload.get("error", {}) if isinstance(payload.get("error"), dict) else {}
+            details = err_obj.get("details", {}) if isinstance(err_obj.get("details"), dict) else {}
+            logger.warning(
+                "MCP tool %s failed: error_code=%s retriable=%s rpc_id=%s public_error=%s msg=%s",
+                fn.__name__,
+                payload.get("error_code"),
+                err_obj.get("retriable"),
+                details.get("rpc_id", "-"),
+                details.get("public_error", "-"),
+                str(err_obj.get("message", ""))[:240],
+            )
             raise ToolError(json.dumps(payload, ensure_ascii=False)) from None
 
     return _wrapper

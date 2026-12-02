@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import shutil
 import time
 from pathlib import Path
@@ -36,6 +37,36 @@ _ROTATE_BODY = '[000,"-0000000000000000000"]'
 
 # Default proactive keepalive interval (9 minutes, inside Google's 600s `identity.hfcr` window)
 DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 540.0
+DEFAULT_RECENT_ROTATION_DEDUP_SECONDS = 240.0
+ROTATE_429_BASE_BACKOFF_SECONDS = 900.0
+ROTATE_429_MAX_BACKOFF_SECONDS = 3600.0
+
+_ROTATE_COOLDOWN_UNTIL: dict[str, float] = {}
+_ROTATE_CONSECUTIVE_429: dict[str, int] = {}
+
+
+def _storage_cooldown_key(storage_path: Path) -> str:
+    try:
+        return str(storage_path.expanduser().resolve())
+    except OSError:
+        return str(storage_path)
+
+
+def get_rotation_cooldown_remaining(storage_path: Path) -> float:
+    """Return remaining seconds of proactive `RotateCookies` HTTP 429 backoff for `storage_path`."""
+    until = _ROTATE_COOLDOWN_UNTIL.get(_storage_cooldown_key(storage_path), 0.0)
+    return max(0.0, until - time.monotonic())
+
+
+def clear_rotation_cooldown(storage_path: Path | None = None) -> None:
+    """Reset in-memory HTTP 429 rotation backoff state (for tests or after fresh login)."""
+    if storage_path is None:
+        _ROTATE_COOLDOWN_UNTIL.clear()
+        _ROTATE_CONSECUTIVE_429.clear()
+        return
+    key = _storage_cooldown_key(storage_path)
+    _ROTATE_COOLDOWN_UNTIL.pop(key, None)
+    _ROTATE_CONSECUTIVE_429.pop(key, None)
 
 
 def load_cookies_from_storage(storage_path: Path) -> httpx.Cookies:
@@ -151,12 +182,28 @@ async def rotate_google_cookies(
     storage_path: Path,
     *,
     source_jar: httpx.Cookies | None = None,
+    min_fresh_age_seconds: float = 0.0,
+    respect_cooldown: bool = False,
 ) -> httpx.Cookies | None:
     """Call ``accounts.google.com/RotateCookies`` to refresh ``__Secure-1PSIDTS`` & ``SIDCC``.
 
     On HTTP 200, persists rotated cookies to ``storage_path`` (`0600`) and returns the fresh jar.
-    Returns ``None`` if Google rejects rotation (e.g. HTTP 401 when PSIDTS already expired).
+    When ``min_fresh_age_seconds > 0`` and ``storage_path`` was recently updated on disk (e.g. by
+    a sibling ``gflow`` or ``notebooklm`` process), reuses the fresh on-disk jar without an extra POST.
+    On HTTP 429, records exponential backoff so proactive keepalive loops stop hammering Google.
     """
+    cooldown_key = _storage_cooldown_key(storage_path)
+    if respect_cooldown and get_rotation_cooldown_remaining(storage_path) > 0.0:
+        return None
+
+    if min_fresh_age_seconds > 0.0 and source_jar is None and storage_path.exists():
+        try:
+            age = time.time() - storage_path.stat().st_mtime
+            if 0.0 <= age < min_fresh_age_seconds:
+                return load_cookies_from_storage(storage_path)
+        except (OSError, AuthError):
+            pass
+
     try:
         base_jar = source_jar if source_jar is not None else load_cookies_from_storage(storage_path)
     except AuthError:
@@ -179,8 +226,30 @@ async def rotate_google_cookies(
                 headers=_ROTATE_HEADERS,
                 content=_ROTATE_BODY,
             )
+            if resp.status_code == 429:
+                strikes = _ROTATE_CONSECUTIVE_429.get(cooldown_key, 0) + 1
+                _ROTATE_CONSECUTIVE_429[cooldown_key] = strikes
+                retry_after_hdr = (resp.headers.get("Retry-After") or "").strip()
+                backoff = (
+                    float(retry_after_hdr)
+                    if retry_after_hdr.isdigit() and int(retry_after_hdr) > 0
+                    else min(
+                        ROTATE_429_MAX_BACKOFF_SECONDS,
+                        ROTATE_429_BASE_BACKOFF_SECONDS * (2 ** (strikes - 1)),
+                    )
+                    + random.uniform(5.0, 30.0)
+                )
+                _ROTATE_COOLDOWN_UNTIL[cooldown_key] = time.monotonic() + backoff
+                logger.warning(
+                    "Google RotateCookies returned HTTP 429 (strike %d); backing off proactive rotation for %.0fs.",
+                    strikes,
+                    backoff,
+                )
+                return None
             if resp.status_code != 200:
                 return None
+            _ROTATE_CONSECUTIVE_429.pop(cooldown_key, None)
+            _ROTATE_COOLDOWN_UNTIL.pop(cooldown_key, None)
             rotated_jar = client.cookies
             _merge_jar_into_storage_file(storage_path, rotated_jar)
             return load_cookies_from_storage(storage_path)

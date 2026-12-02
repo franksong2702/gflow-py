@@ -26,6 +26,7 @@ from ..exceptions import NotFoundError, ValidationError
 from ..paths import _atomic_write_json, get_home_dir
 
 JOB_RETENTION_SECONDS = 7 * 86400  # 7 days
+STALE_RUNNING_JOB_SECONDS = 2 * 3600  # 2 hours max wall-clock before an unpolled running job is marked timed_out
 MAX_STORED_JOBS = 2000
 
 
@@ -44,6 +45,18 @@ class JobStore:
     def _idem_composite(self, op: str, key: str) -> str:
         return f"{op}:{key.strip()}"
 
+    @staticmethod
+    def _expire_stale_running_record(rec: dict[str, Any], now: float) -> bool:
+        """Transition abandoned ``status == 'running'`` jobs past ``STALE_RUNNING_JOB_SECONDS`` to ``timed_out``."""
+        if rec.get("status") != "running":
+            return False
+        last_touch = float(rec.get("updated_at_epoch") or rec.get("created_at_epoch") or now)
+        if now - last_touch > STALE_RUNNING_JOB_SECONDS:
+            rec["status"] = "timed_out"
+            rec["updated_at_epoch"] = int(now)
+            return True
+        return False
+
     def _load(self) -> None:
         if not self._path.exists():
             return
@@ -52,20 +65,29 @@ class JobStore:
             if not isinstance(raw, dict):
                 return
             jobs = raw.get("jobs", {})
+            mutated = False
             if isinstance(jobs, dict):
                 now = time.time()
                 for jid, rec in jobs.items():
                     if isinstance(rec, dict) and now - float(rec.get("created_at_epoch", now)) <= JOB_RETENTION_SECONDS:
-                        self._jobs[str(jid)] = rec
-                        ik = rec.get("idempotency_key")
-                        op = rec.get("op")
+                        row = dict(rec)
+                        if self._expire_stale_running_record(row, now):
+                            mutated = True
+                        self._jobs[str(jid)] = row
+                        ik = row.get("idempotency_key")
+                        op = row.get("op")
                         if isinstance(ik, str) and ik and isinstance(op, str) and op:
                             self._idem_index[self._idem_composite(op, ik)] = str(jid)
+            if mutated:
+                self._prune_and_persist_unlocked()
         except (OSError, ValueError):
             pass
 
     def _prune_and_persist_unlocked(self) -> None:
         now = time.time()
+        for rec in self._jobs.values():
+            self._expire_stale_running_record(rec, now)
+
         expired = [
             jid
             for jid, rec in self._jobs.items()
@@ -194,7 +216,11 @@ class JobStore:
         async with self._lock:
             if job_id not in self._jobs:
                 return None
-            self._jobs[job_id] = {**self._jobs[job_id], **updates}
+            self._jobs[job_id] = {
+                **self._jobs[job_id],
+                **updates,
+                "updated_at_epoch": int(time.time()),
+            }
             self._prune_and_persist_unlocked()
             return dict(self._jobs[job_id])
 

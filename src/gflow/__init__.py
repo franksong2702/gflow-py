@@ -3,7 +3,17 @@
 from __future__ import annotations
 
 from .client import FlowClient
-from .exceptions import AuthError, GenerationError, GFlowError, RpcError, ValidationError
+from .exceptions import (
+    AuthError,
+    GenerationError,
+    GFlowError,
+    NotFoundError,
+    QuotaExceededError,
+    RateLimitedError,
+    RiskChallengedError,
+    RpcError,
+    ValidationError,
+)
 from .types import (
     AccountCredits,
     MediaItem,
@@ -27,8 +37,12 @@ __all__ = [
     "GenerationError",
     "MediaItem",
     "ModelVariant",
+    "NotFoundError",
     "Project",
     "ProjectContents",
+    "QuotaExceededError",
+    "RateLimitedError",
+    "RiskChallengedError",
     "RpcError",
     "Scene",
     "SceneClip",

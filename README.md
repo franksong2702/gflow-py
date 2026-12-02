@@ -10,7 +10,7 @@ Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano 
 
 - **Hybrid Zero-API-Key Architecture**:
   - **Pure `httpx` (`batchexecute` JSPB RPCs)** for instant (~50ms) project management, live credit checks, model discovery, status polling, media downloads, frame capture, and Scene Builder timeline editing/stitching.
-  - **Lazy Headless Playwright Enterprise reCAPTCHA** invoked *only* on mutations that require `grecaptcha.enterprise.execute` (`UPLOAD_IMAGE`, `IMAGE_GENERATION`, `VIDEO_GENERATION`).
+  - **Lazy Headless Playwright Enterprise reCAPTCHA** invoked *only* on mutations that require `grecaptcha.enterprise.execute` (`UPLOAD_IMAGE`, `IMAGE_GENERATION`, `VIDEO_GENERATION`), with built-in polite mutation pacing (`GFLOW_MIN_MUTATION_INTERVAL`) and single-session `gflow upload <img1> <img2> ...` / `gflow batch <manifest.json>` execution to avoid cold-browser storms. *(Note: intended for interactive and low-frequency agent workflows, not 24×7 high-frequency unattended batch pipelines.)*
 - **Full Google Flow Studio Coverage**:
   - **Account & Models**: Live AI credits & renewal timestamp (`gflow usage`), full video/image model catalog (`gflow models`).
   - **Projects**: `list`, `create`, `rename`, `delete`, `use` (active project context), and `media` inspection.
@@ -167,9 +167,9 @@ Then in **`claude.ai` (or any remote MCP client) -> Settings -> Connectors -> Ad
 - **Direct Remote Image Upload (`P0-1`)**: Remote VM agents can pass `image_base64` directly to `flow_upload_image` (up to **15 MiB** decoded `PNG`/`JPEG`/`WebP`), or `PUT` raw binary bytes to `flow_create_upload_link` (up to **20 MiB** / `20,971,520` bytes, 30m TTL) with zero human relay, receiving a `media_id` for `start_frame_media_id` / `end_frame_media_id` / `reference_media_ids`.
 - **Direct Remote Asset Retrieval (`P0-2`)**: Generated images/videos and Scene Builder stitched MP4 exports (`flow_scene_export_mp4`) return **24-hour (`86,400s`)** HMAC-signed HTTPS `download_link` URLs with `file_size_bytes` / `sha256` (`X-GFlow-Bytes` & `X-GFlow-SHA256` headers) for unauthenticated byte-exact VM downloads.
 - **Session Auto-Renewal (`P0-3`), Timeout/Idempotency (`P1-4`), Structured Errors (`P1-5`), & Verified Limits (`P2-6`)**:
-  - 9-minute `RotateCookies` keepalive + 3-rung session recovery; unrecoverable revocation fails fast with `AUTH_EXPIRED`.
+  - 9-minute `RotateCookies` keepalive (with recent-file dedup, jitter, and HTTP `429` exponential backoff) + 3-rung session recovery; unrecoverable revocation fails fast with `AUTH_EXPIRED`.
   - Soft-wait ceiling (`25s` default, `35s` max) + shielded `job_id` persistence + 7-day `idempotency_key` deduplication (never double-submits or double-charges Flow credits).
-  - Canonical JSON `error_code` values: `AUTH_EXPIRED`, `QUOTA_EXCEEDED`, `INVALID_INPUT`, `RATE_LIMITED`, `UPSTREAM_ERROR`, `NOT_FOUND`.
+  - Canonical JSON `error_code` values: `AUTH_EXPIRED`, `QUOTA_EXCEEDED`, `INVALID_INPUT`, `RATE_LIMITED`, `RISK_CHALLENGED` (non-retriable stop on `PUBLIC_ERROR_UNUSUAL_ACTIVITY`), `UPSTREAM_ERROR`, `NOT_FOUND`.
   - Full empirical limits & retention reference: [`docs/MCP_CONNECTOR_LIMITS.md`](docs/MCP_CONNECTOR_LIMITS.md).
 
 ---
