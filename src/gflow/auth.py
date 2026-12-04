@@ -40,9 +40,12 @@ DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 540.0
 DEFAULT_RECENT_ROTATION_DEDUP_SECONDS = 240.0
 ROTATE_429_BASE_BACKOFF_SECONDS = 900.0
 ROTATE_429_MAX_BACKOFF_SECONDS = 3600.0
+ROTATE_AUTH_EXPIRED_BACKOFF_SECONDS = 21600.0
 
 _ROTATE_COOLDOWN_UNTIL: dict[str, float] = {}
 _ROTATE_CONSECUTIVE_429: dict[str, int] = {}
+_ROTATE_AUTH_EXPIRED_STATE: dict[str, tuple[float, float]] = {}
+_ROTATE_LAST_HTTP_STATUS: dict[str, int] = {}
 
 
 def _storage_cooldown_key(storage_path: Path) -> str:
@@ -52,21 +55,78 @@ def _storage_cooldown_key(storage_path: Path) -> str:
         return str(storage_path)
 
 
+def _storage_mtime(storage_path: Path) -> float:
+    try:
+        return storage_path.stat().st_mtime if storage_path.exists() else -1.0
+    except OSError:
+        return -1.0
+
+
+def get_auth_expired_cooldown_remaining(storage_path: Path) -> float:
+    """Return remaining seconds of proactive auth-expired circuit breaker for `storage_path`.
+
+    Automatically clears if `storage_path` mtime changed on disk (e.g. operator ran `gflow login`).
+    """
+    key = _storage_cooldown_key(storage_path)
+    state = _ROTATE_AUTH_EXPIRED_STATE.get(key)
+    if state is None:
+        return 0.0
+    until, recorded_mtime = state
+    if _storage_mtime(storage_path) != recorded_mtime:
+        _ROTATE_AUTH_EXPIRED_STATE.pop(key, None)
+        return 0.0
+    rem = until - time.monotonic()
+    if rem <= 0.0:
+        _ROTATE_AUTH_EXPIRED_STATE.pop(key, None)
+        return 0.0
+    return rem
+
+
+def record_auth_expired_cooldown(
+    storage_path: Path,
+    *,
+    backoff_seconds: float = ROTATE_AUTH_EXPIRED_BACKOFF_SECONDS,
+) -> float:
+    """Pause proactive `RotateCookies` polling after unrecoverable 401/403 until re-login or timeout."""
+    key = _storage_cooldown_key(storage_path)
+    _ROTATE_AUTH_EXPIRED_STATE[key] = (
+        time.monotonic() + backoff_seconds,
+        _storage_mtime(storage_path),
+    )
+    logger.warning(
+        "Proactive cookie rotation failed with expired/revoked Google session (%s); "
+        "pausing proactive RotateCookies for %.0fs (resumes automatically once storage_state.json is updated).",
+        storage_path,
+        backoff_seconds,
+    )
+    return backoff_seconds
+
+
+def get_last_rotation_http_status(storage_path: Path) -> int | None:
+    """Return the most recent HTTP status code observed from `RotateCookies` for `storage_path`."""
+    return _ROTATE_LAST_HTTP_STATUS.get(_storage_cooldown_key(storage_path))
+
+
 def get_rotation_cooldown_remaining(storage_path: Path) -> float:
-    """Return remaining seconds of proactive `RotateCookies` HTTP 429 backoff for `storage_path`."""
-    until = _ROTATE_COOLDOWN_UNTIL.get(_storage_cooldown_key(storage_path), 0.0)
-    return max(0.0, until - time.monotonic())
+    """Return remaining seconds of proactive `RotateCookies` backoff (HTTP 429 or dead-auth circuit breaker)."""
+    rate_rem = max(0.0, _ROTATE_COOLDOWN_UNTIL.get(_storage_cooldown_key(storage_path), 0.0) - time.monotonic())
+    auth_rem = get_auth_expired_cooldown_remaining(storage_path)
+    return max(rate_rem, auth_rem)
 
 
 def clear_rotation_cooldown(storage_path: Path | None = None) -> None:
-    """Reset in-memory HTTP 429 rotation backoff state (for tests or after fresh login)."""
+    """Reset in-memory rotation backoff state (for tests or after fresh login)."""
     if storage_path is None:
         _ROTATE_COOLDOWN_UNTIL.clear()
         _ROTATE_CONSECUTIVE_429.clear()
+        _ROTATE_AUTH_EXPIRED_STATE.clear()
+        _ROTATE_LAST_HTTP_STATUS.clear()
         return
     key = _storage_cooldown_key(storage_path)
     _ROTATE_COOLDOWN_UNTIL.pop(key, None)
     _ROTATE_CONSECUTIVE_429.pop(key, None)
+    _ROTATE_AUTH_EXPIRED_STATE.pop(key, None)
+    _ROTATE_LAST_HTTP_STATUS.pop(key, None)
 
 
 def load_cookies_from_storage(storage_path: Path) -> httpx.Cookies:
@@ -226,6 +286,7 @@ async def rotate_google_cookies(
                 headers=_ROTATE_HEADERS,
                 content=_ROTATE_BODY,
             )
+            _ROTATE_LAST_HTTP_STATUS[cooldown_key] = resp.status_code
             if resp.status_code == 429:
                 strikes = _ROTATE_CONSECUTIVE_429.get(cooldown_key, 0) + 1
                 _ROTATE_CONSECUTIVE_429[cooldown_key] = strikes
@@ -250,6 +311,7 @@ async def rotate_google_cookies(
                 return None
             _ROTATE_CONSECUTIVE_429.pop(cooldown_key, None)
             _ROTATE_COOLDOWN_UNTIL.pop(cooldown_key, None)
+            _ROTATE_AUTH_EXPIRED_STATE.pop(cooldown_key, None)
             rotated_jar = client.cookies
             _merge_jar_into_storage_file(storage_path, rotated_jar)
             return load_cookies_from_storage(storage_path)
