@@ -18,10 +18,11 @@ Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano 
   - **Veo 3.1 & Omni 1.2 Video Generation**:
     - Text-to-Video (`YhhmEf` / `IJhj9c`)
     - Start-Frame Image-to-Video (`eb1hJf`)
-    - **Start + End Frame Interpolation** (`nprQif`)
+    - **Start + End Frame Interpolation** (`nprQif` on Veo 3.1 `8s`, and `macaron_cookie_i2v_fl_{duration}s` on **Omni 1.2 Flash** supporting flexible **`3..10s`** integer durations in both `16:9` and `9:16`)
     - **Multi-Reference Ingredients-to-Video (R2V)** (`MZZa6b`)
     - **Video Extend** (`fZytfe`, configurable `3..10s` on Omni 1.2 Flash), **Own-Footage Video Upload & Conversational Edit** (Scotty `/upload/v1/flow/upload/video/{project_id}` + `jIps6`, 3–15s clips), & **1080p / 4K Upsample** (`p0UkFb`)
     - **Video Frame Extraction** (`fdJi4e` — capture any timestamp as a reusable image `media_id`)
+  - **Multi-Account Profiles**: Isolated `storage_state.json` and project context per account (`gflow profile list`, `gflow profile switch <name>`, `gflow -p <name> login --fresh`, `gflow-mcp --profile <name>`).
   - **Scene Builder**: Create multi-clip timelines, append/insert clips, reorder, trim in/out timestamps, remove clips, and render/stitch continuous **MP4 exports** (`GjQLTd` + `IxdSwd`).
 - **Dual-Mode MCP Server (`gflow-mcp`)**:
   - **`stdio`** (default) for Antigravity, Claude Code, Claude Desktop, Cursor, and Codex.
@@ -57,13 +58,19 @@ gflow login --from-notebooklm
 
 # Verify authentication, live credits, and XSRF/reCAPTCHA bootstrap:
 gflow doctor
-gflow usage
+gflow --json usage   # returns total_credits, subscription_credits, renews_at
+
+# Multi-account profiles (isolated login & project state per profile):
+gflow -p work login --fresh
+gflow profile list
+gflow profile switch work
+gflow -p work --json usage
 ```
 
 ### 2. Manage Projects & Generate Assets via CLI
 
 ```bash
-# List projects or create & activate a new one
+# List projects or create & activate a new one (use --no-use in scripts to avoid changing global state)
 gflow list
 gflow create "Cyberpunk Short Film" --use
 
@@ -77,9 +84,9 @@ gflow generate video "Camera dollies forward through steam as neon signs flicker
 # Extract the final frame at 7.8s to chain Shot 2 seamlessly
 gflow frame-save <shot1_media_id> --at 7.8
 
-# Start + End frame interpolation
+# Start + End frame interpolation (Omni 1.2 Flash supports 3..10s integer durations; Veo 3.1 is 8s)
 gflow generate video "Smooth whip-pan transition from alley to rooftop skyline" \
-  --start-frame <frame_a_id> --end-frame <frame_b_id> --wait
+  --model omni --duration 5 --start-frame <frame_a_id> --end-frame <frame_b_id> --wait
 
 # Extend an existing clip up to 10s with Omni 1.2 Flash
 gflow extend <shot1_media_id> "Camera pans up to reveal rooftop fireworks" \
@@ -99,7 +106,44 @@ gflow scene trim <scene_id> 0 --start 0.5 --end 7.5
 gflow scene export <scene_id> -o final_cut.mp4
 ```
 
-Every command supports `--json` for deterministic agent parsing.
+Every command supports `--json` for deterministic agent parsing, plus `-p / --profile <name>` and `-P / --project <id>` for stateless scripting.
+
+### 3. Single-Session Batching (`gflow batch`) & Safe Multi-Batch Pacing
+
+For multi-shot storyboards, bundle uploads, chained keyframes, and start+end videos into **one warm browser session** via `gflow batch` (supports `"$step_id"` and `"$prev"` variable substitution in `base_image`, `start_frame`, `end_frame`, `refs`, and `video_media_id`, or `-` for stdin):
+
+```json
+{
+  "project_id": "<project_uuid>",
+  "steps": [
+    { "op": "upload_image", "step_id": "master_1", "path": "./char_front.jpg" },
+    {
+      "op": "generate_image", "step_id": "kf1", "model": "pro", "aspect": "9:16",
+      "count": 1, "refs": ["$master_1"], "prompt": "Opening keyframe...",
+      "download": true, "output": "./out/kf1.jpg", "wait": true
+    },
+    {
+      "op": "generate_image", "step_id": "kf2", "model": "pro", "aspect": "9:16",
+      "count": 1, "refs": ["$kf1", "$master_1"], "prompt": "Closing keyframe...",
+      "download": true, "output": "./out/kf2.jpg", "wait": true
+    },
+    {
+      "op": "generate_video", "step_id": "seg1", "model": "omni", "aspect": "9:16",
+      "resolution": "720p", "duration": 5, "count": 1,
+      "start_frame": "$kf1", "end_frame": "$kf2", "prompt": "Smooth motion...",
+      "download": true, "output": "./out/seg1.mp4", "wait": true
+    }
+  ]
+}
+```
+
+```bash
+gflow --profile work --json batch -P <project_uuid> ./storyboard_steps.json
+```
+
+**Production Tips (Verified in Multi-Episode Runs)**:
+- **Benchmark**: A 15s short (2 uploads + 4 Nano Banana Pro `9:16` keyframes + 3 × 5s Omni 1.2 `720p` start+end clips) in one `gflow batch` completes in **~2 minutes** and consumes **`~45 credits`** with zero GPU usage.
+- **Anti-Automation Hygiene**: Keep **1 warm `gflow batch` per episode**, sleep a **randomized `120–180s` cooldown** between consecutive batches, enforce a **hard circuit breaker** (abort immediately without retrying on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED`), and skip already-rendered files for idempotent resume.
 
 ---
 

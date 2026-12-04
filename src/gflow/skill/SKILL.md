@@ -13,24 +13,30 @@ description: >-
 
 Use `gflow` (or the `gflow-mcp` MCP tools when mounted) whenever the user wants to create images, cinematic video shots, multi-shot storyboards, character-consistent clips, or Scene Builder timelines using their Google Flow subscription (`flow.google.com`).
 
-## 1. Session & Project Context
+## 1. Session, Profiles & Project Context
 
 Always verify authentication and set or pass a project before generating assets:
 
 ```bash
-gflow status                  # Active profile & current project context
-gflow usage                   # Live Google Flow AI credits & renewal timestamp
-gflow list                    # List existing Flow projects
-gflow create "Story v1"       # Create a new project
-gflow use <project_id_prefix> # Pin active project so subsequent commands omit -P
+gflow status                           # Active profile & current project context
+gflow --json usage                     # Live credits JSON: total_credits, subscription_credits, renews_at
+gflow list                             # List existing Flow projects
+gflow create "Story v1"                # Create & pin a new project (pass --no-use in scripts)
+gflow use <project_id_prefix>          # Pin active project so subsequent commands omit -P
+
+# Multi-account profile management (isolated storage_state.json + project context per profile)
+gflow profile list                     # List configured profiles (* marks active)
+gflow -p work login --fresh            # Add a separate Google account in a clean browser profile
+gflow profile switch work              # Switch global default profile
+gflow -p work --json usage             # Target a specific profile without changing global default
 ```
 
-All commands support `--json` for structured machine parsing (including structured JSON error payloads on failure) and `-P / --project <id>` to target a specific project without changing global state.
+All commands support `--json` for structured machine parsing (including structured JSON error payloads on failure), `-p / --profile <name>` to target a specific account, and `-P / --project <id>` to target a specific project without changing global state. **In scripts and multi-task agent runs, always pass `--profile <name> -P <project_id>` explicitly and use `gflow create "..." --no-use`** so concurrent workflows never clobber global active state.
 
 > **Runtime Footprint & Anti-Automation Boundaries (Important)**:
 > - **Local Headless Browser Overhead**: Read-only queries (`status`, `usage`, `list`, `media`) are pure HTTP, but every mutation (`upload`, `generate`, `extend`, `edit`) launches a local headless Chromium page to mint Enterprise reCAPTCHA tokens (`~300–600 MB` RAM). It is **not** zero-local-compute.
 > - **Never Loop One-Shot CLI Mutations**: Spawning repeated `gflow` subprocesses in a tight shell/Python loop cold-boots a new Chromium context each time and rapidly triggers Google's `PUBLIC_ERROR_UNUSUAL_ACTIVITY` (`RISK_CHALLENGED`). Always prefer mounted `gflow-mcp` tools, a single `FlowClient` Python session, multi-file `gflow upload`, or `gflow batch <manifest.json>`.
-> - **Not for 24×7 Unattended High-Frequency Pipelines**: If any call returns `error_code: "RISK_CHALLENGED"` (`retriable: false`), **stop automated calls immediately** rather than retrying.
+> - **Safe Multi-Batch Pattern (Multi-Episode Runs)**: When running several storyboards/episodes sequentially, keep **1 warm `gflow batch` per episode**, add a **randomized inter-batch cooldown (`120–180s`)**, enforce a **hard circuit breaker** (stop immediately on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED` — never auto-retry), skip already-rendered outputs for idempotent resume, and check `gflow --profile <name> --json usage` before/after each batch. Avoid high-frequency multi-account rotation on the same IP; exhaust one account cleanly before manually switching profiles.
 
 ## 2. Image Generation, Multi-Upload & Single-Session Batching (Nano Banana)
 
@@ -46,13 +52,42 @@ gflow upload ./puppy_front.png ./puppy_side.png
 gflow generate image "Same puppy holding a megaphone on a wooden crate" \
   --ref <media_id_or_local_path> --base-image <optional_prev_frame_id> --aspect 9:16 --download
 
-# Execute multi-step uploads + chained keyframes/videos in ONE browser session
-gflow --json batch ./storyboard_steps.json
+# Execute multi-step uploads + chained keyframes/videos in ONE warm browser session (or '-' for stdin)
+gflow --profile <name> --json batch -P <project_id> ./storyboard_steps.json
+```
+
+### `gflow batch` Manifest Schema (`$step_id` / `$prev` Chaining)
+
+Each step can declare `"step_id"` and later steps reference `"$<step_id>"` or `"$prev"` in `base_image`, `start_frame`, `end_frame`, `refs`, or `video_media_id`:
+
+```json
+{
+  "project_id": "<project_uuid>",
+  "steps": [
+    { "op": "upload_image", "step_id": "master_1", "path": "./char_front.jpg" },
+    {
+      "op": "generate_image", "step_id": "kf1", "model": "pro", "aspect": "9:16",
+      "count": 1, "refs": ["$master_1"], "prompt": "Opening keyframe...",
+      "download": true, "output": "./out/kf1.jpg", "wait": true
+    },
+    {
+      "op": "generate_image", "step_id": "kf2", "model": "pro", "aspect": "9:16",
+      "count": 1, "refs": ["$kf1", "$master_1"], "prompt": "Next keyframe in same room...",
+      "download": true, "output": "./out/kf2.jpg", "wait": true
+    },
+    {
+      "op": "generate_video", "step_id": "seg1", "model": "omni", "aspect": "9:16",
+      "resolution": "720p", "duration": 5, "count": 1,
+      "start_frame": "$kf1", "end_frame": "$kf2", "prompt": "Smooth motion...",
+      "download": true, "output": "./out/seg1.mp4", "wait": true
+    }
+  ]
+}
 ```
 
 ## 3. Video Generation & Advanced Shot Control (Veo 3.1 & Omni 1.2 Flash)
 
-`gflow generate video` automatically selects the optimal backend RPC based on inputs:
+`gflow generate video` automatically selects the optimal backend RPC based on inputs. **Model tip**: `--model omni` (**Omni 1.2 Flash**) natively supports **Start+End Frame Interpolation** (`16:9` and `9:16`) with flexible integer durations **`3..10s`** (ideal for tight 5s multi-shot shorts, whereas Veo 3.1 `fast`/`quality` are fixed at 8s), plus `3..15s` single-shot/edit clips. *Empirical benchmark*: a 15s short built via one `gflow batch` (2 uploads + 4 Nano Banana Pro 9:16 keyframes + 3 × 5s Omni 1.2 720p start+end clips) completes in **~2 minutes** and costs **`~45 credits`** with zero local/cloud GPU usage.
 
 ```bash
 # 1) Text-to-Video (models: fast, quality, lite, omni [Omni 1.2 Flash])
@@ -63,10 +98,10 @@ gflow generate video "Cinematic tracking shot of a puppy patrolling a sunlit hal
 gflow generate video "Puppy takes three waddling steps forward, locked camera" \
   --start-frame <media_id_or_path> --model omni --duration 4 --aspect 9:16 --download
 
-# 3) First + Last Frame Transition (Start + End Frame Interpolation)
+# 3) First + Last Frame Transition (Start + End Frame Interpolation; omni supports 3..10s, quality/fast are 8s)
 gflow generate video "Smooth camera push-in as puppy falls asleep on the bed" \
   --start-frame <start_id_or_path> --end-frame <end_id_or_path> \
-  --model quality --aspect 9:16 --download
+  --model omni --duration 5 --aspect 9:16 --download
 
 # 4) Multi-Reference Ingredients-to-Video (up to 3 character/prop/scene references)
 gflow generate video "The puppy plays with the yellow duck in the living room" \
