@@ -102,7 +102,8 @@ gflow upsample <shot1_media_id> --target 1080p --wait -o shot1_1080p.mp4
 
 # Assemble & export a multi-clip stitched MP4 in Scene Builder
 gflow scene create "Main Cut" --aspect 16:9 --clip <shot1_media_id> --clip <shot2_media_id>
-gflow scene trim <scene_id> 0 --start 0.5 --end 7.5
+gflow scene trim <scene_id> --index 0 --start 0.5 --end 7.5
+gflow scene reorder <scene_id> --from-index 1 --to-index 0
 gflow scene export <scene_id> -o final_cut.mp4
 ```
 
@@ -138,12 +139,13 @@ For multi-shot storyboards, bundle uploads, chained keyframes, and start+end vid
 ```
 
 ```bash
-gflow --profile work --json batch -P <project_uuid> ./storyboard_steps.json
+# -P overrides manifest 'project_id'; --resume skips already-rendered output files & reuses cached step_ids
+gflow --profile work --json batch --resume -P <project_uuid> ./storyboard_steps.json
 ```
 
 **Production Tips (Verified in Multi-Episode Runs)**:
 - **Benchmark**: A 15s short (2 uploads + 4 Nano Banana Pro `9:16` keyframes + 3 × 5s Omni 1.2 `720p` start+end clips) in one `gflow batch` completes in **~2 minutes** and consumes **`~45 credits`** with zero GPU usage.
-- **Anti-Automation Hygiene**: Keep **1 warm `gflow batch` per episode**, sleep a **randomized `120–180s` cooldown** between consecutive batches, enforce a **hard circuit breaker** (abort immediately without retrying on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED`), and skip already-rendered files for idempotent resume.
+- **Anti-Automation Hygiene**: Keep **1 warm `gflow batch` per episode**, sleep a **randomized `120–180s` cooldown** between consecutive batches, enforce a **hard circuit breaker** (abort immediately without retrying on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED`), and pass `--resume` (or `"resume": true`) so interrupted batches skip already-rendered steps without double-charging credits.
 
 ---
 

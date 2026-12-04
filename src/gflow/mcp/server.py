@@ -1252,7 +1252,7 @@ def create_server(
         Modes automatically selected from supplied inputs:
         - Text-to-Video: only `prompt`
         - Start-Frame Image-to-Video: `start_frame_media_id`
-        - Start + End Frame Interpolation: `start_frame_media_id` + `end_frame_media_id`
+        - Start + End Frame Interpolation: `start_frame_media_id` + `end_frame_media_id` (`3..10s` on `omni`, `8s` on Veo 3.1)
         - Multi-Reference R2V: `reference_media_ids` (1..3 media IDs)
 
         Always persists and returns `job_id` before polling. If rendering exceeds `wait_timeout_seconds`

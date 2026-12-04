@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 import json
 import sys
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from ..auth import (
 from ..client import FlowClient
 from ..exceptions import GFlowError, ValidationError
 from ..paths import (
+    _atomic_write_json,
     get_active_profile,
     list_profiles,
     load_context,
@@ -1086,16 +1088,39 @@ def _resolve_batch_var(value: Any, step_vars: dict[str, str], prev_id: str | Non
     return step_vars[token]
 
 
+def _batch_file_sig(path_like: str | Path) -> str | None:
+    p = Path(str(path_like)).expanduser()
+    try:
+        if not p.is_file():
+            return None
+        st = p.stat()
+        return f"{p.resolve()}:{st.st_size}:{st.st_mtime_ns}"
+    except OSError:
+        return None
+
+
 @cli.command("batch")
 @click.argument("manifest_path")
-@click.option("-P", "--project", default=None, help="Default Project ID (overrides active project unless manifest sets one).")
+@click.option(
+    "-P",
+    "--project",
+    default=None,
+    help="Project ID override (takes precedence over manifest 'project_id' and active project).",
+)
+@click.option(
+    "--resume/--no-resume",
+    default=False,
+    show_default=True,
+    help="Skip already-rendered output files and reuse cached step_id media IDs from sidecar state.",
+)
 @click.pass_obj
-def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
+def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: bool) -> None:
     """Execute multiple uploads and chained generations sequentially in ONE warm browser session.
 
     Pass a JSON manifest file path (or '-' for stdin) containing ``{"steps": [...]}``.
     Steps can set ``"step_id": "kf1"`` and later steps can reference ``"$kf1"`` or ``"$prev"``
     in ``base_image``, ``start_frame``, ``end_frame``, ``refs``, or ``video_media_id``.
+    Pass ``--resume`` (or ``"resume": true`` in manifest) for step-level idempotent resume.
     """
     prof = get_active_profile(state.profile)
 
@@ -1117,10 +1142,52 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
         step_vars: dict[str, str] = {}
         step_results: list[dict[str, Any]] = []
         prev_id: str | None = None
-        current_pid: str | None = manifest.get("project_id") or project
+        current_pid: str | None = project or manifest.get("project_id")
+        active_ctx_pid: str | None = load_context(prof).get("project_id")
 
-        async with state.make_client() as client:
+        manifest_resume = bool(manifest.get("resume", False))
+        any_step_skip = any(isinstance(s, dict) and "skip_existing" in s for s in steps)
+        persist_state = bool(resume or manifest_resume or manifest.get("state_file") or any_step_skip)
+
+        sidecar_path: Path | None = None
+        if persist_state:
+            if manifest.get("state_file"):
+                sidecar_path = Path(str(manifest["state_file"])).expanduser()
+            elif manifest_path.strip() != "-":
+                sidecar_path = Path(f"{Path(manifest_path).expanduser()}.state.json")
+
+        state_doc: dict[str, Any] = {"scopes": {}}
+        if sidecar_path is not None and sidecar_path.is_file():
+            try:
+                loaded_state = json.loads(sidecar_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_state, dict) and isinstance(loaded_state.get("scopes"), dict):
+                    state_doc = loaded_state
+            except (OSError, ValueError):
+                pass
+
+        def _scope_key_for(pid_val: str | None) -> str:
+            effective = pid_val or active_ctx_pid or "_active_"
+            return f"{prof}:{effective}"
+
+        def _persist_step_state(scope_k: str, skey: str, record: dict[str, Any]) -> None:
+            if sidecar_path is None:
+                return
+            scopes = state_doc.setdefault("scopes", {})
+            bucket = scopes.setdefault(scope_k, {})
+            bucket[skey] = record
+            _atomic_write_json(sidecar_path, state_doc, mode=0o600)
+
+        async with AsyncExitStack() as stack:
+            lazy_client: FlowClient | None = None
+
+            async def _get_client() -> FlowClient:
+                nonlocal lazy_client
+                if lazy_client is None:
+                    lazy_client = await stack.enter_async_context(state.make_client())
+                return lazy_client
+
             if manifest.get("create_project"):
+                client = await _get_client()
                 proj = await client.create_project(str(manifest["create_project"]))
                 current_pid = proj.id
                 if manifest.get("use_project"):
@@ -1134,9 +1201,92 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
                     raise ValidationError(f"Batch step #{idx} must be an object with a string 'op' field.")
                 op = step["op"].strip().lower().replace("-", "_")
                 step_id = str(step["step_id"]).strip() if step.get("step_id") else None
+                skey = step_id or f"step_{idx}"
                 eff_pid = _resolve_batch_var(step.get("project_id"), step_vars, prev_id) or current_pid
+                scope_k = _scope_key_for(str(eff_pid) if eff_pid else None)
+                scope_bucket: dict[str, Any] = state_doc.get("scopes", {}).get(scope_k, {})
+                should_try_skip = (
+                    bool(step.get("skip_existing"))
+                    if "skip_existing" in step
+                    else bool(resume or manifest_resume)
+                )
 
                 try:
+                    # 1. Resume check for generation/edit steps with an existing non-empty output file
+                    if should_try_skip and op in (
+                        "generate_image",
+                        "generate_video",
+                        "extend",
+                        "extend_video",
+                        "edit",
+                        "edit_video",
+                    ):
+                        out_raw = step.get("output")
+                        if isinstance(out_raw, str) and out_raw.strip():
+                            out_file = Path(out_raw).expanduser()
+                            if out_file.is_file() and out_file.stat().st_size > 0:
+                                cached_rec = scope_bucket.get(skey)
+                                cached_mid = (
+                                    str(cached_rec["media_id"])
+                                    if isinstance(cached_rec, dict) and cached_rec.get("media_id")
+                                    else None
+                                )
+                                produced_id_skip = cached_mid or str(out_file)
+                                entry_skip: dict[str, Any] = {
+                                    "index": idx,
+                                    "op": op,
+                                    "step_id": step_id,
+                                    "media_id": produced_id_skip,
+                                    "saved_path": str(out_file),
+                                    "skipped": True,
+                                }
+                                prev_id = produced_id_skip
+                                if step_id:
+                                    step_vars[step_id] = produced_id_skip
+                                step_results.append(entry_skip)
+                                continue
+
+                    # 2. Resume check for upload steps with unchanged local source signature in same project scope
+                    if should_try_skip and op in ("upload", "upload_image", "upload_video"):
+                        if op in ("upload", "upload_image") and "paths" in step:
+                            raw_paths = step["paths"]
+                            src_sig = (
+                                "|".join(sig or "?" for sig in (_batch_file_sig(x) for x in raw_paths))
+                                if isinstance(raw_paths, list) and raw_paths
+                                else None
+                            )
+                        else:
+                            single_p = step.get("path") or step.get("file_path")
+                            src_sig = _batch_file_sig(single_p) if single_p else None
+                        cached_up = scope_bucket.get(skey)
+                        if (
+                            src_sig
+                            and "?" not in src_sig
+                            and isinstance(cached_up, dict)
+                            and cached_up.get("op") == op
+                            and cached_up.get("source_sig") == src_sig
+                            and cached_up.get("media_id")
+                        ):
+                            produced_up = str(cached_up["media_id"])
+                            entry_up: dict[str, Any] = {
+                                "index": idx,
+                                "op": op,
+                                "step_id": step_id,
+                                "media_id": produced_up,
+                                "skipped": True,
+                            }
+                            if "items" in cached_up:
+                                entry_up["items"] = cached_up["items"]
+                            if "item" in cached_up:
+                                entry_up["item"] = cached_up["item"]
+                            prev_id = produced_up
+                            if step_id:
+                                step_vars[step_id] = produced_up
+                            step_results.append(entry_up)
+                            continue
+
+                    client = await _get_client()
+
                     if op == "create_project":
                         proj = await client.create_project(str(step.get("title") or "Untitled project"))
                         current_pid = proj.id
@@ -1154,20 +1304,33 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
                                 raise ValidationError(f"Step #{idx} ({op}): 'paths' must be a non-empty list.")
                             items = await client.upload_images(eff_pid, paths)
                             produced_id = items[0].id
+                            serialized_items = [it.to_dict() for it in items]
                             entry = {
                                 "index": idx,
                                 "op": op,
                                 "step_id": step_id,
                                 "media_id": produced_id,
-                                "items": [it.to_dict() for it in items],
+                                "items": serialized_items,
                             }
+                            sig_multi = "|".join(sig or "?" for sig in (_batch_file_sig(x) for x in paths))
+                            _persist_step_state(
+                                scope_k,
+                                skey,
+                                {"op": op, "media_id": produced_id, "source_sig": sig_multi, "items": serialized_items},
+                            )
                         else:
                             p = step.get("path") or step.get("file_path")
                             if not p:
                                 raise ValidationError(f"Step #{idx} ({op}): missing 'path' or 'paths'.")
                             it = await client.upload_image(eff_pid, str(p))
                             produced_id = it.id
-                            entry = {"index": idx, "op": op, "step_id": step_id, "media_id": it.id, "item": it.to_dict()}
+                            item_dict = it.to_dict()
+                            entry = {"index": idx, "op": op, "step_id": step_id, "media_id": it.id, "item": item_dict}
+                            _persist_step_state(
+                                scope_k,
+                                skey,
+                                {"op": op, "media_id": it.id, "source_sig": _batch_file_sig(p), "item": item_dict},
+                            )
                     elif op == "upload_video":
                         p = step.get("path") or step.get("file_path")
                         if not p:
@@ -1180,7 +1343,13 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
                             wait=bool(step.get("wait", True)),
                         )
                         produced_id = it.id
-                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": it.id, "item": it.to_dict()}
+                        item_dict = it.to_dict()
+                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": it.id, "item": item_dict}
+                        _persist_step_state(
+                            scope_k,
+                            skey,
+                            {"op": op, "media_id": it.id, "source_sig": _batch_file_sig(p), "item": item_dict},
+                        )
                     elif op == "generate_image":
                         refs_raw = step.get("refs", step.get("references"))
                         refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
@@ -1205,6 +1374,8 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
                             out_items.append(d)
                         produced_id = items[0].id if items else None
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
+                        if produced_id:
+                            _persist_step_state(scope_k, skey, {"op": op, "media_id": produced_id, "output": step.get("output")})
                     elif op == "generate_video":
                         refs_raw = step.get("refs", step.get("references"))
                         refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
@@ -1234,6 +1405,8 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
                             out_items.append(d)
                         produced_id = items[0].id if items else None
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
+                        if produced_id:
+                            _persist_step_state(scope_k, skey, {"op": op, "media_id": produced_id, "output": step.get("output")})
                     elif op == "frame_save":
                         vid_id = _resolve_batch_var(step.get("video_media_id"), step_vars, prev_id)
                         if not vid_id:
@@ -1242,6 +1415,7 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
                         it = await client.save_video_frame(eff_pid, str(vid_id), ts)
                         produced_id = it.id
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": it.id, "item": it.to_dict()}
+                        _persist_step_state(scope_k, skey, {"op": op, "media_id": it.id})
                     elif op in ("extend", "extend_video"):
                         vid_id = _resolve_batch_var(step.get("video_media_id"), step_vars, prev_id)
                         if not vid_id:
@@ -1268,6 +1442,8 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
                             out_items.append(d)
                         produced_id = items[0].id if items else None
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
+                        if produced_id:
+                            _persist_step_state(scope_k, skey, {"op": op, "media_id": produced_id, "output": step.get("output")})
                     elif op in ("edit", "edit_video"):
                         vid_src = _resolve_batch_var(step.get("video") or step.get("video_media_id"), step_vars, prev_id)
                         if not vid_src:
@@ -1296,6 +1472,8 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
                             out_items.append(d)
                         produced_id = items[0].id if items else None
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
+                        if produced_id:
+                            _persist_step_state(scope_k, skey, {"op": op, "media_id": produced_id, "output": step.get("output")})
                     else:
                         raise ValidationError(
                             f"Unsupported batch op {op!r} at step #{idx}. Supported: create_project, upload, "
@@ -1320,6 +1498,7 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
         return {
             "ok": True,
             "project_id": current_pid,
+            "skipped_count": sum(1 for r in step_results if r.get("skipped")),
             "step_ids": step_vars,
             "results": step_results,
         }
@@ -1328,11 +1507,15 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None) -> None:
     if state.as_json:
         _emit_json(result)
         return
-    console.print(f"[bold green]Batch completed![/bold green] ({len(result['results'])} steps)")
+    console.print(
+        f"[bold green]Batch completed![/bold green] "
+        f"({len(result['results'])} steps, {result['skipped_count']} skipped)"
+    )
     for row in result["results"]:
         sid_label = f" [{row['step_id']}]" if row.get("step_id") else ""
+        skip_label = " [dim](skipped)[/dim]" if row.get("skipped") else ""
         mid_label = f" -> [cyan]{row.get('media_id') or row.get('project', {}).get('id', '-')}[/cyan]"
-        console.print(f"  #{row['index']} {row['op']}{sid_label}{mid_label}")
+        console.print(f"  #{row['index']} {row['op']}{sid_label}{mid_label}{skip_label}")
 
 
 # ── Profile, Skill & MCP Installer Commands ──────────────────────────────────
@@ -1358,9 +1541,14 @@ def cmd_profile_list(state: CliState) -> None:
 
 @grp_profile.command("switch")
 @click.argument("name")
-def cmd_profile_switch(name: str) -> None:
+@click.pass_obj
+def cmd_profile_switch(state: CliState, name: str) -> None:
     set_active_profile(name)
-    console.print(f"[green]Switched active profile to:[/green] {name}")
+    resolved = get_active_profile()
+    if state.as_json:
+        _emit_json({"ok": True, "active": resolved})
+        return
+    console.print(f"[green]Switched active profile to:[/green] {resolved}")
 
 
 @cli.group("skill")
@@ -1398,8 +1586,13 @@ def cmd_skill_status(state: CliState) -> None:
 
 
 @grp_skill.command("show")
-def cmd_skill_show() -> None:
-    click.echo(get_skill_markdown())
+@click.pass_obj
+def cmd_skill_show(state: CliState) -> None:
+    md = get_skill_markdown()
+    if state.as_json:
+        _emit_json({"name": "gflow", "markdown": md})
+        return
+    click.echo(md)
 
 
 @grp_skill.command("uninstall")
@@ -1409,8 +1602,12 @@ def cmd_skill_show() -> None:
     default="all",
     show_default=True,
 )
-def cmd_skill_uninstall(target: str) -> None:
+@click.pass_obj
+def cmd_skill_uninstall(state: CliState, target: str) -> None:
     removed = uninstall_skill(target)
+    if state.as_json:
+        _emit_json(removed)
+        return
     for k, ok in removed.items():
         if ok:
             console.print(f"[yellow]Removed {k} skill.[/yellow]")
