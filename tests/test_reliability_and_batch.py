@@ -704,3 +704,206 @@ async def test_keepalive_401_self_heals_or_trips_circuit_breaker_until_relogin(
     assert mgr.renewal_telemetry()["last_rotation_status"] == "ok"
     clear_rotation_cooldown()
 
+
+# ── 8. `gflow batch -P` override precedence, `--resume`, & CLI `--json` ────────
+
+
+def test_cli_batch_project_flag_overrides_manifest_project_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
+    _FakeSessionClient.enter_count = 0
+    _FakeSessionClient.fail_on_generate_idx = None
+    fake = _FakeSessionClient()
+    monkeypatch.setattr(CliState, "make_client", lambda self: fake)
+
+    ref_img = tmp_path / "ref.png"
+    ref_img.write_bytes(TINY_PNG)
+    manifest_file = tmp_path / "manifest_override.json"
+    manifest_file.write_text(
+        json.dumps(
+            {
+                "project_id": "proj-from-old-account",
+                "steps": [
+                    {"op": "upload_image", "step_id": "m1", "path": str(ref_img)},
+                    {"op": "generate_image", "step_id": "kf1", "prompt": "Hello", "refs": ["$m1"]},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        cli,
+        ["--profile", "work", "--json", "batch", "-P", "proj-new-account", str(manifest_file)],
+    )
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.output)
+    assert out["project_id"] == "proj-new-account"
+    assert fake.calls[0] == ("upload_image", ("proj-new-account", str(ref_img)))
+    assert fake.calls[1][1]["project_id"] == "proj-new-account"
+
+
+def test_cli_batch_resume_skips_completed_steps_same_and_cross_project(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from gflow.exceptions import QuotaExceededError
+
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
+
+    class _ResumeFakeClient(_FakeSessionClient):
+        fail_video = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._vid_count = 0
+
+        async def generate_video(
+            self,
+            project_id: str | None,
+            prompt: str,
+            *,
+            start_frame: Any = None,
+            end_frame: Any = None,
+            **kwargs: Any,
+        ) -> list[MediaItem]:
+            self._vid_count += 1
+            self.calls.append(
+                (
+                    "generate_video",
+                    {
+                        "project_id": project_id,
+                        "prompt": prompt,
+                        "start_frame": start_frame,
+                        "end_frame": end_frame,
+                    },
+                )
+            )
+            if _ResumeFakeClient.fail_video:
+                raise QuotaExceededError("Account A out of credits on seg1")
+            return [
+                MediaItem(
+                    id=f"vid-{self._vid_count:03d}",
+                    project_id=project_id or "proj-default",
+                    media_type="video",
+                    video_url=f"https://example.com/vid-{self._vid_count:03d}.mp4",
+                )
+            ]
+
+    _FakeSessionClient.enter_count = 0
+    _FakeSessionClient.fail_on_generate_idx = None
+    fake = _ResumeFakeClient()
+    monkeypatch.setattr(CliState, "make_client", lambda self: fake)
+
+    ref_img = tmp_path / "char.png"
+    ref_img.write_bytes(TINY_PNG)
+    kf1_out = tmp_path / "out" / "kf1.jpg"
+    seg1_out = tmp_path / "out" / "seg1.mp4"
+    manifest_file = tmp_path / "episode_steps.json"
+    manifest_file.write_text(
+        json.dumps(
+            {
+                "project_id": "proj-acct-a",
+                "steps": [
+                    {"op": "upload_image", "step_id": "master_1", "path": str(ref_img)},
+                    {
+                        "op": "generate_image",
+                        "step_id": "kf1",
+                        "refs": ["$master_1"],
+                        "prompt": "Keyframe 1",
+                        "download": True,
+                        "output": str(kf1_out),
+                    },
+                    {
+                        "op": "generate_video",
+                        "step_id": "seg1",
+                        "model": "omni",
+                        "duration": 5,
+                        "start_frame": "$kf1",
+                        "prompt": "Motion 1",
+                        "download": True,
+                        "output": str(seg1_out),
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    # 1) First run fails on seg1 after uploading master_1 and downloading kf1.jpg
+    r1 = runner.invoke(cli, ["--profile", "acct_a", "--json", "batch", "--resume", str(manifest_file)])
+    assert r1.exit_code == 2
+    err1 = json.loads(r1.output)
+    assert err1["error_code"] == "QUOTA_EXCEEDED"
+    assert kf1_out.is_file()
+    assert not seg1_out.exists()
+    assert (tmp_path / "episode_steps.json.state.json").is_file()
+
+    # 2) Same-account resume: skips BOTH master_1 upload and kf1 image gen, reuses kf-001 media_id for seg1!
+    _ResumeFakeClient.fail_video = False
+    fake.calls.clear()
+    r2 = runner.invoke(cli, ["--profile", "acct_a", "--json", "batch", "--resume", str(manifest_file)])
+    assert r2.exit_code == 0, r2.output
+    out2 = json.loads(r2.output)
+    assert out2["skipped_count"] == 2
+    assert len(fake.calls) == 1
+    assert fake.calls[0][0] == "generate_video"
+    assert fake.calls[0][1]["start_frame"] == "kf-001"
+    assert seg1_out.is_file()
+
+    # 3) Fully-rendered resume: skips all 3 steps WITHOUT even entering make_client()!
+    before_enters = _FakeSessionClient.enter_count
+    fake.calls.clear()
+    r3 = runner.invoke(cli, ["--profile", "acct_a", "--json", "batch", "--resume", str(manifest_file)])
+    assert r3.exit_code == 0, r3.output
+    out3 = json.loads(r3.output)
+    assert out3["skipped_count"] == 3
+    assert fake.calls == []
+    assert _FakeSessionClient.enter_count == before_enters
+
+    # 4) Cross-account resume (`--profile acct_b -P proj-acct-b`) when seg1 needs rendering:
+    #    kf1.jpg is STILL skipped (0 Nano Banana credits!), and $kf1 falls back to local file path str(kf1_out)
+    seg1_out.unlink()
+    fake.calls.clear()
+    r4 = runner.invoke(
+        cli,
+        ["--profile", "acct_b", "--json", "batch", "--resume", "-P", "proj-acct-b", str(manifest_file)],
+    )
+    assert r4.exit_code == 0, r4.output
+    out4 = json.loads(r4.output)
+    assert out4["project_id"] == "proj-acct-b"
+    assert out4["skipped_count"] == 1  # kf1 skipped!
+    op_names = [c[0] for c in fake.calls]
+    assert "generate_image" not in op_names
+    vid_call = next(c[1] for c in fake.calls if c[0] == "generate_video")
+    assert vid_call["project_id"] == "proj-acct-b"
+    assert vid_call["start_frame"] == str(kf1_out)
+
+
+def test_cli_profile_switch_and_skill_commands_support_json(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
+    runner = CliRunner()
+
+    res_sw = runner.invoke(cli, ["--json", "profile", "switch", "work"])
+    assert res_sw.exit_code == 0, res_sw.output
+    sw_data = json.loads(res_sw.output)
+    assert sw_data == {"ok": True, "active": "work"}
+
+    res_show_json = runner.invoke(cli, ["--json", "skill", "show"])
+    assert res_show_json.exit_code == 0, res_show_json.output
+    show_data = json.loads(res_show_json.output)
+    assert show_data["name"] == "gflow"
+    assert "Google Flow" in show_data["markdown"]
+
+    res_show_raw = runner.invoke(cli, ["skill", "show"])
+    assert res_show_raw.exit_code == 0
+    assert res_show_raw.output.startswith("---\nname: gflow")
+
+

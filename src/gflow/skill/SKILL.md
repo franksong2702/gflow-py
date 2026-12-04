@@ -27,7 +27,7 @@ gflow use <project_id_prefix>          # Pin active project so subsequent comman
 # Multi-account profile management (isolated storage_state.json + project context per profile)
 gflow profile list                     # List configured profiles (* marks active)
 gflow -p work login --fresh            # Add a separate Google account in a clean browser profile
-gflow profile switch work              # Switch global default profile
+gflow profile switch work              # Switch global default profile (restart running gflow-mcp to apply)
 gflow -p work --json usage             # Target a specific profile without changing global default
 ```
 
@@ -36,7 +36,7 @@ All commands support `--json` for structured machine parsing (including structur
 > **Runtime Footprint & Anti-Automation Boundaries (Important)**:
 > - **Local Headless Browser Overhead**: Read-only queries (`status`, `usage`, `list`, `media`) are pure HTTP, but every mutation (`upload`, `generate`, `extend`, `edit`) launches a local headless Chromium page to mint Enterprise reCAPTCHA tokens (`~300–600 MB` RAM). It is **not** zero-local-compute.
 > - **Never Loop One-Shot CLI Mutations**: Spawning repeated `gflow` subprocesses in a tight shell/Python loop cold-boots a new Chromium context each time and rapidly triggers Google's `PUBLIC_ERROR_UNUSUAL_ACTIVITY` (`RISK_CHALLENGED`). Always prefer mounted `gflow-mcp` tools, a single `FlowClient` Python session, multi-file `gflow upload`, or `gflow batch <manifest.json>`.
-> - **Safe Multi-Batch Pattern (Multi-Episode Runs)**: When running several storyboards/episodes sequentially, keep **1 warm `gflow batch` per episode**, add a **randomized inter-batch cooldown (`120–180s`)**, enforce a **hard circuit breaker** (stop immediately on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED` — never auto-retry), skip already-rendered outputs for idempotent resume, and check `gflow --profile <name> --json usage` before/after each batch. Avoid high-frequency multi-account rotation on the same IP; exhaust one account cleanly before manually switching profiles.
+> - **Safe Multi-Batch Pattern (Multi-Episode Runs)**: When running several storyboards/episodes sequentially, keep **1 warm `gflow batch --resume` per episode**, add a **randomized inter-batch cooldown (`120–180s`)**, enforce a **hard circuit breaker** (stop immediately on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED` — never auto-retry), skip already-rendered outputs (`--resume`) for step-level idempotent recovery, and check `gflow --profile <name> --json usage` before/after each batch. Avoid high-frequency multi-account rotation on the same IP; exhaust one account cleanly before manually switching profiles.
 
 ## 2. Image Generation, Multi-Upload & Single-Session Batching (Nano Banana)
 
@@ -53,7 +53,8 @@ gflow generate image "Same puppy holding a megaphone on a wooden crate" \
   --ref <media_id_or_local_path> --base-image <optional_prev_frame_id> --aspect 9:16 --download
 
 # Execute multi-step uploads + chained keyframes/videos in ONE warm browser session (or '-' for stdin)
-gflow --profile <name> --json batch -P <project_id> ./storyboard_steps.json
+# (-P overrides manifest 'project_id'; --resume skips already-rendered outputs & reuses cached step_ids)
+gflow --profile <name> --json batch --resume -P <project_id> ./storyboard_steps.json
 ```
 
 ### `gflow batch` Manifest Schema (`$step_id` / `$prev` Chaining)

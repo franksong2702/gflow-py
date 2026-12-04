@@ -772,6 +772,7 @@ class FlowClient:
         )
 
         pid = await self.resolve_project_id(project_id)
+        resolved_vid_id = await self._ensure_video_media_id(pid, video_media_id)
         ref_ids = [await self._ensure_media_id(pid, r) for r in (references or [])]
         expected_uuids: list[str] = []
 
@@ -784,7 +785,7 @@ class FlowClient:
                 aspect_ratio=aspect_ratio,
                 resolution=resolution,
                 duration_seconds=duration_seconds,
-                extend_video_media_id=video_media_id.strip(),
+                extend_video_media_id=resolved_vid_id,
                 extend_start_frame=start_frame_index,
                 extend_end_frame=end_frame_index,
                 reference_media_ids=ref_ids if ref_ids else None,
