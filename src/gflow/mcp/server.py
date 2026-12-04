@@ -31,7 +31,11 @@ from .._proto import (
     resolve_video_model_key,
     resolve_video_resolution,
 )
-from ..auth import DEFAULT_KEEPALIVE_INTERVAL_SECONDS, get_rotation_cooldown_remaining
+from ..auth import (
+    DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+    get_auth_expired_cooldown_remaining,
+    get_rotation_cooldown_remaining,
+)
 from ..client import (
     ALLOWED_VIDEO_MIMES,
     MAX_EDIT_VIDEO_SECONDS,
@@ -321,7 +325,15 @@ class _ClientManager:
                     self._success_count += 1
                     self._last_success_ts = time.time()
                     self._last_status = "ok"
-                elif hasattr(client, "_storage_state_path") and get_rotation_cooldown_remaining(client._storage_state_path) > 0:
+                elif (
+                    hasattr(client, "_storage_state_path")
+                    and get_auth_expired_cooldown_remaining(client._storage_state_path) > 0
+                ):
+                    self._last_status = "auth_expired_backoff"
+                elif (
+                    hasattr(client, "_storage_state_path")
+                    and get_rotation_cooldown_remaining(client._storage_state_path) > 0
+                ):
                     self._last_status = "rate_limited_backoff"
                 else:
                     self._last_status = "skipped_or_noop"
@@ -333,8 +345,11 @@ class _ClientManager:
             self._last_status = f"error: {type(exc).__name__}"
 
     def renewal_telemetry(self) -> dict[str, Any]:
+        cooldown = 0.0
+        if self._client is not None and hasattr(self._client, "_storage_state_path"):
+            cooldown = get_rotation_cooldown_remaining(self._client._storage_state_path)
         next_due = (
-            _utc_iso(self._last_attempt_ts + self._keepalive_interval)
+            _utc_iso(self._last_attempt_ts + max(self._keepalive_interval, cooldown))
             if (self._keepalive_interval > 0 and self._last_attempt_ts is not None)
             else None
         )

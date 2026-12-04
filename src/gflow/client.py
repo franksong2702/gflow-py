@@ -68,7 +68,11 @@ from ._recaptcha import RecaptchaTokenProvider
 from ._rpc import FlowHttpRpc
 from .auth import (
     DEFAULT_RECENT_ROTATION_DEDUP_SECONDS,
+    clear_rotation_cooldown,
+    get_auth_expired_cooldown_remaining,
+    get_last_rotation_http_status,
     load_cookies_from_storage,
+    record_auth_expired_cooldown,
     recover_google_session,
     rotate_google_cookies,
 )
@@ -78,6 +82,7 @@ from .exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitedError,
+    RiskChallengedError,
     ValidationError,
 )
 from .media_probe import detect_video_mime, measure_mp4_dimensions, measure_mp4_duration
@@ -148,8 +153,15 @@ class FlowClient:
         *,
         min_fresh_age_seconds: float = DEFAULT_RECENT_ROTATION_DEDUP_SECONDS,
     ) -> bool:
-        """Proactively rotate Google `__Secure-1PSIDTS` / `SIDCC` cookies and persist to disk."""
+        """Proactively rotate Google `__Secure-1PSIDTS` / `SIDCC` cookies and persist to disk.
+
+        If `RotateCookies` rejects with HTTP 401/403, attempts a single silent session recovery
+        (sibling sync / persistent `browser_profile` SSO re-mint); if recovery also fails, trips
+        a circuit-breaker backoff so background keepalive stops hammering Google until re-login.
+        """
         async with self._recovery_lock:
+            if get_auth_expired_cooldown_remaining(self._storage_state_path) > 0.0:
+                return False
             rotated = await rotate_google_cookies(
                 self._storage_state_path,
                 min_fresh_age_seconds=min_fresh_age_seconds,
@@ -157,6 +169,19 @@ class FlowClient:
             )
             if rotated is not None:
                 await self._rpc.replace_cookies(rotated)
+                return True
+            if get_last_rotation_http_status(self._storage_state_path) in (401, 403):
+                try:
+                    recovered = await recover_google_session(
+                        profile=self._profile,
+                        storage_path=self._storage_state_path,
+                    )
+                except AuthError:
+                    record_auth_expired_cooldown(self._storage_state_path)
+                    return False
+                clear_rotation_cooldown(self._storage_state_path)
+                await self._rpc.replace_cookies(recovered)
+                await self._recaptcha.reset()
                 return True
             return False
 
@@ -1040,6 +1065,11 @@ class FlowClient:
                 if it.status == "failed":
                     err_txt = it.error_message or "upstream failure"
                     low_err = err_txt.lower()
+                    if any(k in low_err for k in ("unusual_activity", "user_banned")):
+                        raise RiskChallengedError(
+                            f"Google Flow anti-automation risk challenge triggered while generating {mid}: {err_txt}. "
+                            "Stop automated calls immediately; do not auto-retry."
+                        )
                     if any(
                         k in low_err
                         for k in (

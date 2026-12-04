@@ -533,3 +533,174 @@ async def test_mcp_structured_tool_logs_warning_and_converges_failed_and_stale_j
         and "rpc_id=jIps6" in rec.message
         for rec in caplog.records
     )
+
+
+# ── 7. Async `poll_media` risk classification & keepalive 401 circuit breaker ─
+
+
+@pytest.mark.parametrize(
+    ("error_message", "expected_cls", "expected_code", "expected_retriable"),
+    [
+        ("PUBLIC_ERROR_UNUSUAL_ACTIVITY", RiskChallengedError, ERR_RISK_CHALLENGED, False),
+        (
+            "PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC",
+            RiskChallengedError,
+            ERR_RISK_CHALLENGED,
+            False,
+        ),
+        ("PUBLIC_ERROR_USER_BANNED", RiskChallengedError, ERR_RISK_CHALLENGED, False),
+        ("PUBLIC_ERROR_CONCURRENT_LIMIT_REACHED", RateLimitedError, ERR_RATE_LIMITED, True),
+    ],
+)
+async def test_poll_media_classifies_async_risk_challenge_non_retriable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_message: str,
+    expected_cls: type[Exception],
+    expected_code: str,
+    expected_retriable: bool,
+) -> None:
+    from gflow import FlowClient
+
+    class _DummyRpc:
+        _on_auth_expired = None
+
+        async def call(self, rpc_id: str, payload: Any, **kwargs: Any) -> Any:
+            return {"mock": True}
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "gflow.client.parse_generation_response",
+        lambda _raw: [
+            MediaItem(
+                id="mid-risk-01",
+                project_id="proj-1",
+                media_type="failed",
+                status="failed",
+                error_message=error_message,
+            )
+        ],
+    )
+
+    storage = tmp_path / "storage_state.json"
+    client = FlowClient(_DummyRpc(), storage_state_path=storage, min_mutation_interval=0.0)  # type: ignore[arg-type]
+    with pytest.raises(expected_cls) as exc_info:
+        await client.poll_media(["mid-risk-01"], wait=True)
+    err = exc_info.value
+    assert getattr(err, "error_code") == expected_code
+    assert getattr(err, "retriable") is expected_retriable
+
+
+async def test_keepalive_401_self_heals_or_trips_circuit_breaker_until_relogin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from gflow import FlowClient
+    from gflow.auth import (
+        clear_rotation_cooldown,
+        get_auth_expired_cooldown_remaining,
+        get_rotation_cooldown_remaining,
+    )
+    from gflow.exceptions import AuthError
+    from gflow.mcp.server import _ClientManager
+
+    storage = tmp_path / "storage_state.json"
+    storage.write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {"name": "SID", "value": "s1", "domain": ".google.com", "path": "/"},
+                    {"name": "__Secure-1PSID", "value": "p1", "domain": ".google.com", "path": "/"},
+                ],
+                "origins": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    old_ts = time.time() - 3600
+    os.utime(storage, (old_ts, old_ts))
+    clear_rotation_cooldown()
+
+    post_calls = 0
+
+    class _Mock401Client:
+        def __init__(self, *, cookies: Any = None, **kwargs: Any) -> None:
+            self.cookies = cookies
+
+        async def __aenter__(self) -> _Mock401Client:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+            nonlocal post_calls
+            post_calls += 1
+            return httpx.Response(401, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Mock401Client)
+
+    class _DummyRpc:
+        _on_auth_expired = None
+
+        def __init__(self) -> None:
+            self.replaced = 0
+
+        async def replace_cookies(self, jar: Any) -> None:
+            self.replaced += 1
+
+        async def close(self) -> None:
+            return None
+
+    # Case A: 401 + recovery fails -> circuit breaker trips; subsequent keepalive makes 0 HTTP calls
+    recover_calls = 0
+
+    async def _fail_recover(*, profile: str, storage_path: Path) -> httpx.Cookies:
+        nonlocal recover_calls
+        recover_calls += 1
+        raise AuthError("session dead")
+
+    monkeypatch.setattr("gflow.client.recover_google_session", _fail_recover)
+
+    rpc = _DummyRpc()
+    flow_client = FlowClient(rpc, storage_state_path=storage, min_mutation_interval=0.0)  # type: ignore[arg-type]
+    mgr = _ClientManager(lambda: flow_client, keepalive_interval=540.0)
+    mgr._client = flow_client
+
+    await mgr._run_single_rotation()
+    assert post_calls == 1
+    assert recover_calls == 1
+    assert get_auth_expired_cooldown_remaining(storage) > 3600.0
+    assert get_rotation_cooldown_remaining(storage) > 3600.0
+    assert mgr.renewal_telemetry()["last_rotation_status"] == "auth_expired_backoff"
+
+    # Next rotation tick while still dead does NOT hammer RotateCookies or re-run recovery
+    await mgr._run_single_rotation()
+    assert post_calls == 1
+    assert recover_calls == 1
+
+    # Touching storage_state.json on disk (simulating `gflow login`) immediately clears circuit breaker
+    new_ts = old_ts + 120
+    os.utime(storage, (new_ts, new_ts))
+    assert get_auth_expired_cooldown_remaining(storage) == 0.0
+
+    # Case B: 401 + silent recovery succeeds -> heals client cookies cleanly with zero cooldown
+    async def _ok_recover(*, profile: str, storage_path: Path) -> httpx.Cookies:
+        nonlocal recover_calls
+        recover_calls += 1
+        jar = httpx.Cookies()
+        jar.set("SID", "healed", domain=".google.com", path="/")
+        return jar
+
+    monkeypatch.setattr("gflow.client.recover_google_session", _ok_recover)
+    await mgr._run_single_rotation()
+    assert post_calls == 2
+    assert recover_calls == 2
+    assert rpc.replaced == 1
+    assert get_auth_expired_cooldown_remaining(storage) == 0.0
+    assert mgr.renewal_telemetry()["last_rotation_status"] == "ok"
+    clear_rotation_cooldown()
+
