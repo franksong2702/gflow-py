@@ -144,7 +144,8 @@ gflow --profile work --json batch --resume -P <project_uuid> ./storyboard_steps.
 ```
 
 **Production Tips (Verified in Multi-Episode Runs)**:
-- **Benchmark**: A 15s short (2 uploads + 4 Nano Banana Pro `9:16` keyframes + 3 × 5s Omni 1.2 `720p` start+end clips) in one `gflow batch` completes in **~2 minutes** and consumes **`~45 credits`** with zero GPU usage.
+- **Benchmark**: A 15s multi-shot short (2 uploads + 4 Nano Banana Pro `9:16` keyframes + 3 × 5s Omni 1.2 `720p` start+end clips) in one `gflow batch` completes in **~2 minutes** and consumes **`~45 credits`** with zero GPU usage. For single-take 10s/15s clips, Nano Banana Pro keyframes cost `0` video credits and a 10s Omni 1.2 `720p` single-take costs `~40 credits`.
+- **Cache Reference IDs Per Profile**: Upload recurring character/style reference sheets **once per `(profile, project_id)`** and save their returned `media_id`s locally; subsequent `gflow batch` runs can pass those `media_id`s directly in `refs`, cutting a single-take episode down to **2 mutations** (`generate_image` + `generate_video`) and substantially lowering anti-automation risk.
 - **Anti-Automation Hygiene**: Keep **1 warm `gflow batch` per episode**, sleep a **randomized `120–180s` cooldown** between consecutive batches, enforce a **hard circuit breaker** (abort immediately without retrying on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED`), and pass `--resume` (or `"resume": true`) so interrupted batches skip already-rendered steps without double-charging credits.
 
 ---

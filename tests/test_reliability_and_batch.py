@@ -907,3 +907,128 @@ def test_cli_profile_switch_and_skill_commands_support_json(
     assert res_show_raw.output.startswith("---\nname: gflow")
 
 
+@pytest.mark.asyncio
+async def test_recover_google_session_relogin_command_uses_root_profile_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from gflow.auth import recover_google_session
+    from gflow.exceptions import AuthError
+
+    monkeypatch.setenv("GFLOW_DISABLE_AUTO_RENEW", "1")
+    with pytest.raises(AuthError) as exc_info:
+        await recover_google_session(profile="work", storage_path=tmp_path / "missing.json")
+    assert exc_info.value.details["relogin_command"] == "gflow --profile work login"
+    assert "gflow --profile work login" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_recaptcha_provider_retries_once_and_wraps_playwright_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from gflow.exceptions import ERR_UPSTREAM_ERROR, RpcError
+
+    storage = tmp_path / "storage_state.json"
+    storage.write_text('{"cookies": [], "origins": []}', encoding="utf-8")
+    provider = RecaptchaTokenProvider(storage, min_mutation_interval=0.0)
+
+    sleep_calls: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr("gflow._recaptcha.asyncio.sleep", _fake_sleep)
+
+    # Case 1: Transient browser glitch on attempt 0 recovers on attempt 1
+    attempts = 0
+
+    async def _flaky_ensure(*, project_id: str | None = None) -> object:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("Page.evaluate: Event")
+        return object()
+
+    async def _ok_mint(page: object, action: str) -> str:
+        return "tok-recovered"
+
+    monkeypatch.setattr(provider, "_ensure_page", _flaky_ensure)
+    monkeypatch.setattr(provider, "_mint_unlocked", _ok_mint)
+
+    tok = await provider.get_token("IMAGE_GENERATION", project_id="proj-1")
+    assert tok == "tok-recovered"
+    assert attempts == 2
+    assert sleep_calls == [1.0]
+
+    # Case 2: Persistent Playwright error wraps into retriable UPSTREAM_ERROR RpcError
+    async def _always_fail(*, project_id: str | None = None) -> object:
+        raise RuntimeError("Page.evaluate: Event")
+
+    monkeypatch.setattr(provider, "_ensure_page", _always_fail)
+    with pytest.raises(RpcError) as exc_info:
+        await provider.get_token("IMAGE_GENERATION", project_id="proj-1")
+    assert exc_info.value.error_code == ERR_UPSTREAM_ERROR
+    assert exc_info.value.retriable is True
+    assert exc_info.value.details["action"] == "IMAGE_GENERATION"
+    assert exc_info.value.details["cause"] == "RuntimeError"
+
+    with pytest.raises(RpcError) as exc_info2:
+        await provider.call_guarded_rpc("VIDEO_GENERATION", "proj-1", lambda _t: ("rpc", []))
+    assert exc_info2.value.error_code == ERR_UPSTREAM_ERROR
+    assert exc_info2.value.retriable is True
+
+
+def test_cli_accepts_trailing_profile_json_and_media_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from gflow.types import ProjectContents
+
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
+    runner = CliRunner()
+
+    # Trailing --json on nested subcommand
+    res_sw = runner.invoke(cli, ["profile", "switch", "work", "--json"])
+    assert res_sw.exit_code == 0, res_sw.output
+    assert json.loads(res_sw.output) == {"ok": True, "active": "work"}
+
+    # Trailing --profile and --json on status
+    res_st = runner.invoke(cli, ["status", "--profile", "work", "--json"])
+    assert res_st.exit_code == 0, res_st.output
+    assert json.loads(res_st.output)["profile"] == "work"
+
+    # Trailing --json on batch with invalid manifest still emits structured JSON error
+    bad_manifest = tmp_path / "bad.json"
+    bad_manifest.write_text('{"steps": []}', encoding="utf-8")
+    res_batch = runner.invoke(cli, ["--profile", "work", "batch", str(bad_manifest), "--json"])
+    assert res_batch.exit_code == 2
+    err_payload = json.loads(res_batch.output)
+    assert err_payload["ok"] is False
+    assert err_payload["error_code"] == "INVALID_INPUT"
+
+    # gflow media --limit N --json
+    fake_items = [
+        MediaItem(id=f"m-{i}", project_id="proj-1", media_type="image", status="completed")
+        for i in range(5)
+    ]
+
+    class _FakeMediaClient:
+        async def __aenter__(self) -> _FakeMediaClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def get_project_contents(self, project_id: str | None = None) -> ProjectContents:
+            return ProjectContents(project_id="proj-1", media=fake_items, scenes=[])
+
+    monkeypatch.setattr("gflow.cli.main.CliState.make_client", lambda self: _FakeMediaClient())
+    res_media = runner.invoke(cli, ["media", "--limit", "2", "--json"])
+    assert res_media.exit_code == 0, res_media.output
+    media_data = json.loads(res_media.output)
+    assert len(media_data["media"]) == 2
+    assert [m["id"] for m in media_data["media"]] == ["m-0", "m-1"]
+
+
+

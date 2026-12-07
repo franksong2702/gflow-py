@@ -70,7 +70,58 @@ def _run(coro: Any) -> Any:
         sys.exit(2)
 
 
-@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+def _subcmd_profile_cb(ctx: click.Context, _param: click.Parameter, value: str | None) -> None:
+    if value is not None and isinstance(ctx.obj, CliState):
+        ctx.obj.profile = value
+
+
+def _subcmd_json_cb(ctx: click.Context, _param: click.Parameter, value: bool) -> None:
+    if value and isinstance(ctx.obj, CliState):
+        ctx.obj.as_json = True
+
+
+class _GFlowCommand(click.Command):
+    """Click Command that also accepts global `-p/--profile` and `--json` after the subcommand."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        existing = {opt for p in self.params for opt in getattr(p, "opts", ())}
+        if "--profile" not in existing and "-p" not in existing:
+            self.params.append(
+                click.Option(
+                    ["-p", "--profile"],
+                    default=None,
+                    expose_value=False,
+                    hidden=True,
+                    callback=_subcmd_profile_cb,
+                    help="Auth profile name (default: active or 'default').",
+                )
+            )
+        if "--json" not in existing:
+            self.params.append(
+                click.Option(
+                    ["--json"],
+                    is_flag=True,
+                    default=False,
+                    expose_value=False,
+                    hidden=True,
+                    callback=_subcmd_json_cb,
+                    help="Emit structured JSON output for agents/scripts.",
+                )
+            )
+
+
+class _GFlowGroup(click.Group):
+    """Click Group that propagates global `-p/--profile` and `--json` acceptance to all subcommands."""
+
+    command_class = _GFlowCommand
+    group_class = type  # resolved below after class definition
+
+
+_GFlowGroup.group_class = _GFlowGroup
+
+
+@click.group(cls=_GFlowGroup, context_settings={"help_option_names": ["-h", "--help"]})
 @click.version_option(__version__, prog_name="gflow")
 @click.option("-p", "--profile", default=None, help="Auth profile name (default: active or 'default').")
 @click.option("--storage", default=None, help="Explicit path to Playwright storage_state.json.")
@@ -375,8 +426,9 @@ def cmd_delete(state: CliState, project_id: str, yes: bool) -> None:
 @cli.command("media")
 @click.option("-P", "--project", default=None, help="Project ID (default: active project).")
 @click.option("--type", "media_type", type=click.Choice(["all", "video", "image"]), default="all")
+@click.option("--limit", default=None, type=click.IntRange(min=1), help="Maximum number of media items to show.")
 @click.pass_obj
-def cmd_media(state: CliState, project: str | None, media_type: str) -> None:
+def cmd_media(state: CliState, project: str | None, media_type: str, limit: int | None) -> None:
     """List generated and uploaded media assets in a project."""
     async def _do() -> dict[str, Any]:
         async with state.make_client() as client:
@@ -384,6 +436,8 @@ def cmd_media(state: CliState, project: str | None, media_type: str) -> None:
             items = contents.media
             if media_type != "all":
                 items = [m for m in items if m.media_type == media_type]
+            if limit is not None:
+                items = items[:limit]
             return {"project_id": contents.project_id, "media": [m.to_dict() for m in items]}
 
     data = _run(_do())
