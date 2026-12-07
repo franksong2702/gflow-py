@@ -19,24 +19,25 @@ Always verify authentication and set or pass a project before generating assets:
 
 ```bash
 gflow status                           # Active profile & current project context
-gflow --json usage                     # Live credits JSON: total_credits, subscription_credits, renews_at
+gflow --json usage                     # Live credits & account JSON: total_credits, subscription_credits, renews_at
 gflow list                             # List existing Flow projects
+gflow media --limit 20                 # List recent media assets in active project
 gflow create "Story v1"                # Create & pin a new project (pass --no-use in scripts)
 gflow use <project_id_prefix>          # Pin active project so subsequent commands omit -P
 
 # Multi-account profile management (isolated storage_state.json + project context per profile)
 gflow profile list                     # List configured profiles (* marks active)
-gflow -p work login --fresh            # Add a separate Google account in a clean browser profile
+gflow --profile work login --fresh     # Add a separate Google account in a clean browser profile
 gflow profile switch work              # Switch global default profile (restart running gflow-mcp to apply)
-gflow -p work --json usage             # Target a specific profile without changing global default
+gflow --profile work --json usage      # Target a specific profile without changing global default
 ```
 
-All commands support `--json` for structured machine parsing (including structured JSON error payloads on failure), `-p / --profile <name>` to target a specific account, and `-P / --project <id>` to target a specific project without changing global state. **In scripts and multi-task agent runs, always pass `--profile <name> -P <project_id>` explicitly and use `gflow create "..." --no-use`** so concurrent workflows never clobber global active state.
+All commands support `--json` for structured machine parsing (including structured JSON error payloads on failure), `-p / --profile <name>` to target a specific account, and `-P / --project <id>` to target a specific project without changing global state (prefer placing `--profile` and `--json` before the subcommand, though subcommand-trailing flags are also accepted). **In scripts and multi-task agent runs, always pass `--profile <name> -P <project_id>` explicitly and use `gflow create "..." --no-use`** so concurrent workflows never clobber global active state.
 
 > **Runtime Footprint & Anti-Automation Boundaries (Important)**:
 > - **Local Headless Browser Overhead**: Read-only queries (`status`, `usage`, `list`, `media`) are pure HTTP, but every mutation (`upload`, `generate`, `extend`, `edit`) launches a local headless Chromium page to mint Enterprise reCAPTCHA tokens (`~300–600 MB` RAM). It is **not** zero-local-compute.
 > - **Never Loop One-Shot CLI Mutations**: Spawning repeated `gflow` subprocesses in a tight shell/Python loop cold-boots a new Chromium context each time and rapidly triggers Google's `PUBLIC_ERROR_UNUSUAL_ACTIVITY` (`RISK_CHALLENGED`). Always prefer mounted `gflow-mcp` tools, a single `FlowClient` Python session, multi-file `gflow upload`, or `gflow batch <manifest.json>`.
-> - **Safe Multi-Batch Pattern (Multi-Episode Runs)**: When running several storyboards/episodes sequentially, keep **1 warm `gflow batch --resume` per episode**, add a **randomized inter-batch cooldown (`120–180s`)**, enforce a **hard circuit breaker** (stop immediately on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED` — never auto-retry), skip already-rendered outputs (`--resume`) for step-level idempotent recovery, and check `gflow --profile <name> --json usage` before/after each batch. Avoid high-frequency multi-account rotation on the same IP; exhaust one account cleanly before manually switching profiles.
+> - **Safe Multi-Batch Pattern (Multi-Episode Runs)**: When running several storyboards/episodes sequentially, keep **1 warm `gflow batch --resume` per episode**, **upload recurring character/style reference sheets once per `(profile, project_id)` and cache their `media_id`s** (cutting single-take episodes down to just 2 mutations: `generate_image` + `generate_video`), add a **randomized inter-batch cooldown (`120–180s`)**, enforce a **hard circuit breaker** (stop immediately on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED` — never auto-retry), skip already-rendered outputs (`--resume`) for step-level idempotent recovery, and check `gflow --profile <name> --json usage` before/after each batch. Avoid high-frequency multi-account rotation on the same IP; exhaust one account cleanly before manually switching profiles.
 
 ## 2. Image Generation, Multi-Upload & Single-Session Batching (Nano Banana)
 

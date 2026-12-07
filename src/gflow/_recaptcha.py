@@ -268,7 +268,7 @@ class RecaptchaTokenProvider:
                             s.src = url;
                         }
                         s.onload = resolve;
-                        s.onerror = reject;
+                        s.onerror = () => reject(new Error('Failed to load Google reCAPTCHA enterprise.js'));
                         document.head.appendChild(s);
                     });
                 }""",
@@ -311,10 +311,18 @@ class RecaptchaTokenProvider:
                     return tok
                 except AuthError:
                     raise
-                except Exception:
+                except Exception as exc:
                     await self._close_unlocked()
-                    if attempt == 1:
-                        raise
+                    if attempt == 0:
+                        await asyncio.sleep(1.0)
+                        continue
+                    err = RpcError(
+                        f"Browser reCAPTCHA context error while minting {action}: {exc}",
+                        error_code=ERR_UPSTREAM_ERROR,
+                        retriable=True,
+                    )
+                    err.details.update({"action": action, "cause": type(exc).__name__})
+                    raise err from exc
         return None
 
     async def call_guarded_rpc(
@@ -405,10 +413,18 @@ class RecaptchaTokenProvider:
                         await self._close_unlocked()
                         continue
                     raise
-                except Exception:
+                except Exception as exc:
                     await self._close_unlocked()
-                    if attempt == 1:
-                        raise
+                    if attempt == 0:
+                        await asyncio.sleep(1.0)
+                        continue
+                    err = RpcError(
+                        f"Browser reCAPTCHA context error during guarded RPC ({action}): {exc}",
+                        error_code=ERR_UPSTREAM_ERROR,
+                        retriable=True,
+                    )
+                    err.details.update({"action": action, "cause": type(exc).__name__})
+                    raise err from exc
         raise RpcError("Unreachable call_guarded_rpc state", error_code=ERR_UPSTREAM_ERROR)
 
     async def close(self) -> None:

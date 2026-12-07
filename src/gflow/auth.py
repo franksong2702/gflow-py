@@ -398,7 +398,7 @@ async def recover_google_session(
 
     Raises :class:`AuthError` (`error_code="AUTH_EXPIRED"`) immediately if all rungs fail.
     """
-    relogin_cmd = "gflow login" if profile == "default" else f"gflow login --profile {profile}"
+    relogin_cmd = "gflow login" if profile == "default" else f"gflow --profile {profile} login"
     if os.environ.get("GFLOW_DISABLE_AUTO_RENEW") == "1":
         raise AuthError(
             f"AUTH_EXPIRED: Google Flow session for profile '{profile}' has expired "
