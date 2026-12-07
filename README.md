@@ -35,13 +35,31 @@ Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano 
 
 ## Installation
 
-```bash
-# Install CLI + Browser login/reCAPTCHA + MCP server via uv:
-uv tool install --python 3.12 --editable ".[browser,mcp]"
+### Option A: One-command install directly from GitHub (recommended for Agents & users)
 
-# Ensure Playwright Chromium is installed once:
-playwright install chromium
+```bash
+# Install CLI + browser reCAPTCHA runtime + MCP server into an isolated uv tool env:
+uv tool install --python 3.12 "gflow-py[browser,mcp] @ git+https://github.com/franksong2702/gflow-py.git"
+
+# Install Chromium once (use `uvx` so it works even if `playwright` is not on your global PATH):
+uvx playwright install chromium
 ```
+
+### Option B: Editable install from a local clone (for development)
+
+```bash
+git clone https://github.com/franksong2702/gflow-py.git && cd gflow-py
+uv tool install --python 3.12 --editable ".[browser,mcp]"
+uvx playwright install chromium
+```
+
+*(Using `pip` in a virtualenv instead of `uv`? Run `pip install "gflow-py[browser,mcp] @ git+https://github.com/franksong2702/gflow-py.git" && python -m playwright install chromium`.)*
+
+> **Agent First-Time Onboarding Checklist (Read This First)**:
+> 1. **Complete one-time human sign-in**: Run `gflow login` on a machine with a desktop browser (or reuse an existing `~/.notebooklm` session via `gflow login --from-notebooklm`). On a headless Linux server, log in on a local desktop first and copy `~/.gflow/profiles/default/storage_state.json` (mode `0600`) or import it via `gflow login --import-storage ./storage_state.json`.
+> 2. **Verify network, proxy & credits**: Ensure your shell can reach `https://flow.google.com` (export `HTTPS_PROXY` if behind a proxy), then run `gflow doctor && gflow usage --json`.
+> 3. **Load the full Agent Skill**: Run `gflow skill install --target all` (or read [`src/gflow/skill/SKILL.md`](src/gflow/skill/SKILL.md) directly) and optionally register local MCP via `gflow mcp install --target antigravity` (`antigravity`, `claude-desktop`, or `cursor`).
+> 4. **Use single-session batching**: Never loop one-shot CLI generation commands; bundle multi-step workflows into `gflow batch --resume` or call mounted `gflow-mcp` tools, and **stop immediately without retrying** on `error_code == "RISK_CHALLENGED"`.
 
 ---
 
