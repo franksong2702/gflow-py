@@ -183,7 +183,7 @@ async def main():
         images = await client.generate_image(
             project.id,
             "Minimalist sunlit ceramic studio, architectural photography",
-            model="pro",
+            model="3",
             aspect_ratio="16:9",
         )
         videos = await client.generate_video(
@@ -198,6 +198,8 @@ async def main():
 
 asyncio.run(main())
 ```
+
+The image example uses Nano Banana 3. The legacy `pro` image alias selects Nano Banana Pro, which [Google Flow retires on December 22, 2026](https://support.google.com/flow/answer/16352836?hl=en). For saved image recipes that explicitly use `pro`, switch to `3`.
 
 ---
 
