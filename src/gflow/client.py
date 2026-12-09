@@ -595,14 +595,14 @@ class FlowClient:
         out.write_bytes(data)
         return out
 
-    # ── Image Generation (Nano Banana Pro / 2.1 / Lite) ──────────────────────
+    # ── Image Generation (Nano Banana 3 / Pro / 2.1 / Lite) ──────────────────
 
     async def generate_image(
         self,
         project_id: str | None,
         prompt: str,
         *,
-        model: str = "pro",
+        model: str = "3",
         aspect_ratio: str = "16:9",
         count: int = 1,
         references: list[str | Path] | None = None,

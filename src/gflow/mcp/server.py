@@ -1178,7 +1178,7 @@ def create_server(
     async def flow_generate_image(
         prompt: str,
         project_id: str | None = None,
-        model: str = "pro",
+        model: str = "3",
         aspect_ratio: str = "16:9",
         count: int = 1,
         reference_media_ids: list[str] | None = None,
@@ -1188,7 +1188,7 @@ def create_server(
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
     ) -> dict[str, Any]:
-        """Generate Nano Banana images (`pro`=GEM_PIX_2, `2`/`2.1`=BELUGA, `lite`=HARBOR_SEAL).
+        """Generate Nano Banana images (`3`=BELUGA_THINKING_MED [Nano Banana 3, default], `pro`=GEM_PIX_2, `2`/`2.1`=BELUGA, `lite`=HARBOR_SEAL).
 
         Returns `job_id`, `status`, `media_ids`, and `items` (each with `media_id` & 24h `download_link`).
         Supports `idempotency_key` so retries never create duplicate jobs.

@@ -77,6 +77,22 @@ def test_generate_image_builder_selects_rpc_and_references() -> None:
     )
     assert rpc2 == RPC_GENERATE_IMAGE_ASYNC
 
+    # Default image model is Nano Banana 3 (BELUGA_THINKING_MED)
+    rpc_def, req_def = build_generate_image_req("proj-123", "default model check", recaptcha_token="tok-def")
+    assert rpc_def == RPC_GENERATE_IMAGE
+    assert req_def[1][0][5] == "BELUGA_THINKING_MED"
+
+
+def test_resolve_image_model_key_nano_banana_3_and_upsampler_e() -> None:
+    from gflow._proto import resolve_image_model_key
+
+    for alias in ("3", "nano-banana-3", "nano_banana_3", "nanobanana3", "paper_volcano", "paper-volcano", "BELUGA_THINKING_MED"):
+        assert resolve_image_model_key(alias) == "BELUGA_THINKING_MED"
+    assert resolve_image_model_key("UPSAMPLER_E") == "UPSAMPLER_E"
+    assert resolve_image_model_key("pro") == "GEM_PIX_2"
+    assert resolve_image_model_key("2.1") == "BELUGA"
+    assert resolve_image_model_key("lite") == "HARBOR_SEAL"
+
 
 def test_generate_video_builder_dispatches_all_7_modes() -> None:
     # 1. Text-to-Video
