@@ -44,9 +44,9 @@ All commands support `--json` for structured machine parsing (including structur
 Generate character sheets, keyframes, or start/end frames first for multi-shot consistency:
 
 ```bash
-# Text-to-Image (models: pro [Nano Banana Pro], 2.1 [Beluga], lite [Nano Banana 2 Lite])
+# Text-to-Image (models: 3 [Nano Banana 3, default, up to 14 refs], pro [Nano Banana Pro], 2.1 [Beluga], lite [Nano Banana 2 Lite])
 gflow generate image "Pixar-style golden puppy wearing a tiny security cap" \
-  --model pro --aspect 9:16 --download
+  --model 3 --aspect 9:16 --download
 
 # Upload one or multiple reference photos in a single warm browser session
 gflow upload ./puppy_front.png ./puppy_side.png
@@ -68,12 +68,12 @@ Each step can declare `"step_id"` and later steps reference `"$<step_id>"` or `"
   "steps": [
     { "op": "upload_image", "step_id": "master_1", "path": "./char_front.jpg" },
     {
-      "op": "generate_image", "step_id": "kf1", "model": "pro", "aspect": "9:16",
+      "op": "generate_image", "step_id": "kf1", "model": "3", "aspect": "9:16",
       "count": 1, "refs": ["$master_1"], "prompt": "Opening keyframe...",
       "download": true, "output": "./out/kf1.jpg", "wait": true
     },
     {
-      "op": "generate_image", "step_id": "kf2", "model": "pro", "aspect": "9:16",
+      "op": "generate_image", "step_id": "kf2", "model": "3", "aspect": "9:16",
       "count": 1, "refs": ["$kf1", "$master_1"], "prompt": "Next keyframe in same room...",
       "download": true, "output": "./out/kf2.jpg", "wait": true
     },

@@ -553,7 +553,7 @@ def grp_generate() -> None:
 @grp_generate.command("image")
 @click.argument("prompt")
 @click.option("-P", "--project", default=None, help="Project ID (default: active project).")
-@click.option("--model", default="pro", show_default=True, help="Model: pro (Nano Banana Pro), 2.1 (Beluga), lite, or raw key.")
+@click.option("--model", default="3", show_default=True, help="Model: 3 (Nano Banana 3), pro (Nano Banana Pro), 2.1 (Beluga), lite, or raw key.")
 @click.option("--aspect", default="16:9", show_default=True, help="Aspect ratio: 16:9, 9:16, 1:1, 4:3, 3:4.")
 @click.option("-n", "--count", default=1, show_default=True, type=int, help="Number of images (1..4).")
 @click.option("--ref", "refs", multiple=True, help="Reference image media_id or local path (repeatable).")
@@ -1411,7 +1411,7 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                         items = await client.generate_image(
                             eff_pid,
                             str(step.get("prompt") or ""),
-                            model=str(step.get("model") or "pro"),
+                            model=str(step.get("model") or "3"),
                             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
                             count=int(step.get("count", 1)),
                             references=refs_resolved,

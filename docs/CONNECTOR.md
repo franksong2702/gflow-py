@@ -3,7 +3,7 @@
 - **Endpoint**: `https://<your-host>.<tailnet>.ts.net:8443/mcp` (Streamable HTTP + OAuth 2.1 Authorization Code + PKCE)
 - **Host**: Local host running `gflow-mcp --transport http` (bound to `127.0.0.1:9421` behind Tailscale Funnel `:8443` or reverse proxy)
 - **Default Video Model**: **Omni 1.2 Flash** (`model="omni"`, `macaron_cookie_*` production RPCs; `3..15s` for T2V / I2V / R2V, `3..10s` for Start+End interpolation & Extend, `3..15s` own-footage / clip conversational edit via `flow_edit_video`; `720p` and `360p` variants). Veo 3.1 (`"fast"`, `"quality"`, `"lite"`, `8s`) is also available.
-- **Default Image Model**: **Nano Banana Pro** (`model="pro"` = `GEM_PIX_2`; `"2"` / `"2.1"` = `BELUGA`; `"lite"` = `HARBOR_SEAL`).
+- **Default Image Model**: **Nano Banana 3** (`model="3"` = `BELUGA_THINKING_MED`, up to 14 references; `"pro"` = `GEM_PIX_2`; `"2"` / `"2.1"` = `BELUGA`; `"lite"` = `HARBOR_SEAL`).
 - **MCP Self-Serve Docs**: Also readable directly over MCP resources `gflow://docs/connector` and `gflow://docs/limits`, and programmatically via `flow_account_usage()`.
 
 ---

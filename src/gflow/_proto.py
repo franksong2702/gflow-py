@@ -189,6 +189,13 @@ def resolve_video_resolution(resolution: str) -> int:
 # ── Model Key Resolvers ──────────────────────────────────────────────────────
 
 IMAGE_MODEL_ALIASES: dict[str, str] = {
+    "3": "BELUGA_THINKING_MED",
+    "nano-banana-3": "BELUGA_THINKING_MED",
+    "nano_banana_3": "BELUGA_THINKING_MED",
+    "nanobanana3": "BELUGA_THINKING_MED",
+    "paper-volcano": "BELUGA_THINKING_MED",
+    "paper_volcano": "BELUGA_THINKING_MED",
+    "beluga_thinking_med": "BELUGA_THINKING_MED",
     "pro": "GEM_PIX_2",
     "nano-banana-pro": "GEM_PIX_2",
     "nano_banana_pro": "GEM_PIX_2",
@@ -207,10 +214,12 @@ IMAGE_MODEL_ALIASES: dict[str, str] = {
 
 KNOWN_IMAGE_MODEL_KEYS: frozenset[str] = frozenset(
     {
+        "BELUGA_THINKING_MED",
         "BELUGA",
         "GEM_PIX_2",
         "GEM_PIX_2_UPSAMPLE_2K",
         "GEM_PIX_2_UPSAMPLE_4K",
+        "UPSAMPLER_E",
         "HARBOR_SEAL",
         "NARWHAL",
         "GEM_PIX",
@@ -290,8 +299,9 @@ def resolve_image_model_key(
     if extra_valid_keys and (cleaned in extra_valid_keys or upper in extra_valid_keys):
         return upper if upper in extra_valid_keys else cleaned
     raise ValidationError(
-        f"Unsupported image model {model!r}. Valid options: 'pro' (GEM_PIX_2), "
-        "'2' / '2.1' (BELUGA), 'lite' (HARBOR_SEAL), or a valid key from flow_list_models(kind='image')."
+        f"Unsupported image model {model!r}. Valid options: '3' (BELUGA_THINKING_MED, Nano Banana 3), "
+        "'pro' (GEM_PIX_2), '2' / '2.1' (BELUGA), 'lite' (HARBOR_SEAL), "
+        "or a valid key from flow_list_models(kind='image')."
     )
 
 
@@ -550,7 +560,7 @@ def build_generate_image_req(
     project_id: str,
     prompt: str,
     *,
-    model_key: str = "GEM_PIX_2",
+    model_key: str = "BELUGA_THINKING_MED",
     aspect_ratio: str = "16:9",
     count: int = 1,
     reference_media_ids: list[str] | None = None,

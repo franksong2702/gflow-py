@@ -2,7 +2,7 @@
 
 Unofficial Agent-native **Python SDK**, **CLI (`gflow`)**, **Dual-Mode MCP Server (`gflow-mcp`)**, and **Agent Skill** for **[Google Flow](https://flow.google.com/)** — modeled directly after [`notebooklm-py`](https://github.com/teng-lin/notebooklm-py).
 
-Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano Banana Pro / 2**, and **Scene Builder**) into programmable Python APIs, shell commands, local IDE tools, and remote `claude.ai` connectors.
+Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano Banana 3 / Pro / 2.1**, and **Scene Builder**) into programmable Python APIs, shell commands, local IDE tools, and remote `claude.ai` connectors.
 
 ---
 
@@ -14,7 +14,7 @@ Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano 
 - **Full Google Flow Studio Coverage**:
   - **Account & Models**: Live AI credits & renewal timestamp (`gflow usage`), full video/image model catalog (`gflow models`).
   - **Projects**: `list`, `create`, `rename`, `delete`, `use` (active project context), and `media` inspection.
-  - **Nano Banana Image Generation**: Nano Banana Pro (`GEM_PIX_2`), Nano Banana 2 (`NARWHAL`), and Imagen (`IMAGEN_3_5`) with multi-reference character/style consistency and base-image editing.
+  - **Nano Banana Image Generation**: **Nano Banana 3** (`BELUGA_THINKING_MED`, default, up to 14 references), Nano Banana 2.1 (`BELUGA`), Nano Banana 2 Lite (`HARBOR_SEAL`), and Nano Banana Pro (`GEM_PIX_2`) with multi-reference character/style consistency and base-image editing.
   - **Veo 3.1 & Omni 1.2 Video Generation**:
     - Text-to-Video (`YhhmEf` / `IJhj9c`)
     - Start-Frame Image-to-Video (`eb1hJf`)
@@ -92,7 +92,7 @@ gflow -p work --json usage
 gflow list
 gflow create "Cyberpunk Short Film" --use
 
-# Generate a Nano Banana Pro keyframe image
+# Generate a Nano Banana 3 keyframe image (default model='3')
 gflow generate image "Neon-lit rainy alley in Neo-Tokyo, anamorphic 35mm" --aspect 16:9 -o start.jpg
 
 # Generate an 8s Veo 3.1 video starting from an image or media_id
@@ -137,12 +137,12 @@ For multi-shot storyboards, bundle uploads, chained keyframes, and start+end vid
   "steps": [
     { "op": "upload_image", "step_id": "master_1", "path": "./char_front.jpg" },
     {
-      "op": "generate_image", "step_id": "kf1", "model": "pro", "aspect": "9:16",
+      "op": "generate_image", "step_id": "kf1", "model": "3", "aspect": "9:16",
       "count": 1, "refs": ["$master_1"], "prompt": "Opening keyframe...",
       "download": true, "output": "./out/kf1.jpg", "wait": true
     },
     {
-      "op": "generate_image", "step_id": "kf2", "model": "pro", "aspect": "9:16",
+      "op": "generate_image", "step_id": "kf2", "model": "3", "aspect": "9:16",
       "count": 1, "refs": ["$kf1", "$master_1"], "prompt": "Closing keyframe...",
       "download": true, "output": "./out/kf2.jpg", "wait": true
     },
