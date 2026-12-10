@@ -1031,4 +1031,80 @@ def test_cli_accepts_trailing_profile_json_and_media_limit(
     assert [m["id"] for m in media_data["media"]] == ["m-0", "m-1"]
 
 
+@pytest.mark.asyncio
+async def test_login_via_browser_auto_prefers_chrome_and_falls_back_to_chromium(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import sys
+    import types
+
+    from gflow.auth import login_via_browser
+    from gflow.exceptions import GFlowError
+
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
+    tried_channels: list[str | None] = []
+    goto_timeouts: list[int | None] = []
+    should_fail_goto = False
+
+    class _FakePage:
+        url = "https://flow.google.com/"
+
+        def is_closed(self) -> bool:
+            return False
+
+        async def goto(self, url: str, *, wait_until: str = "load", timeout: int | None = None) -> None:
+            goto_timeouts.append(timeout)
+            if should_fail_goto:
+                raise TimeoutError("Page.goto: Timeout 60000ms exceeded")
+
+        async def evaluate(self, _script: str) -> str:
+            return "SNlM0e_fake_token"
+
+    class _FakeContext:
+        def __init__(self) -> None:
+            self.pages = [_FakePage()]
+
+        async def new_page(self) -> _FakePage:
+            return self.pages[0]
+
+        async def storage_state(self, *, path: str) -> None:
+            Path(path).write_text('{"cookies":[],"origins":[]}', encoding="utf-8")
+
+        async def close(self) -> None:
+            return None
+
+    class _FakeChromium:
+        async def launch_persistent_context(self, **kwargs: Any) -> _FakeContext:
+            ch = kwargs.get("channel")
+            tried_channels.append(ch)
+            if ch == "chrome":
+                raise RuntimeError("Chrome executable not found")
+            return _FakeContext()
+
+    class _FakePlaywrightCM:
+        async def __aenter__(self) -> Any:
+            return types.SimpleNamespace(chromium=_FakeChromium())
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+    fake_pw_mod = types.ModuleType("playwright.async_api")
+    fake_pw_mod.async_playwright = lambda: _FakePlaywrightCM()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright.async_api", fake_pw_mod)
+
+    saved = await login_via_browser(profile="default", browser_channel="auto", timeout_seconds=10)
+    assert saved.exists()
+    assert tried_channels == ["chrome", None]
+    assert goto_timeouts == [60_000]
+
+    # Navigation timeout raises a clean, retriable GFlowError
+    should_fail_goto = True
+    with pytest.raises(GFlowError) as exc_info:
+        await login_via_browser(profile="default", browser_channel="chromium", timeout_seconds=10)
+    assert exc_info.value.retriable is True
+    assert "--fresh" in str(exc_info.value)
+
+
+
 

@@ -139,10 +139,10 @@ def cli(ctx: click.Context, profile: str | None, storage: str | None, as_json: b
 @click.option(
     "--browser",
     "browser_channel",
-    type=click.Choice(["chromium", "chrome", "msedge"]),
-    default="chromium",
+    type=click.Choice(["auto", "chrome", "chromium", "msedge"]),
+    default="auto",
     show_default=True,
-    help="Browser engine to launch for Google sign-in.",
+    help="Browser engine for Google sign-in ('auto' prefers system Chrome for Passkeys, falls back to Chromium).",
 )
 @click.option("--browser-timeout", default=300, show_default=True, help="Seconds to wait for login.")
 @click.option("--fresh", is_flag=True, help="Start with a clean browser profile directory.")
@@ -173,7 +173,8 @@ def cmd_login(
         saved = import_storage_state(src, profile=prof)
     else:
         console.print(f"[cyan]Profile:[/cyan] {prof}")
-        console.print(f"Opening {browser_channel} for Google Flow login (up to {browser_timeout}s)...")
+        browser_desc = "Chrome (fallback: Chromium)" if browser_channel == "auto" else browser_channel
+        console.print(f"Opening {browser_desc} for Google Flow login (up to {browser_timeout}s)...")
         saved = _run(
             login_via_browser(
                 profile=prof,
