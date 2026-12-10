@@ -506,12 +506,18 @@ def find_notebooklm_storage_state(profile: str = "default") -> Path:
 async def login_via_browser(
     *,
     profile: str | None = None,
-    browser_channel: str = "chromium",
+    browser_channel: str = "auto",
     timeout_seconds: int = 300,
     fresh: bool = False,
     storage_override: Path | None = None,
 ) -> Path:
-    """Launch an interactive browser window for Google Flow sign-in and save `storage_state.json`."""
+    """Launch an interactive browser window for Google Flow sign-in and save `storage_state.json`.
+
+    When ``browser_channel="auto"`` (default), prefers the system Google Chrome
+    (``channel="chrome"``) so OS Passkeys / Touch ID / password managers work,
+    and automatically falls back to Playwright's bundled Chromium if Chrome is
+    not installed.
+    """
     try:
         from playwright.async_api import async_playwright
     except ImportError as exc:
@@ -529,19 +535,48 @@ async def login_via_browser(
     dest = storage_override or get_storage_state_path(resolved_profile)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    channel = None if browser_channel == "chromium" else browser_channel
+    channels_to_try: list[str | None]
+    if browser_channel == "auto":
+        channels_to_try = ["chrome", None]
+    elif browser_channel == "chromium":
+        channels_to_try = [None]
+    else:
+        channels_to_try = [browser_channel]
 
     async with async_playwright() as p:
-        context = await p.chromium.launch_persistent_context(
-            user_data_dir=str(browser_dir),
-            channel=channel,
-            headless=False,
-            viewport={"width": 1360, "height": 900},
-            args=["--disable-blink-features=AutomationControlled"],
-        )
+        context = None
+        last_launch_err: Exception | None = None
+        for idx, ch in enumerate(channels_to_try):
+            try:
+                context = await p.chromium.launch_persistent_context(
+                    user_data_dir=str(browser_dir),
+                    channel=ch,
+                    headless=False,
+                    viewport={"width": 1360, "height": 900},
+                    args=["--disable-blink-features=AutomationControlled"],
+                )
+                break
+            except Exception as exc:
+                last_launch_err = exc
+                if idx + 1 < len(channels_to_try):
+                    logger.info(
+                        "Browser channel %r unavailable (%s); falling back to bundled Chromium.",
+                        ch,
+                        exc,
+                    )
+                    continue
+                raise
+        assert context is not None  # pragma: no cover
         try:
             page = context.pages[0] if context.pages else await context.new_page()
-            await page.goto(f"{FLOW_BASE_URL}/", wait_until="domcontentloaded")
+            try:
+                await page.goto(f"{FLOW_BASE_URL}/", wait_until="domcontentloaded", timeout=60_000)
+            except Exception as nav_exc:
+                raise GFlowError(
+                    f"Timed out or failed opening {FLOW_BASE_URL}/ in browser: {nav_exc}. "
+                    "Check network/proxy connectivity or retry with '--fresh'.",
+                    retriable=True,
+                ) from nav_exc
 
             deadline = time.monotonic() + timeout_seconds
             authenticated = False
