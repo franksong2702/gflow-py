@@ -122,8 +122,9 @@ class FlowClient:
         *,
         storage_state_path: Path,
         profile: str = "default",
-        headless_recaptcha: bool = True,
+        headless_recaptcha: bool | None = None,
         min_mutation_interval: float | None = None,
+        browser_profile_dir: Path | None = None,
     ) -> None:
         self._rpc = rpc
         self._storage_state_path = storage_state_path
@@ -132,6 +133,7 @@ class FlowClient:
             storage_state_path,
             headless=headless_recaptcha,
             min_mutation_interval=min_mutation_interval,
+            browser_profile_dir=browser_profile_dir,
         )
         self._recovery_lock = asyncio.Lock()
         self._rpc._on_auth_expired = self._recover_session
@@ -193,6 +195,7 @@ class FlowClient:
         storage_path: str | Path | None = None,
         timeout: float = 45.0,
         min_mutation_interval: float | None = None,
+        headless_recaptcha: bool | None = None,
     ) -> FlowClient:
         resolved_profile = get_active_profile(profile)
         path = get_storage_state_path(resolved_profile, explicit_storage=storage_path)
@@ -205,6 +208,7 @@ class FlowClient:
             rpc,
             storage_state_path=path,
             profile=resolved_profile,
+            headless_recaptcha=headless_recaptcha,
             min_mutation_interval=min_mutation_interval,
         )
 

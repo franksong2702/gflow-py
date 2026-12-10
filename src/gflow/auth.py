@@ -548,13 +548,19 @@ async def login_via_browser(
         last_launch_err: Exception | None = None
         for idx, ch in enumerate(channels_to_try):
             try:
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=str(browser_dir),
-                    channel=ch,
-                    headless=False,
-                    viewport={"width": 1360, "height": 900},
-                    args=["--disable-blink-features=AutomationControlled"],
-                )
+                launch_kwargs: dict[str, Any] = {
+                    "user_data_dir": str(browser_dir),
+                    "channel": ch,
+                    "headless": False,
+                    "viewport": {"width": 1360, "height": 900},
+                    "args": ["--disable-blink-features=AutomationControlled"],
+                }
+                if ch == "chrome":
+                    launch_kwargs["ignore_default_args"] = [
+                        "--use-mock-keychain",
+                        "--password-store=basic",
+                    ]
+                context = await p.chromium.launch_persistent_context(**launch_kwargs)
                 break
             except Exception as exc:
                 last_launch_err = exc

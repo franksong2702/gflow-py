@@ -28,8 +28,26 @@ from .exceptions import (
 logger = logging.getLogger(__name__)
 
 MUTATION_INTERVAL_ENV = "GFLOW_MIN_MUTATION_INTERVAL"
+HEADED_ENV = "GFLOW_HEADED"
+PERSISTENT_PROFILE_ENV = "GFLOW_PERSISTENT_PROFILE"
 DEFAULT_MIN_MUTATION_INTERVAL_SECONDS = 3.0
 DEFAULT_MUTATION_JITTER_SECONDS = 0.6
+
+
+def _resolve_headless(explicit: bool | None) -> bool:
+    if explicit is not None:
+        return bool(explicit)
+    raw = (os.environ.get(HEADED_ENV) or "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return False
+    return True
+
+
+def _persistent_profile_enabled() -> bool:
+    raw = (os.environ.get(PERSISTENT_PROFILE_ENV) or "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return True
 
 
 def _resolve_min_mutation_interval(explicit: float | None) -> float:
@@ -111,13 +129,15 @@ class RecaptchaTokenProvider:
         storage_state_path: Path,
         *,
         default_sitekey: str | None = None,
-        headless: bool = True,
+        headless: bool | None = None,
         min_mutation_interval: float | None = None,
+        browser_profile_dir: Path | None = None,
     ) -> None:
         self._storage_state_path = storage_state_path
         self._default_sitekey = default_sitekey
-        self._headless = headless
+        self._headless = _resolve_headless(headless)
         self._min_mutation_interval = _resolve_min_mutation_interval(min_mutation_interval)
+        self._browser_profile_dir = browser_profile_dir
         self._last_mutation_ts: float | None = None
         self._lock = asyncio.Lock()
         self._pw: Any = None
@@ -181,27 +201,60 @@ class RecaptchaTokenProvider:
         state_dict = _load_playwright_storage_state(self._storage_state_path)
         self._pw = await async_playwright().start()
         launch_args = ["--disable-blink-features=AutomationControlled"]
-        try:
-            self._browser = await self._pw.chromium.launch(
-                channel="chrome",
-                headless=self._headless,
-                args=launch_args,
-            )
-        except Exception:
-            self._browser = await self._pw.chromium.launch(
-                headless=self._headless,
-                args=launch_args,
+
+        # Prefer reusing the profile's persistent browser_profile directory when available
+        # so normal browser cache/storage continuity is preserved across runs.
+        profile_dir = self._browser_profile_dir
+        if profile_dir is None and self._storage_state_path.parent.is_dir():
+            cand = self._storage_state_path.parent / "browser_profile"
+            if cand.is_dir():
+                profile_dir = cand
+
+        self._browser = None
+        self._context = None
+        if _persistent_profile_enabled() and profile_dir is not None and profile_dir.is_dir():
+            for ch in ("chrome", None):
+                try:
+                    self._context = await self._pw.chromium.launch_persistent_context(
+                        user_data_dir=str(profile_dir),
+                        channel=ch,
+                        headless=self._headless,
+                        viewport={"width": 1440, "height": 900},
+                        locale="en-US",
+                        args=launch_args,
+                    )
+                    break
+                except Exception as exc:
+                    logger.debug("Persistent browser_profile launch failed (channel=%r): %s", ch, exc)
+                    self._context = None
+            if self._context is not None and state_dict.get("cookies"):
+                try:
+                    await self._context.add_cookies(state_dict["cookies"])
+                except Exception as exc:
+                    logger.debug("Syncing cookies into persistent context failed: %s", exc)
+
+        if self._context is None:
+            try:
+                self._browser = await self._pw.chromium.launch(
+                    channel="chrome",
+                    headless=self._headless,
+                    args=launch_args,
+                )
+            except Exception:
+                self._browser = await self._pw.chromium.launch(
+                    headless=self._headless,
+                    args=launch_args,
+                )
+            self._context = await self._browser.new_context(
+                storage_state=state_dict,
+                viewport={"width": 1440, "height": 900},
+                locale="en-US",
             )
 
-        self._context = await self._browser.new_context(
-            storage_state=state_dict,
-            viewport={"width": 1440, "height": 900},
-            locale="en-US",
-        )
         await self._context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
-        self._page = await self._context.new_page()
+        self._page = self._context.pages[0] if getattr(self._context, "pages", None) else await self._context.new_page()
         target_url = (
             f"{FLOW_BASE_URL}/project/{project_id}"
             if project_id
