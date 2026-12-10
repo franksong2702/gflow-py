@@ -55,11 +55,24 @@ uvx playwright install chromium
 
 *(Using `pip` in a virtualenv instead of `uv`? Run `pip install "gflow-py[browser,mcp] @ git+https://github.com/franksong2702/gflow-py.git" && python -m playwright install chromium`.)*
 
+### Upgrading an Existing Installation
+
+```bash
+# If installed directly from GitHub via uv tool:
+uv tool install --force --python 3.12 "gflow-py[browser,mcp] @ git+https://github.com/franksong2702/gflow-py.git"
+
+# If installed in editable mode from a local clone:
+git pull --ff-only origin main
+
+# Always refresh installed Agent Skills after upgrading:
+gflow skill install --target all
+```
+
 > **Agent First-Time Onboarding Checklist (Read This First)**:
-> 1. **Complete one-time human sign-in**: Run `gflow login` on a machine with a desktop browser (or reuse an existing `~/.notebooklm` session via `gflow login --from-notebooklm`). On a headless Linux server, log in on a local desktop first and copy `~/.gflow/profiles/default/storage_state.json` (mode `0600`) or import it via `gflow login --import-storage ./storage_state.json`.
+> 1. **Complete one-time human sign-in**: Run `gflow login` on a machine with a desktop browser (defaults to `--browser auto`: prefers system **Google Chrome** so macOS iCloud Passkey / Touch ID works out of the box, with automatic fallback to Playwright Chromium and a 60s navigation timeout; or reuse `~/.notebooklm` via `gflow login --from-notebooklm`). On a headless Linux server, log in on a local desktop first and copy `~/.gflow/profiles/default/storage_state.json` (mode `0600`) or import it via `gflow login --import-storage ./storage_state.json`.
 > 2. **Verify network, proxy & credits**: Ensure your shell can reach `https://flow.google.com` (export `HTTPS_PROXY` if behind a proxy), then run `gflow doctor && gflow usage --json`.
 > 3. **Load the full Agent Skill**: Run `gflow skill install --target all` (or read [`src/gflow/skill/SKILL.md`](src/gflow/skill/SKILL.md) directly) and optionally register local MCP via `gflow mcp install --target antigravity` (`antigravity`, `claude-desktop`, or `cursor`).
-> 4. **Use single-session batching**: Never loop one-shot CLI generation commands; bundle multi-step workflows into `gflow batch --resume` or call mounted `gflow-mcp` tools, and **stop immediately without retrying** on `error_code == "RISK_CHALLENGED"`.
+> 4. **Use single-session batching & safe models**: Always use default Nano Banana 3 (`--model 3`, not the retiring `pro` alias), bundle multi-step workflows into `gflow batch --resume` or mounted `gflow-mcp` tools, and **stop immediately without retrying** on `error_code == "RISK_CHALLENGED"`. On strict proxy/datacenter IPs where normal Chrome works but headless hits `RISK_CHALLENGED`, pass **`--headed`** (or set **`GFLOW_HEADED=1`**).
 
 ---
 
@@ -68,7 +81,7 @@ uvx playwright install chromium
 ### 1. Authenticate with Google Flow
 
 ```bash
-# Launch interactive browser login:
+# Launch interactive browser login (defaults to --browser auto: system Chrome w/ macOS Passkey -> Chromium fallback):
 gflow login
 
 # OR reuse an existing notebooklm-py Google login session instantly:
@@ -125,7 +138,7 @@ gflow scene reorder <scene_id> --from-index 1 --to-index 0
 gflow scene export <scene_id> -o final_cut.mp4
 ```
 
-Every command supports `--json` for deterministic agent parsing, plus `-p / --profile <name>` and `-P / --project <id>` for stateless scripting.
+Every command supports `--json` for deterministic agent parsing, `-p / --profile <name>` and `-P / --project <id>` for stateless scripting, and `--headed` (or `GFLOW_HEADED=1`) to run mutations in a visible Chrome window on desktop machines. Mutations automatically reuse each profile's persistent `browser_profile/` directory to preserve browser trust (set `GFLOW_PERSISTENT_PROFILE=0` to force an ephemeral incognito context).
 
 ### 3. Single-Session Batching (`gflow batch`) & Safe Multi-Batch Pacing
 
@@ -159,12 +172,21 @@ For multi-shot storyboards, bundle uploads, chained keyframes, and start+end vid
 ```bash
 # -P overrides manifest 'project_id'; --resume skips already-rendered output files & reuses cached step_ids
 gflow --profile work --json batch --resume -P <project_uuid> ./storyboard_steps.json
+
+# On strict proxy/datacenter IPs where headless hits RISK_CHALLENGED, add --headed (or export GFLOW_HEADED=1):
+gflow --profile work --headed --json batch --resume -P <project_uuid> ./storyboard_steps.json
 ```
 
-**Production Tips (Verified in Multi-Episode Runs)**:
-- **Benchmark**: A 15s multi-shot short (2 uploads + 4 Nano Banana Pro `9:16` keyframes + 3 × 5s Omni 1.2 `720p` start+end clips) in one `gflow batch` completes in **~2 minutes** and consumes **`~45 credits`** with zero GPU usage. For single-take 10s/15s clips, Nano Banana Pro keyframes cost `0` video credits and a 10s Omni 1.2 `720p` single-take costs `~40 credits`.
+**Production Tips & Troubleshooting `RISK_CHALLENGED` (Verified in Multi-Episode Runs)**:
+- **Benchmark**: A 15s multi-shot short (2 uploads + 4 Nano Banana 3 `9:16` keyframes + 3 × 5s Omni 1.2 `720p` start+end clips) in one `gflow batch` completes in **~2 minutes** and consumes **`~45 credits`** with zero GPU usage. For single-take 10s/15s clips, Nano Banana 3 keyframes cost `0` video credits and a 10s Omni 1.2 `720p` single-take costs `~40 credits`.
 - **Cache Reference IDs Per Profile**: Upload recurring character/style reference sheets **once per `(profile, project_id)`** and save their returned `media_id`s locally; subsequent `gflow batch` runs can pass those `media_id`s directly in `refs`, cutting a single-take episode down to **2 mutations** (`generate_image` + `generate_video`) and substantially lowering anti-automation risk.
 - **Anti-Automation Hygiene**: Keep **1 warm `gflow batch` per episode**, sleep a **randomized `120–180s` cooldown** between consecutive batches, enforce a **hard circuit breaker** (abort immediately without retrying on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED`), and pass `--resume` (or `"resume": true`) so interrupted batches skip already-rendered steps without double-charging credits.
+- **Troubleshooting `RISK_CHALLENGED` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY`)**:
+  1. **Stop immediately** — never loop retries or rapidly hop accounts on the same exit IP.
+  2. **Avoid retiring models & redundant uploads**: Ensure image steps use default `model="3"` (Nano Banana 3, not legacy `pro`) and reuse cached reference `media_id`s instead of re-uploading local files before every generation.
+  3. **Bisect with normal Chrome**: Open `https://flow.google.com/` in your regular Chrome and generate 1 image manually:
+     - **If normal Chrome succeeds** → your exit IP / account is fine, and headless mode is triggering stricter Enterprise reCAPTCHA scoring. Upgrade `gflow-py` (for persistent `browser_profile/` reuse) and pass **`--headed`** (or set **`GFLOW_HEADED=1`** for `gflow-mcp` / scripts) on desktop hosts.
+     - **If normal Chrome also fails** → your current exit IP / VPN datacenter node is temporarily flagged by Google. Switch to a clean residential/ISP exit node or cool down for 1–2 hours.
 
 ---
 
