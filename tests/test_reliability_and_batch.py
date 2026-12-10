@@ -1106,5 +1106,28 @@ async def test_login_via_browser_auto_prefers_chrome_and_falls_back_to_chromium(
     assert "--fresh" in str(exc_info.value)
 
 
+def test_recaptcha_resolves_headed_env_and_persistent_profile_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from gflow._recaptcha import RecaptchaTokenProvider, _persistent_profile_enabled
+
+    storage = tmp_path / "storage_state.json"
+    storage.write_text('{"cookies":[],"origins":[]}', encoding="utf-8")
+
+    monkeypatch.delenv("GFLOW_HEADED", raising=False)
+    monkeypatch.delenv("GFLOW_PERSISTENT_PROFILE", raising=False)
+    p_default = RecaptchaTokenProvider(storage)
+    assert p_default._headless is True
+    assert _persistent_profile_enabled() is True
+
+    monkeypatch.setenv("GFLOW_HEADED", "1")
+    monkeypatch.setenv("GFLOW_PERSISTENT_PROFILE", "0")
+    p_headed = RecaptchaTokenProvider(storage)
+    assert p_headed._headless is False
+    assert _persistent_profile_enabled() is False
+
+
+
 
 
