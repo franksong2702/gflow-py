@@ -14,8 +14,10 @@ from typing import Any
 
 import httpx
 
+from ._lease import ProfileLease
+from ._recaptcha import _allow_bundled_chromium
 from ._rpc import FLOW_BASE_URL
-from .exceptions import AuthError, GFlowError
+from .exceptions import AuthError, GFlowError, ProfileLockedError
 from .paths import (
     _atomic_write_json,
     get_active_profile,
@@ -354,36 +356,52 @@ async def _headless_remint_from_browser_profile(
         return None
 
     try:
-        async with async_playwright() as p:
-            context = await p.chromium.launch_persistent_context(
-                user_data_dir=str(browser_dir),
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled"],
-            )
-            try:
-                page = context.pages[0] if context.pages else await context.new_page()
-                await page.goto(f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
-                if "accounts.google.com" in page.url or "ServiceLogin" in page.url:
+        async with ProfileLease(browser_dir, purpose="headless-remint"):
+            async with async_playwright() as p:
+                channels: tuple[str | None, ...] = ("chrome", None) if _allow_bundled_chromium() else ("chrome",)
+                context = None
+                for ch in channels:
+                    try:
+                        launch_kwargs: dict[str, Any] = {
+                            "user_data_dir": str(browser_dir),
+                            "headless": True,
+                            "args": ["--disable-blink-features=AutomationControlled"],
+                        }
+                        if ch is not None:
+                            launch_kwargs["channel"] = ch
+                        context = await p.chromium.launch_persistent_context(**launch_kwargs)
+                        break
+                    except Exception:
+                        context = None
+                if context is None:
                     return None
-                for _ in range(15):
-                    snlm0e = await page.evaluate(
-                        "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
-                    )
-                    if snlm0e:
-                        await asyncio.sleep(0.8)
-                        dest_storage.parent.mkdir(parents=True, exist_ok=True)
-                        await context.storage_state(path=str(dest_storage))
-                        try:
-                            os.chmod(dest_storage, 0o600)
-                        except OSError:
-                            pass
-                        jar = load_cookies_from_storage(dest_storage)
-                        rotated = await rotate_google_cookies(dest_storage, source_jar=jar)
-                        return rotated or jar
-                    await asyncio.sleep(0.4)
-                return None
-            finally:
-                await context.close()
+                try:
+                    page = context.pages[0] if context.pages else await context.new_page()
+                    await page.goto(f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
+                    if "accounts.google.com" in page.url or "ServiceLogin" in page.url:
+                        return None
+                    for _ in range(15):
+                        snlm0e = await page.evaluate(
+                            "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
+                        )
+                        if snlm0e:
+                            await asyncio.sleep(0.8)
+                            dest_storage.parent.mkdir(parents=True, exist_ok=True)
+                            await context.storage_state(path=str(dest_storage))
+                            try:
+                                os.chmod(dest_storage, 0o600)
+                            except OSError:
+                                pass
+                            jar = load_cookies_from_storage(dest_storage)
+                            rotated = await rotate_google_cookies(dest_storage, source_jar=jar)
+                            return rotated or jar
+                        await asyncio.sleep(0.4)
+                    return None
+                finally:
+                    await context.close()
+    except ProfileLockedError as exc:
+        logger.debug("Headless browser_profile re-mint skipped (profile locked): %s", exc)
+        return None
     except Exception as exc:
         logger.debug("Headless browser_profile re-mint skipped/failed (%s): %s", browser_dir, exc)
         return None
@@ -528,10 +546,6 @@ async def login_via_browser(
 
     resolved_profile = get_active_profile(profile)
     browser_dir = get_browser_profile_dir(resolved_profile)
-    if fresh and browser_dir.exists():
-        shutil.rmtree(browser_dir)
-        browser_dir.mkdir(parents=True, exist_ok=True)
-
     dest = storage_override or get_storage_state_path(resolved_profile)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -543,80 +557,85 @@ async def login_via_browser(
     else:
         channels_to_try = [browser_channel]
 
-    async with async_playwright() as p:
-        context = None
-        last_launch_err: Exception | None = None
-        for idx, ch in enumerate(channels_to_try):
-            try:
-                launch_kwargs: dict[str, Any] = {
-                    "user_data_dir": str(browser_dir),
-                    "channel": ch,
-                    "headless": False,
-                    "viewport": {"width": 1360, "height": 900},
-                    "args": ["--disable-blink-features=AutomationControlled"],
-                }
-                if ch == "chrome":
-                    launch_kwargs["ignore_default_args"] = [
-                        "--use-mock-keychain",
-                        "--password-store=basic",
-                    ]
-                context = await p.chromium.launch_persistent_context(**launch_kwargs)
-                break
-            except Exception as exc:
-                last_launch_err = exc
-                if idx + 1 < len(channels_to_try):
-                    logger.info(
-                        "Browser channel %r unavailable (%s); falling back to bundled Chromium.",
-                        ch,
-                        exc,
-                    )
-                    continue
-                raise
-        assert context is not None  # pragma: no cover
-        try:
-            page = context.pages[0] if context.pages else await context.new_page()
-            try:
-                await page.goto(f"{FLOW_BASE_URL}/", wait_until="domcontentloaded", timeout=60_000)
-            except Exception as nav_exc:
-                raise GFlowError(
-                    f"Timed out or failed opening {FLOW_BASE_URL}/ in browser: {nav_exc}. "
-                    "Check network/proxy connectivity or retry with '--fresh'.",
-                    retriable=True,
-                ) from nav_exc
+    async with ProfileLease(browser_dir, purpose="login"):
+        if fresh and browser_dir.exists():
+            shutil.rmtree(browser_dir)
+            browser_dir.mkdir(parents=True, exist_ok=True)
 
-            deadline = time.monotonic() + timeout_seconds
-            authenticated = False
-            while time.monotonic() < deadline:
-                for pg in context.pages:
-                    if pg.is_closed():
+        async with async_playwright() as p:
+            context = None
+            last_launch_err: Exception | None = None
+            for idx, ch in enumerate(channels_to_try):
+                try:
+                    launch_kwargs: dict[str, Any] = {
+                        "user_data_dir": str(browser_dir),
+                        "channel": ch,
+                        "headless": False,
+                        "viewport": {"width": 1360, "height": 900},
+                        "args": ["--disable-blink-features=AutomationControlled"],
+                    }
+                    if ch == "chrome":
+                        launch_kwargs["ignore_default_args"] = [
+                            "--use-mock-keychain",
+                            "--password-store=basic",
+                        ]
+                    context = await p.chromium.launch_persistent_context(**launch_kwargs)
+                    break
+                except Exception as exc:
+                    last_launch_err = exc
+                    if idx + 1 < len(channels_to_try):
+                        logger.info(
+                            "Browser channel %r unavailable (%s); falling back to bundled Chromium.",
+                            ch,
+                            exc,
+                        )
                         continue
-                    url = pg.url
-                    if url.startswith(FLOW_BASE_URL) and "accounts.google.com" not in url:
-                        try:
-                            snlm0e = await pg.evaluate(
-                                "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
-                            )
-                            if snlm0e:
-                                authenticated = True
-                                break
-                        except Exception:
-                            pass
-                if authenticated:
-                    await asyncio.sleep(1.5)
-                    await context.storage_state(path=str(dest))
-                    try:
-                        os.chmod(dest, 0o600)
-                    except OSError:
-                        pass
-                    await rotate_google_cookies(dest)
-                    return dest
-                await asyncio.sleep(1.0)
+                    raise
+            assert context is not None  # pragma: no cover
+            try:
+                page = context.pages[0] if context.pages else await context.new_page()
+                try:
+                    await page.goto(f"{FLOW_BASE_URL}/", wait_until="domcontentloaded", timeout=60_000)
+                except Exception as nav_exc:
+                    raise GFlowError(
+                        f"Timed out or failed opening {FLOW_BASE_URL}/ in browser: {nav_exc}. "
+                        "Check network/proxy connectivity or retry with '--fresh'.",
+                        retriable=True,
+                    ) from nav_exc
 
-            raise AuthError(
-                f"Timed out waiting {timeout_seconds}s for Google Flow login in browser."
-            )
-        finally:
-            await context.close()
+                deadline = time.monotonic() + timeout_seconds
+                authenticated = False
+                while time.monotonic() < deadline:
+                    for pg in context.pages:
+                        if pg.is_closed():
+                            continue
+                        url = pg.url
+                        if url.startswith(FLOW_BASE_URL) and "accounts.google.com" not in url:
+                            try:
+                                snlm0e = await pg.evaluate(
+                                    "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
+                                )
+                                if snlm0e:
+                                    authenticated = True
+                                    break
+                            except Exception:
+                                pass
+                    if authenticated:
+                        await asyncio.sleep(1.5)
+                        await context.storage_state(path=str(dest))
+                        try:
+                            os.chmod(dest, 0o600)
+                        except OSError:
+                            pass
+                        await rotate_google_cookies(dest)
+                        return dest
+                    await asyncio.sleep(1.0)
+
+                raise AuthError(
+                    f"Timed out waiting {timeout_seconds}s for Google Flow login in browser."
+                )
+            finally:
+                await context.close()
 
 
 def doctor_check(profile: str | None = None, explicit_storage: str | Path | None = None) -> dict[str, Any]:

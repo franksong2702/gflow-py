@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ._lease import ProfileLease
 from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc
 from .exceptions import (
     ERR_INVALID_INPUT,
@@ -21,6 +22,7 @@ from .exceptions import (
     AuthError,
     GFlowError,
     NotFoundError,
+    ProfileLockedError,
     RateLimitedError,
     RpcError,
     ValidationError,
@@ -32,8 +34,14 @@ MUTATION_INTERVAL_ENV = "GFLOW_MIN_MUTATION_INTERVAL"
 HEADED_ENV = "GFLOW_HEADED"
 PERSISTENT_PROFILE_ENV = "GFLOW_PERSISTENT_PROFILE"
 BROWSER_ENGINE_ENV = "GFLOW_BROWSER_ENGINE"
+ALLOW_BUNDLED_CHROMIUM_ENV = "GFLOW_ALLOW_BUNDLED_CHROMIUM"
 DEFAULT_MIN_MUTATION_INTERVAL_SECONDS = 3.0
 DEFAULT_MUTATION_JITTER_SECONDS = 0.6
+
+
+def _allow_bundled_chromium() -> bool:
+    raw = (os.environ.get(ALLOW_BUNDLED_CHROMIUM_ENV) or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
 
 
 def _resolve_browser_engine(explicit: str | None) -> str:
@@ -157,6 +165,7 @@ class RecaptchaTokenProvider:
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
+        self._profile_lease: ProfileLease | None = None
         self._sitekey: str | None = default_sitekey
         self._wiz_meta: dict[str, str] = {}
         self._req_counter = random.randint(20000, 80000)
@@ -182,6 +191,12 @@ class RecaptchaTokenProvider:
                     await getattr(obj, method)()
                 except Exception:
                     pass
+        if self._profile_lease is not None:
+            try:
+                self._profile_lease.release()
+            except Exception:
+                pass
+            self._profile_lease = None
         self._page = None
         self._context = None
         self._browser = None
@@ -239,8 +254,20 @@ class RecaptchaTokenProvider:
 
         self._browser = None
         self._context = None
+        allow_bundled = _allow_bundled_chromium()
+        channels: tuple[str | None, ...] = ("chrome", None) if allow_bundled else ("chrome",)
+
         if _persistent_profile_enabled() and profile_dir is not None and profile_dir.is_dir():
-            for ch in ("chrome", None):
+            lease = ProfileLease(profile_dir, purpose="recaptcha")
+            try:
+                await lease.aacquire()
+            except ProfileLockedError:
+                await self._close_unlocked()
+                raise
+            self._profile_lease = lease
+
+            last_exc: Exception | None = None
+            for ch in channels:
                 try:
                     self._context = await self._pw.chromium.launch_persistent_context(
                         user_data_dir=str(profile_dir),
@@ -252,26 +279,55 @@ class RecaptchaTokenProvider:
                     )
                     break
                 except Exception as exc:
+                    last_exc = exc
                     logger.debug("Persistent browser_profile launch failed (channel=%r): %s", ch, exc)
                     self._context = None
-            if self._context is not None and state_dict.get("cookies"):
+            if self._context is None:
+                await self._close_unlocked()
+                raise GFlowError(
+                    f"Failed to launch system Chrome on persistent profile {profile_dir}: {last_exc}. "
+                    "Refusing to silently downgrade to bundled Chromium or an ephemeral profile "
+                    "(which increases Google WAF/reCAPTCHA risk). Ensure Google Chrome is installed "
+                    f"and no other Chrome window is holding this profile, or set {ALLOW_BUNDLED_CHROMIUM_ENV}=1 "
+                    "to opt into bundled Chromium explicitly.",
+                    retriable=False,
+                    charged="no",
+                    next_action="fix_input",
+                    details={"profile_dir": str(profile_dir), "allow_bundled_chromium": allow_bundled},
+                ) from last_exc
+            if state_dict.get("cookies"):
                 try:
                     await self._context.add_cookies(state_dict["cookies"])
                 except Exception as exc:
                     logger.debug("Syncing cookies into persistent context failed: %s", exc)
 
         if self._context is None:
-            try:
-                self._browser = await self._pw.chromium.launch(
-                    channel="chrome",
-                    headless=self._headless,
-                    args=launch_args,
-                )
-            except Exception:
-                self._browser = await self._pw.chromium.launch(
-                    headless=self._headless,
-                    args=launch_args,
-                )
+            last_exc = None
+            for ch in channels:
+                try:
+                    launch_kwargs: dict[str, Any] = {
+                        "headless": self._headless,
+                        "args": launch_args,
+                    }
+                    if ch is not None:
+                        launch_kwargs["channel"] = ch
+                    self._browser = await self._pw.chromium.launch(**launch_kwargs)
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    logger.debug("Browser launch failed (channel=%r): %s", ch, exc)
+                    self._browser = None
+            if self._browser is None:
+                await self._close_unlocked()
+                raise GFlowError(
+                    f"Failed to launch system Chrome ({last_exc}). "
+                    "Refusing to silently downgrade to bundled Chromium. "
+                    f"Install Google Chrome or set {ALLOW_BUNDLED_CHROMIUM_ENV}=1 explicitly.",
+                    retriable=False,
+                    charged="no",
+                    next_action="fix_input",
+                    details={"allow_bundled_chromium": allow_bundled},
+                ) from last_exc
             self._context = await self._browser.new_context(
                 storage_state=state_dict,
                 viewport={"width": 1440, "height": 900},
@@ -488,8 +544,8 @@ class RecaptchaTokenProvider:
                         )
                     return FlowHttpRpc._parse_batchexecute(rpc_id, body_text)
                 except (AuthError, RateLimitedError, NotFoundError, GFlowError) as exc:
-                    # Only rebuild page & retry once on browser transport glitches, NOT domain errors
-                    if isinstance(exc, GFlowError) and type(exc) is GFlowError and attempt == 0:
+                    # Only rebuild page & retry once on retriable browser transport glitches, NOT domain/config errors
+                    if isinstance(exc, GFlowError) and type(exc) is GFlowError and exc.retriable and attempt == 0:
                         await self._close_unlocked()
                         continue
                     raise

@@ -50,6 +50,7 @@ from ..types import MediaItem
 from ._errors import structured_tool
 from ._filelink import DEFAULT_UPLOAD_TTL_SECONDS, FileTransferConfig
 from ._jobs import JobStore
+from ._ratelimit import GenerationRateLimiter
 from ._ssrf import ImageFetchError, fetch_public_image, fetch_public_media
 from ._pathguard import resolve_confined_output
 
@@ -456,6 +457,8 @@ def create_server(
         lifespan=lifespan,
         auth=auth,
     )
+    rate_limiter = GenerationRateLimiter.from_env()
+    mcp._gflow_rate_limiter = rate_limiter  # type: ignore[attr-defined]
 
     if file_transfer is not None:
         from ._fileroutes import prune_expired_exports, register_file_routes
@@ -514,6 +517,7 @@ def create_server(
         client = await manager.get()
 
         async def _submit(_job_id: str) -> dict[str, Any]:
+            await rate_limiter.acquire(f"flow_{op}")
             submitted_items: list[MediaItem] = await submit_coro_fn(client)
             mids = [it.id for it in submitted_items if it.id]
             proj_id = submitted_items[0].project_id if submitted_items else None
@@ -1185,6 +1189,7 @@ def create_server(
         base_image_media_id: str | None = None,
         seed: int | None = None,
         idempotency_key: str | None = None,
+        max_credits: int | None = None,
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
     ) -> dict[str, Any]:
@@ -1224,6 +1229,7 @@ def create_server(
                 references=list(reference_media_ids) if reference_media_ids else None,
                 base_image=base_image_media_id,
                 seed=seed,
+                max_credits=max_credits,
                 wait=False,
             ),
         )
@@ -1244,6 +1250,7 @@ def create_server(
         scene_id: str | None = None,
         seed: int | None = None,
         idempotency_key: str | None = None,
+        max_credits: int | None = None,
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
     ) -> dict[str, Any]:
@@ -1318,6 +1325,7 @@ def create_server(
                 references=list(reference_media_ids) if reference_media_ids else None,
                 scene_id=scene_id,
                 seed=seed,
+                max_credits=max_credits,
                 wait=False,
             ),
         )
@@ -1334,6 +1342,7 @@ def create_server(
         duration_seconds: int = 8,
         reference_media_ids: list[str] | None = None,
         idempotency_key: str | None = None,
+        max_credits: int | None = None,
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
     ) -> dict[str, Any]:
@@ -1378,6 +1387,7 @@ def create_server(
                 resolution=resolution,
                 duration_seconds=duration_seconds,
                 references=list(reference_media_ids) if reference_media_ids else None,
+                max_credits=max_credits,
                 wait=False,
             ),
         )
@@ -1397,6 +1407,7 @@ def create_server(
         count: int = 1,
         seed: int | None = None,
         idempotency_key: str | None = None,
+        max_credits: int | None = None,
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
     ) -> dict[str, Any]:
@@ -1475,6 +1486,7 @@ def create_server(
                 count=count,
                 seed=seed,
                 allow_local_paths=False,
+                max_credits=max_credits,
                 wait=False,
             ),
         )
@@ -1487,6 +1499,7 @@ def create_server(
         aspect_ratio: str | None = None,
         project_id: str | None = None,
         idempotency_key: str | None = None,
+        max_credits: int | None = None,
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
     ) -> dict[str, Any]:
@@ -1515,6 +1528,7 @@ def create_server(
                 video_media_id,
                 target=target,
                 aspect_ratio=aspect_ratio,
+                max_credits=max_credits,
                 wait=False,
             ),
         )
@@ -1718,11 +1732,19 @@ def create_server(
         scale: str = "2k",
         project_id: str | None = None,
         output_path: str | None = None,
+        max_credits: int | None = None,
     ) -> dict[str, Any]:
         """Synchronously upscale an image to 2K (0 Veo credits) or 4K via `SPrCad`."""
+        await rate_limiter.acquire("flow_upsample_image")
         client = await manager.get()
         dest = Path(output_path) if output_path else None
-        res = await client.upsample_image(project_id, media_id, scale=scale, output_path=dest)
+        res = await client.upsample_image(
+            project_id,
+            media_id,
+            scale=scale,
+            output_path=dest,
+            max_credits=max_credits,
+        )
         return {k: v for k, v in res.items() if k != "data"}
 
     @mcp.tool()
@@ -1733,6 +1755,7 @@ def create_server(
         project_id: str | None = None,
     ) -> dict[str, Any]:
         """Decompose an image into full-canvas raster layers (`b7qELb`, 0 Veo credits, paid Google AI plan)."""
+        await rate_limiter.acquire("flow_decompose_image_layers")
         client = await manager.get()
         layers = await client.decompose_image_layers(project_id, media_id, prompt=prompt)
         return {

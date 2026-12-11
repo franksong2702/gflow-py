@@ -390,13 +390,14 @@ def cmd_models(state: CliState, kind: str | None) -> None:
 @click.option("-P", "--project", default=None, help="Project ID (default: active project).")
 @click.option("--scale", type=click.Choice(["2k", "4k"]), default="2k", show_default=True, help="Target image resolution.")
 @click.option("-o", "--output", default=None, help="Output file path or directory.")
+@click.option("--max-credits", default=None, type=int, help="Abort before submit if estimated cost exceeds this budget (or set GFLOW_MAX_CREDITS).")
 @click.pass_obj
-def cmd_upscale_image(state: CliState, media_id: str, project: str | None, scale: str, output: str | None) -> None:
+def cmd_upscale_image(state: CliState, media_id: str, project: str | None, scale: str, output: str | None, max_credits: int | None) -> None:
     """Synchronously upscale a Flow image to 2K (0 Veo credits) or 4K via SPrCad."""
     async def _do() -> dict[str, Any]:
         async with state.make_client() as client:
             dest = Path(output) if output else (get_default_output_dir() / f"{media_id}_{scale}")
-            res = await client.upsample_image(project, media_id, scale=scale, output_path=dest)
+            res = await client.upsample_image(project, media_id, scale=scale, output_path=dest, max_credits=max_credits)
             return {k: v for k, v in res.items() if k != "data"}
 
     result = _run(_do())
@@ -686,6 +687,7 @@ def grp_generate() -> None:
 @click.option("--ref", "refs", multiple=True, help="Reference image media_id or local path (repeatable).")
 @click.option("--base-image", default=None, help="Base image media_id or local path to transform.")
 @click.option("--seed", default=None, type=int, help="Optional RNG seed.")
+@click.option("--max-credits", default=None, type=int, help="Abort before submit if estimated cost exceeds this budget (or set GFLOW_MAX_CREDITS).")
 @click.option("--wait/--no-wait", default=True, show_default=True, help="Wait for generation to complete.")
 @click.option("-d", "--download", is_flag=True, help="Automatically download generated image(s).")
 @click.option("-o", "--output", default=None, help="Output file or directory when --download is set.")
@@ -700,6 +702,7 @@ def cmd_generate_image(
     refs: tuple[str, ...],
     base_image: str | None,
     seed: int | None,
+    max_credits: int | None,
     wait: bool,
     download: bool,
     output: str | None,
@@ -716,6 +719,7 @@ def cmd_generate_image(
                 references=list(refs) if refs else None,
                 base_image=base_image,
                 seed=seed,
+                max_credits=max_credits,
                 wait=wait,
             )
             out_list: list[dict[str, Any]] = []
@@ -751,6 +755,7 @@ def cmd_generate_image(
 @click.option("--end-frame", default=None, help="Last-frame image media_id or local file path (enables Start+End Frame mode).")
 @click.option("--ref", "refs", multiple=True, help="Reference ingredient image media_id or local path (repeatable).")
 @click.option("--scene", "scene_id", default=None, help="Directly attach generated clip to this Scene ID.")
+@click.option("--max-credits", default=None, type=int, help="Abort before submit if estimated cost exceeds this budget (or set GFLOW_MAX_CREDITS).")
 @click.option("--wait/--no-wait", default=True, show_default=True, help="Poll until video finishes rendering.")
 @click.option("-d", "--download", is_flag=True, help="Download completed MP4 locally.")
 @click.option("-o", "--output", default=None, help="Output file or folder when --download is set.")
@@ -768,6 +773,7 @@ def cmd_generate_video(
     end_frame: str | None,
     refs: tuple[str, ...],
     scene_id: str | None,
+    max_credits: int | None,
     wait: bool,
     download: bool,
     output: str | None,
@@ -787,6 +793,7 @@ def cmd_generate_video(
                 end_frame=end_frame,
                 references=list(refs) if refs else None,
                 scene_id=scene_id,
+                max_credits=max_credits,
                 wait=wait,
             )
             out_list: list[dict[str, Any]] = []
@@ -819,6 +826,7 @@ def cmd_generate_video(
 @click.option("--resolution", default="720p", show_default=True, help="Resolution: 720p or 360p.")
 @click.option("--duration", default=8, show_default=True, type=int, help="Extension duration in seconds (3..10 for Omni 1.2 Flash).")
 @click.option("--ref", "refs", multiple=True, help="Optional reference image media_id or path.")
+@click.option("--max-credits", default=None, type=int, help="Abort before submit if estimated cost exceeds this budget (or set GFLOW_MAX_CREDITS).")
 @click.option("--wait/--no-wait", default=True, show_default=True)
 @click.option("-d", "--download", is_flag=True, help="Download extended MP4 locally.")
 @click.option("-o", "--output", default=None)
@@ -833,6 +841,7 @@ def cmd_extend(
     resolution: str,
     duration: int,
     refs: tuple[str, ...],
+    max_credits: int | None,
     wait: bool,
     download: bool,
     output: str | None,
@@ -849,6 +858,7 @@ def cmd_extend(
                 resolution=resolution,
                 duration_seconds=duration,
                 references=list(refs) if refs else None,
+                max_credits=max_credits,
                 wait=wait,
             )
             out_list = []
@@ -884,6 +894,7 @@ def cmd_extend(
 @click.option("--ref", "refs", multiple=True, help="Optional reference image media_id or path (up to 3).")
 @click.option("-n", "--count", default=1, show_default=True, type=int, help="Number of edited outputs (1..4).")
 @click.option("--seed", default=None, type=int, help="Optional RNG seed.")
+@click.option("--max-credits", default=None, type=int, help="Abort before submit if estimated cost exceeds this budget (or set GFLOW_MAX_CREDITS).")
 @click.option("--wait/--no-wait", default=True, show_default=True)
 @click.option("-d", "--download", is_flag=True, help="Download edited MP4 locally.")
 @click.option("-o", "--output", default=None)
@@ -901,6 +912,7 @@ def cmd_edit(
     refs: tuple[str, ...],
     count: int,
     seed: int | None,
+    max_credits: int | None,
     wait: bool,
     download: bool,
     output: str | None,
@@ -920,6 +932,7 @@ def cmd_edit(
                 references=list(refs) if refs else None,
                 count=count,
                 seed=seed,
+                max_credits=max_credits,
                 wait=wait,
             )
             out_list = []
@@ -948,6 +961,7 @@ def cmd_edit(
 @click.option("-P", "--project", default=None)
 @click.option("--target", type=click.Choice(["1080p", "4k"]), default="1080p", show_default=True)
 @click.option("--aspect", default="16:9", show_default=True)
+@click.option("--max-credits", default=None, type=int, help="Abort before submit if estimated cost exceeds this budget (or set GFLOW_MAX_CREDITS).")
 @click.option("--wait/--no-wait", default=True, show_default=True)
 @click.option("-d", "--download", is_flag=True)
 @click.option("-o", "--output", default=None)
@@ -958,6 +972,7 @@ def cmd_upsample(
     project: str | None,
     target: str,
     aspect: str,
+    max_credits: int | None,
     wait: bool,
     download: bool,
     output: str | None,
@@ -970,6 +985,7 @@ def cmd_upsample(
                 video_media_id,
                 target=target,
                 aspect_ratio=aspect,
+                max_credits=max_credits,
                 wait=wait,
             )
             out_list = []

@@ -107,6 +107,24 @@ class RateLimitedError(GFlowError):
     next_action = "retry_after"
 
 
+class ProfileLockedError(RateLimitedError):
+    """Another process or in-process session currently holds the browser_profile lease."""
+
+    error_code = ERR_RATE_LIMITED
+    retriable = True
+    charged = "no"
+    next_action = "retry_after"
+
+
+class CreditCapExceededError(ValidationError):
+    """Estimated operation credit cost exceeds the caller's configured max_credits budget."""
+
+    error_code = ERR_INVALID_INPUT
+    retriable = False
+    charged = "no"
+    next_action = "fix_input"
+
+
 class RiskChallengedError(GFlowError):
     """Google Flow flagged unusual automated activity or account risk; stop automated retries immediately."""
 

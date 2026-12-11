@@ -10,6 +10,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ._budget import (
+    enforce_credit_cap,
+    estimate_credits_from_catalog,
+    resolve_max_credits,
+)
 from ._proto import (
     RPC_ADD_SCENE_CLIPS,
     RPC_CREATE_PROJECT,
@@ -148,6 +153,7 @@ class FlowClient:
         self._rpc._on_auth_expired = self._recover_session
         self._scene_meta_cache: dict[str, tuple[str, str]] = {}
         self._cached_model_keys: dict[str, set[str]] | None = None
+        self._cached_models: list[ModelVariant] | None = None
         self._cached_service_tier: int | None = None
 
     async def _recover_session(self) -> httpx.Cookies:
@@ -255,6 +261,7 @@ class FlowClient:
         for m in models:
             by_kind.setdefault(m.kind, set()).add(m.key)
         self._cached_model_keys = by_kind
+        self._cached_models = models
         if kind:
             low = kind.strip().lower()
             models = [m for m in models if m.kind == low]
@@ -271,6 +278,55 @@ class FlowClient:
         if self._cached_model_keys is None:
             return None
         return self._cached_model_keys.get(kind)
+
+    async def _enforce_credit_budget(
+        self,
+        model_key: str,
+        *,
+        count: int = 1,
+        max_credits: int | None = None,
+        known_unit_cost: int | None = None,
+    ) -> None:
+        """Abort before launching browser / minting tokens if estimated spend exceeds max_credits."""
+        cap = resolve_max_credits(max_credits)
+        if cap is None:
+            return
+        if known_unit_cost is not None:
+            enforce_credit_cap(
+                estimated_credits=known_unit_cost * max(1, int(count)),
+                max_credits=cap,
+                model_key=model_key,
+                count=count,
+                service_tier=self._cached_service_tier,
+            )
+            return
+        if self._cached_models is None:
+            try:
+                await self.list_models()
+            except AuthError:
+                raise
+            except Exception:
+                return
+        if self._cached_service_tier is None:
+            try:
+                await self.get_credits()
+            except AuthError:
+                raise
+            except Exception:
+                pass
+        estimated = estimate_credits_from_catalog(
+            self._cached_models or [],
+            model_key,
+            service_tier=self._cached_service_tier,
+            count=count,
+        )
+        enforce_credit_cap(
+            estimated_credits=estimated,
+            max_credits=cap,
+            model_key=model_key,
+            count=count,
+            service_tier=self._cached_service_tier,
+        )
 
     # ── Projects ─────────────────────────────────────────────────────────────
 
@@ -627,12 +683,14 @@ class FlowClient:
         wait: bool = True,
         poll_interval: float = 3.0,
         timeout: float = 180.0,
+        max_credits: int | None = None,
     ) -> list[MediaItem]:
         if not 1 <= count <= 4:
             raise ValidationError("Image generation count must be between 1 and 4.")
         resolve_image_aspect(aspect_ratio)
         valid_img_keys = await self._get_valid_model_keys("image")
         model_key = resolve_image_model_key(model, extra_valid_keys=valid_img_keys)
+        await self._enforce_credit_budget(model_key, count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         ref_ids = [await self._ensure_media_id(pid, r) for r in (references or [])]
@@ -710,10 +768,18 @@ class FlowClient:
         *,
         scale: str = "2k",
         output_path: str | Path | None = None,
+        max_credits: int | None = None,
     ) -> dict[str, Any]:
         """Synchronously upscale an image to 2K (0 Veo credits) or 4K via `SPrCad`."""
-        pid = await self.resolve_project_id(project_id)
         norm_scale = scale.strip().lower()
+        known_cost = 0 if norm_scale in ("2k", "2048") else None
+        await self._enforce_credit_budget(
+            f"image_upsample_{norm_scale}",
+            count=1,
+            max_credits=max_credits,
+            known_unit_cost=known_cost,
+        )
+        pid = await self.resolve_project_id(project_id)
         raw = await self._call_guarded(
             "IMAGE_GENERATION",
             pid,
@@ -820,6 +886,7 @@ class FlowClient:
         wait: bool = True,
         poll_interval: float = 5.0,
         timeout: float = 600.0,
+        max_credits: int | None = None,
     ) -> list[MediaItem]:
         if not 1 <= count <= 4:
             raise ValidationError("Video generation count must be between 1 and 4.")
@@ -836,7 +903,7 @@ class FlowClient:
         else:
             pre_mode = "TEXT"
         valid_vid_keys = await self._get_valid_model_keys("video")
-        resolve_video_model_key(
+        resolved_key, _ = resolve_video_model_key(
             model,
             mode=pre_mode,
             is_portrait=is_portrait,
@@ -844,6 +911,7 @@ class FlowClient:
             resolution=resolution,
             extra_valid_keys=valid_vid_keys,
         )
+        await self._enforce_credit_budget(resolved_key, count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         start_id = await self._ensure_media_id(pid, start_frame) if start_frame else None
@@ -904,13 +972,14 @@ class FlowClient:
         wait: bool = True,
         poll_interval: float = 5.0,
         timeout: float = 600.0,
+        max_credits: int | None = None,
     ) -> list[MediaItem]:
         if references and len(references) > 3:
             raise ValidationError("reference_media_ids supports at most 3 reference images.")
         _, is_portrait = resolve_video_aspect(aspect_ratio)
         resolve_video_resolution(resolution)
         valid_vid_keys = await self._get_valid_model_keys("video")
-        resolve_video_model_key(
+        resolved_key, _ = resolve_video_model_key(
             model,
             mode="EXTEND_VIDEO",
             is_portrait=is_portrait,
@@ -918,6 +987,7 @@ class FlowClient:
             resolution=resolution,
             extra_valid_keys=valid_vid_keys,
         )
+        await self._enforce_credit_budget(resolved_key, count=1, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         resolved_vid_id = await self._ensure_video_media_id(pid, video_media_id)
@@ -969,6 +1039,7 @@ class FlowClient:
         wait: bool = True,
         poll_interval: float = 5.0,
         timeout: float = 600.0,
+        max_credits: int | None = None,
     ) -> list[MediaItem]:
         """Conversationally edit an uploaded or generated 3-15s video clip via Omni 1.2 (`jIps6`).
 
@@ -1013,6 +1084,7 @@ class FlowClient:
             service_tier=self._cached_service_tier,
             extra_valid_keys=valid_vid_keys,
         )
+        await self._enforce_credit_budget(resolved_key, count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         src_str = str(video).strip()
@@ -1130,6 +1202,7 @@ class FlowClient:
         wait: bool = True,
         poll_interval: float = 5.0,
         timeout: float = 600.0,
+        max_credits: int | None = None,
     ) -> list[MediaItem]:
         eff_aspect = aspect_ratio
         if eff_aspect is None or not eff_aspect.strip():
@@ -1149,13 +1222,14 @@ class FlowClient:
 
         _, is_portrait = resolve_video_aspect(eff_aspect)
         valid_vid_keys = await self._get_valid_model_keys("video")
-        resolve_video_model_key(
+        resolved_key, _ = resolve_video_model_key(
             target,
             mode="UPSAMPLE_VIDEO",
             is_portrait=is_portrait,
             extra_valid_keys=valid_vid_keys,
         )
         resolve_video_resolution(target)
+        await self._enforce_credit_budget(resolved_key, count=1, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         expected_uuids: list[str] = []
