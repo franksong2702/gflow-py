@@ -111,6 +111,8 @@ Every tool failure returns an MCP error (`isError=True`) whose body is determini
     "code": "QUOTA_EXCEEDED",
     "message": "Google Flow quota or AI credits exhausted (YhhmEf, PUBLIC_ERROR_USER_QUOTA_REACHED): ...",
     "retriable": false,
+    "charged": "no",
+    "next_action": "wait",
     "details": {
       "rpc_id": "YhhmEf",
       "upstream_code": 8,
@@ -120,6 +122,8 @@ Every tool failure returns an MCP error (`isError=True`) whose body is determini
   }
 }
 ```
+
+Every structured error includes `charged` (`"no" | "maybe" | "yes"`) and `next_action` (`"retry" | "retry_after" | "wait" | "reauth" | "fix_input" | "reconcile" | "none"`). Callers must reconcile against project media before re-running whenever `next_action == "reconcile"` or `charged != "no"`.
 
 | `error_code` | `retriable` | Exact Client / HTTP / gRPC / `PublicAitkError` (`_.pta`) Triggers | Recommended Caller Action |
 | --- | --- | --- | --- |

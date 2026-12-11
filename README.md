@@ -108,6 +108,15 @@ gflow create "Cyberpunk Short Film" --use
 # Generate a Nano Banana 3 keyframe image (default model='3')
 gflow generate image "Neon-lit rainy alley in Neo-Tokyo, anamorphic 35mm" --aspect 16:9 -o start.jpg
 
+# Synchronously upscale an image to 2K (0 Veo credits) or 4K via SPrCad
+gflow upscale-image <image_media_id> --scale 2k -o start_2k.jpg
+
+# Split an image into background + transparent RGBA foreground PNG layers (0 Veo credits, paid Google AI plan)
+gflow image-layers <image_media_id> --download -o ./layers
+
+# Inspect live models with per-tier credit costs and upstream retirement dates (from HTrJv)
+gflow models
+
 # Generate an 8s Veo 3.1 video starting from an image or media_id
 gflow generate video "Camera dollies forward through steam as neon signs flicker" \
   --model fast --start-frame start.jpg --wait -o shot1.mp4
@@ -138,7 +147,9 @@ gflow scene reorder <scene_id> --from-index 1 --to-index 0
 gflow scene export <scene_id> -o final_cut.mp4
 ```
 
-Every command supports `--json` for deterministic agent parsing, `-p / --profile <name>` and `-P / --project <id>` for stateless scripting, and `--headed` (or `GFLOW_HEADED=1`) to run mutations in a visible Chrome window on desktop machines. Mutations automatically reuse each profile's persistent `browser_profile/` directory to preserve browser trust (set `GFLOW_PERSISTENT_PROFILE=0` to force an ephemeral incognito context).
+Every command supports `--json` for deterministic agent parsing, `-p / --profile <name>` and `-P / --project <id>` for stateless scripting, `--headed` (or `GFLOW_HEADED=1`) to run mutations in a visible Chrome window on desktop machines, and `--browser-engine patchright` (or `GFLOW_BROWSER_ENGINE=patchright`, installable via `pip install 'gflow-py[patchright]'`) as an opt-in patched browser engine that avoids CDP `Runtime.enable` leaks on strict proxy lines. Mutations automatically reuse each profile's persistent `browser_profile/` directory to preserve browser trust (set `GFLOW_PERSISTENT_PROFILE=0` to force an ephemeral incognito context).
+
+> **Automated Protocol & Changelog Monitoring**: `.github/workflows/flow-watch.yml` runs daily with zero cookies and zero credits (`scripts/ci/rpc_drift.py` verifies all Boq RPC IDs against `flow.google.com`'s public JS bundles, and `scripts/ci/flow_changelog_watch.py` opens one deduplicated issue per new Flow changelog entry).
 
 ### 3. Single-Session Batching (`gflow batch`) & Safe Multi-Batch Pacing
 
