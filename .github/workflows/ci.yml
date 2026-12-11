@@ -29,6 +29,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: Install
-        run: uv sync --python ${{ matrix.python }} --extra mcp --extra dev
+        run: uv sync --python ${{ matrix.python }} --extra mcp --extra browser --extra dev
       - name: Pytest
         run: uv run --python ${{ matrix.python }} pytest -q
