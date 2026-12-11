@@ -6,9 +6,10 @@ import asyncio
 import math
 import os
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 
-from ..exceptions import RateLimitedError
+from ..exceptions import GFlowError, RateLimitedError
 
 RATE_LIMIT_CAPACITY_ENV = "GFLOW_MCP_RATE_LIMIT_CAPACITY"
 RATE_LIMIT_REFILL_ENV = "GFLOW_MCP_RATE_LIMIT_REFILL_SECONDS"
@@ -69,6 +70,23 @@ class GenerationRateLimiter:
     def reset(self) -> None:
         self._tokens = float(self._capacity)
         self._last_refill = self._clock()
+
+    def refund(self) -> None:
+        """Return one token, e.g. when a request was rejected locally before reaching Google Flow."""
+        if not self.enabled:
+            return
+        self._tokens = min(float(self._capacity), self._tokens + 1.0)
+
+    @asynccontextmanager
+    async def guard(self, tool_name: str) -> AsyncIterator[None]:
+        """Consume a token; refund it if the call fails with a local ``fix_input`` error (charged='no')."""
+        await self.acquire(tool_name)
+        try:
+            yield
+        except GFlowError as exc:
+            if getattr(exc, "next_action", None) == "fix_input" and getattr(exc, "charged", None) == "no":
+                self.refund()
+            raise
 
     async def acquire(self, tool_name: str) -> None:
         """Consume one token or raise :class:`RateLimitedError` (`charged='no'`, `next_action='retry_after'`)."""

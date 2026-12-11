@@ -517,8 +517,8 @@ def create_server(
         client = await manager.get()
 
         async def _submit(_job_id: str) -> dict[str, Any]:
-            await rate_limiter.acquire(f"flow_{op}")
-            submitted_items: list[MediaItem] = await submit_coro_fn(client)
+            async with rate_limiter.guard(f"flow_{op}"):
+                submitted_items: list[MediaItem] = await submit_coro_fn(client)
             mids = [it.id for it in submitted_items if it.id]
             proj_id = submitted_items[0].project_id if submitted_items else None
             return {
@@ -1735,16 +1735,16 @@ def create_server(
         max_credits: int | None = None,
     ) -> dict[str, Any]:
         """Synchronously upscale an image to 2K (0 Veo credits) or 4K via `SPrCad`."""
-        await rate_limiter.acquire("flow_upsample_image")
         client = await manager.get()
         dest = Path(output_path) if output_path else None
-        res = await client.upsample_image(
-            project_id,
-            media_id,
-            scale=scale,
-            output_path=dest,
-            max_credits=max_credits,
-        )
+        async with rate_limiter.guard("flow_upsample_image"):
+            res = await client.upsample_image(
+                project_id,
+                media_id,
+                scale=scale,
+                output_path=dest,
+                max_credits=max_credits,
+            )
         return {k: v for k, v in res.items() if k != "data"}
 
     @mcp.tool()
@@ -1755,9 +1755,9 @@ def create_server(
         project_id: str | None = None,
     ) -> dict[str, Any]:
         """Decompose an image into full-canvas raster layers (`b7qELb`, 0 Veo credits, paid Google AI plan)."""
-        await rate_limiter.acquire("flow_decompose_image_layers")
         client = await manager.get()
-        layers = await client.decompose_image_layers(project_id, media_id, prompt=prompt)
+        async with rate_limiter.guard("flow_decompose_image_layers"):
+            layers = await client.decompose_image_layers(project_id, media_id, prompt=prompt)
         return {
             "media_id": media_id.strip(),
             "layer_count": len(layers),

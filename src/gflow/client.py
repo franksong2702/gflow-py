@@ -158,6 +158,9 @@ class FlowClient:
 
     async def _recover_session(self) -> httpx.Cookies:
         async with self._recovery_lock:
+            # Release our own warm browser (and its browser_profile lease) first so the
+            # Rung-3 browser_profile re-mint is not silently skipped as a same-process conflict.
+            await self._recaptcha.reset()
             jar = await recover_google_session(
                 profile=self._profile,
                 storage_path=self._storage_state_path,
@@ -188,6 +191,7 @@ class FlowClient:
                 await self._rpc.replace_cookies(rotated)
                 return True
             if get_last_rotation_http_status(self._storage_state_path) in (401, 403):
+                await self._recaptcha.reset()
                 try:
                     recovered = await recover_google_session(
                         profile=self._profile,
@@ -306,7 +310,7 @@ class FlowClient:
             except AuthError:
                 raise
             except Exception:
-                return
+                pass  # fall through: enforce_credit_cap fails closed on an unknown price
         if self._cached_service_tier is None:
             try:
                 await self.get_credits()

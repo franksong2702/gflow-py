@@ -53,6 +53,23 @@ def _resolve_browser_engine(explicit: str | None) -> str:
     raise ValidationError(f"Unsupported browser engine {raw!r}. Use 'playwright' or 'patchright'.")
 
 
+BROWSER_IDLE_ENV = "GFLOW_BROWSER_IDLE_SECONDS"
+DEFAULT_BROWSER_IDLE_SECONDS = 300.0
+
+
+def _resolve_idle_seconds(explicit: float | None = None) -> float:
+    """Seconds of inactivity before the warm browser is closed and its profile lease released (0 = never)."""
+    if explicit is not None:
+        return max(0.0, float(explicit))
+    raw = (os.environ.get(BROWSER_IDLE_ENV) or "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return DEFAULT_BROWSER_IDLE_SECONDS
+
+
 def _resolve_headless(explicit: bool | None) -> bool:
     if explicit is not None:
         return bool(explicit)
@@ -152,9 +169,14 @@ class RecaptchaTokenProvider:
         min_mutation_interval: float | None = None,
         browser_profile_dir: Path | None = None,
         browser_engine: str | None = None,
+        idle_seconds: float | None = None,
     ) -> None:
         self._storage_state_path = storage_state_path
         self._default_sitekey = default_sitekey
+        self._idle_seconds = _resolve_idle_seconds(idle_seconds)
+        self._idle_handle: asyncio.TimerHandle | None = None
+        self._idle_task: asyncio.Task[None] | None = None
+        self._last_used_ts: float = time.monotonic()
         self._headless = _resolve_headless(headless)
         self._min_mutation_interval = _resolve_min_mutation_interval(min_mutation_interval)
         self._browser_profile_dir = browser_profile_dir
@@ -202,6 +224,64 @@ class RecaptchaTokenProvider:
         self._browser = None
         self._pw = None
         self._wiz_meta = {}
+
+    @property
+    def browser_open(self) -> bool:
+        return self._context is not None or self._browser is not None
+
+    def _schedule_idle_close(self) -> None:
+        """(Re)arm the idle timer that closes the warm browser and releases the profile lease.
+
+        Uses ``loop.call_later`` (not an ``asyncio.sleep`` polling loop) so it can never spin.
+        """
+        self._last_used_ts = time.monotonic()
+        if self._idle_seconds <= 0.0:
+            return
+        if self._idle_handle is not None:
+            return  # the pending timer re-checks _last_used_ts when it fires
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._idle_handle = loop.call_later(self._idle_seconds, self._on_idle_timer)
+
+    def _on_idle_timer(self) -> None:
+        self._idle_handle = None
+        remaining = self._idle_seconds - (time.monotonic() - self._last_used_ts)
+        loop = asyncio.get_event_loop()
+        if remaining > 0:
+            self._idle_handle = loop.call_later(remaining, self._on_idle_timer)
+            return
+        if self._idle_task is None or self._idle_task.done():
+            self._idle_task = loop.create_task(self._idle_close())
+
+    async def _idle_close(self) -> None:
+        try:
+            async with self._lock:
+                if time.monotonic() - self._last_used_ts < self._idle_seconds:
+                    # Used again while we waited for the lock: re-arm instead of closing.
+                    self._idle_handle = asyncio.get_running_loop().call_later(
+                        self._idle_seconds, self._on_idle_timer
+                    )
+                    return
+                if self.browser_open:
+                    logger.info(
+                        "Closing idle reCAPTCHA browser after %.0fs and releasing browser_profile lease.",
+                        self._idle_seconds,
+                    )
+                await self._close_unlocked()
+        except asyncio.CancelledError:
+            pass
+
+    def _cancel_idle_task(self) -> None:
+        handle = self._idle_handle
+        self._idle_handle = None
+        if handle is not None:
+            handle.cancel()
+        task = self._idle_task
+        self._idle_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
 
     async def reset(self) -> None:
         """Drop the cached browser context so the next call reloads fresh cookies."""
@@ -472,6 +552,7 @@ class RecaptchaTokenProvider:
                     page = await self._ensure_page(project_id=project_id)
                     tok = await self._mint_unlocked(page, action)
                     self._last_mutation_ts = time.monotonic()
+                    self._schedule_idle_close()
                     return tok
                 except AuthError:
                     raise
@@ -552,6 +633,7 @@ class RecaptchaTokenProvider:
                         }""",
                         {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
                     )
+                    self._schedule_idle_close()
                     status = int(resp["status"])
                     body_text = str(resp["text"])
                     if status in (401, 403):
@@ -592,5 +674,6 @@ class RecaptchaTokenProvider:
         raise RpcError("Unreachable call_guarded_rpc state", error_code=ERR_UPSTREAM_ERROR)
 
     async def close(self) -> None:
+        self._cancel_idle_task()
         async with self._lock:
             await self._close_unlocked()

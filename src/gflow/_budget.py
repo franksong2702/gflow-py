@@ -66,9 +66,27 @@ def enforce_credit_cap(
     count: int = 1,
     service_tier: int | None = None,
 ) -> None:
-    """Raise :class:`CreditCapExceededError` before submitting if estimated spend exceeds ``max_credits``."""
-    if max_credits is None or estimated_credits is None:
+    """Raise :class:`CreditCapExceededError` before submitting if estimated spend exceeds ``max_credits``.
+
+    Fails closed: when a budget is set but the cost cannot be estimated (catalog unavailable,
+    unknown model key, or no per-tier quote), the submit is refused rather than silently allowed.
+    """
+    if max_credits is None:
         return
+    if estimated_credits is None:
+        raise CreditCapExceededError(
+            f"Refusing to submit {model_key} (count={count}): max_credits={max_credits} is set but the "
+            "credit cost could not be verified from Flow's model catalog. Retry later, or omit "
+            "max_credits / GFLOW_MAX_CREDITS to submit without a budget guard.",
+            details={
+                "model_key": model_key,
+                "count": max(1, int(count)),
+                "estimated_credits": None,
+                "max_credits": max_credits,
+                "service_tier": service_tier,
+                "reason": "price_unknown",
+            },
+        )
     if estimated_credits > max_credits:
         raise CreditCapExceededError(
             f"Refusing to submit {model_key} (count={count}): estimated cost is {estimated_credits} credits, "

@@ -43,6 +43,19 @@ _REGISTRY_LOCK = threading.Lock()
 _ACTIVE_IN_PROCESS: dict[Path, dict[str, Any]] = {}
 
 
+_NO_FCNTL_WARNED = False
+
+
+def _warn_no_fcntl_once() -> None:
+    global _NO_FCNTL_WARNED
+    if fcntl is None and not _NO_FCNTL_WARNED:
+        _NO_FCNTL_WARNED = True
+        logger.warning(
+            "fcntl is unavailable on this platform; browser_profile leases are in-process only "
+            "and will NOT prevent concurrent CLI/MCP processes from sharing a profile."
+        )
+
+
 def resolve_lease_wait_seconds(explicit: float | None = None) -> float:
     """Resolve the cross-process lease wait timeout (seconds). Defaults to 0 (fail-fast)."""
     if explicit is not None:
@@ -128,6 +141,7 @@ class ProfileLease:
         Returns ``(acquired, same_process_conflict, holder_metadata)``.
         """
         meta = self._build_metadata()
+        _warn_no_fcntl_once()
         with _REGISTRY_LOCK:
             existing = _ACTIVE_IN_PROCESS.get(self._profile_dir)
             if existing is not None:
@@ -204,6 +218,12 @@ class ProfileLease:
             fd = self._fd
             self._fd = None
         if fd is not None:
+            # Clear diagnostic holder metadata while still holding the lock so stale PIDs
+            # never masquerade as an active holder after release.
+            try:
+                os.ftruncate(fd, 0)
+            except OSError:
+                pass
             try:
                 if fcntl is not None:
                     fcntl.flock(fd, fcntl.LOCK_UN)

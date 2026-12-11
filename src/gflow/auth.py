@@ -10,12 +10,13 @@ import random
 import shutil
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any
 
 import httpx
 
 from ._lease import ProfileLease
-from ._recaptcha import _allow_bundled_chromium
+from ._recaptcha import _allow_bundled_chromium, _resolve_headless
 from ._rpc import FLOW_BASE_URL
 from .exceptions import AuthError, GFlowError, ProfileLockedError
 from .paths import (
@@ -339,6 +340,14 @@ async def _verify_jar_against_flow(jar: httpx.Cookies) -> bool:
         return False
 
 
+def _is_unauthenticated_flow_url(url: str) -> bool:
+    """True for Google sign-in pages or Flow's logged-out ``/about`` landing page."""
+    if "accounts.google.com" in url or "ServiceLogin" in url:
+        return True
+    path = urlsplit(url).path.rstrip("/")
+    return path == "/about" or path.startswith("/about/")
+
+
 async def _headless_remint_from_browser_profile(
     browser_dir: Path,
     dest_storage: Path,
@@ -364,7 +373,7 @@ async def _headless_remint_from_browser_profile(
                     try:
                         launch_kwargs: dict[str, Any] = {
                             "user_data_dir": str(browser_dir),
-                            "headless": True,
+                            "headless": _resolve_headless(None),
                             "args": ["--disable-blink-features=AutomationControlled"],
                         }
                         if ch is not None:
@@ -378,7 +387,7 @@ async def _headless_remint_from_browser_profile(
                 try:
                     page = context.pages[0] if context.pages else await context.new_page()
                     await page.goto(f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
-                    if "accounts.google.com" in page.url or "ServiceLogin" in page.url:
+                    if _is_unauthenticated_flow_url(page.url):
                         return None
                     for _ in range(15):
                         snlm0e = await page.evaluate(
@@ -393,8 +402,9 @@ async def _headless_remint_from_browser_profile(
                             except OSError:
                                 pass
                             jar = load_cookies_from_storage(dest_storage)
-                            rotated = await rotate_google_cookies(dest_storage, source_jar=jar)
-                            return rotated or jar
+                            # Do NOT RotateCookies here: an extra HTTP-side rotation immediately
+                            # diverges storage_state.json from the browser_profile's native cookies.
+                            return jar
                         await asyncio.sleep(0.4)
                     return None
                 finally:
