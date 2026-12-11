@@ -26,6 +26,7 @@ from ..exceptions import GFlowError, ValidationError
 from ..paths import (
     _atomic_write_json,
     get_active_profile,
+    get_default_output_dir,
     list_profiles,
     load_context,
     save_context,
@@ -1252,7 +1253,6 @@ def cmd_scene_remove(state: CliState, scene_id: str, clip_index: int, project: s
 @click.pass_obj
 def cmd_scene_export(state: CliState, scene_id: str, project: str | None, output: str | None) -> None:
     """Stitch and render a Scene Builder timeline into a single downloadable MP4."""
-    from ..paths import get_default_output_dir
 
     target_out = output or str(get_default_output_dir() / f"gflow_scene_{scene_id[:8]}.mp4")
 

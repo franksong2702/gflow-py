@@ -27,9 +27,7 @@ from gflow.cli.main import cli
 from gflow.client import FlowClient
 from gflow.exceptions import (
     ERR_INVALID_INPUT,
-    ERR_RATE_LIMITED,
     ERR_RISK_CHALLENGED,
-    RateLimitedError,
     RiskChallengedError,
     ValidationError,
 )
@@ -37,7 +35,7 @@ from gflow.mcp._filelink import FileLinkSigner, FileTransferConfig
 from gflow.mcp._jobs import JobStore
 from gflow.mcp.server import create_server
 from gflow.media_probe import detect_video_mime, measure_mp4_duration
-from gflow.types import AccountCredits, MediaItem, Project, UserAccount
+from gflow.types import AccountCredits, MediaItem, UserAccount
 
 FAKE_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + (b"\x00" * 256)
 FAKE_MOV = b"\x00\x00\x00\x14ftypqt  \x20\x05\x03\x00qt  " + (b"\x00" * 64)
