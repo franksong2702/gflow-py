@@ -1,4 +1,4 @@
-"""Zero-cost daily check that every `RPC_*` ID in `src/gflow/_proto.py` still appears in flow.google.com's public JS."""
+"""Zero-cost daily check that every `RPC_*` ID in `src/gflow/_proto/rpc_ids.py` still appears in flow.google.com's public JS."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 FLOW_SHELL_URL = "https://flow.google.com/"
-PROTO_PATH = Path(__file__).resolve().parents[2] / "src" / "gflow" / "_proto.py"
+PROTO_PATH = Path(__file__).resolve().parents[2] / "src" / "gflow" / "_proto" / "rpc_ids.py"
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
@@ -25,7 +25,7 @@ FEATURE_MODULES = ("XRV0Af", "wO1vlb", "wj3Fuc", "zxMy9c")
 
 
 def extract_proto_rpcs(proto_source: str) -> dict[str, str]:
-    """Return `{const_name: rpc_id}` for every `RPC_*` constant in `_proto.py`."""
+    """Return `{const_name: rpc_id}` for every `RPC_*` constant in `_proto/rpc_ids.py`."""
     return {name: rpc_id for name, rpc_id in _RPC_CONST_RE.findall(proto_source)}
 
 
@@ -69,12 +69,12 @@ def _fetch(url: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON summary.")
-    parser.add_argument("--proto", type=Path, default=PROTO_PATH, help="Path to _proto.py.")
+    parser.add_argument("--proto", type=Path, default=PROTO_PATH, help="Path to _proto/rpc_ids.py.")
     args = parser.parse_args(argv)
 
     rpcs = extract_proto_rpcs(args.proto.read_text(encoding="utf-8"))
     if not rpcs:
-        print("PARSE-CHANGED: no RPC_* constants found in _proto.py", file=sys.stderr)
+        print("PARSE-CHANGED: no RPC_* constants found in _proto/rpc_ids.py", file=sys.stderr)
         return 2
 
     shell_html = _fetch(FLOW_SHELL_URL)

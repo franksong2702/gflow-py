@@ -250,7 +250,7 @@ def _load_script_module(rel_path: str, name: str) -> Any:
 def test_ci_rpc_drift_and_changelog_watch_scripts() -> None:
     drift = _load_script_module("scripts/ci/rpc_drift.py", "gflow_ci_rpc_drift")
     root = Path(__file__).resolve().parents[1]
-    rpcs = drift.extract_proto_rpcs((root / "src/gflow/_proto.py").read_text(encoding="utf-8"))
+    rpcs = drift.extract_proto_rpcs((root / "src/gflow/_proto/rpc_ids.py").read_text(encoding="utf-8"))
     assert rpcs["RPC_GENERATE_IMAGE"] == "ogiZ0b"
     assert rpcs["RPC_POLL_IMAGE_STATUS"] == "iFxMud"
     assert rpcs["RPC_UPSAMPLE_IMAGE_SYNC"] == "SPrCad"
