@@ -295,11 +295,9 @@ class RecaptchaTokenProvider:
                     next_action="fix_input",
                     details={"profile_dir": str(profile_dir), "allow_bundled_chromium": allow_bundled},
                 ) from last_exc
-            if state_dict.get("cookies"):
-                try:
-                    await self._context.add_cookies(state_dict["cookies"])
-                except Exception as exc:
-                    logger.debug("Syncing cookies into persistent context failed: %s", exc)
+            # Do NOT call add_cookies(state_dict["cookies"]) into a persistent browser_profile:
+            # overwriting Chrome's native DBSC/PSIDTS cookies with separately rotated HTTP cookies
+            # can cause Google to invalidate the entire session immediately.
 
         if self._context is None:
             last_exc = None
@@ -381,7 +379,7 @@ class RecaptchaTokenProvider:
                 }
             if ready.get("ok") and self._sitekey:
                 break
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.5)
 
         sitekey = self._sitekey or self._default_sitekey
         has_gre = await self._page.evaluate(
@@ -392,10 +390,17 @@ class RecaptchaTokenProvider:
                 """async ({ sk }) => {
                     await new Promise((resolve, reject) => {
                         const s = document.createElement('script');
+                        const existing = document.querySelector('script[nonce]');
+                        const pageNonce = existing ? (existing.nonce || existing.getAttribute('nonce') || '') : '';
+                        if (pageNonce) {
+                            s.nonce = pageNonce;
+                            s.setAttribute('nonce', pageNonce);
+                        }
                         const url = `https://www.google.com/recaptcha/enterprise.js?trustedtypes=true&render=${encodeURIComponent(sk)}`;
                         if (window.trustedTypes && window.trustedTypes.createPolicy) {
                             try {
-                                const p = window.trustedTypes.createPolicy('gflowRecaptcha', { createScriptURL: u => u });
+                                const policyName = 'gflowRecaptcha_' + Math.random().toString(36).slice(2, 10);
+                                const p = window.trustedTypes.createPolicy(policyName, { createScriptURL: u => u });
                                 s.src = p.createScriptURL(url);
                             } catch (e) {
                                 s.setAttribute('src', url);

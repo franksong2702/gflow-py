@@ -190,6 +190,10 @@ async def test_recaptcha_allows_bundled_chromium_only_with_explicit_opt_in(
 
     class FakeContext:
         pages = [FakePage()]
+        add_cookies_called = False
+
+        async def add_cookies(self, cookies: Any) -> None:
+            self.add_cookies_called = True
 
         async def add_init_script(self, script: str) -> None:
             return None
@@ -197,13 +201,15 @@ async def test_recaptcha_allows_bundled_chromium_only_with_explicit_opt_in(
         async def close(self) -> None:
             return None
 
+    fake_ctx = FakeContext()
+
     class FakeChromium:
         async def launch_persistent_context(self, **kwargs: Any) -> Any:
             ch = kwargs.get("channel")
             seen_channels.append(ch)
             if ch == "chrome":
                 raise RuntimeError("No system Chrome")
-            return FakeContext()
+            return fake_ctx
 
     class FakePW:
         chromium = FakeChromium()
@@ -224,8 +230,18 @@ async def test_recaptcha_allows_bundled_chromium_only_with_explicit_opt_in(
         page = await provider._ensure_page("p1")
         assert page is not None
         assert seen_channels == ["chrome", None]
+        assert fake_ctx.add_cookies_called is False
     finally:
         await provider.close()
+
+
+def test_recaptcha_injection_copies_page_csp_nonce() -> None:
+    import inspect
+    from gflow._recaptcha import RecaptchaTokenProvider
+
+    src = inspect.getsource(RecaptchaTokenProvider._navigate_and_wait_gre)
+    assert "script[nonce]" in src
+    assert "setAttribute('nonce'" in src
 
 
 # ── P0-2: MCP GenerationRateLimiter ───────────────────────────────────────────

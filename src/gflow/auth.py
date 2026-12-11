@@ -627,7 +627,6 @@ async def login_via_browser(
                             os.chmod(dest, 0o600)
                         except OSError:
                             pass
-                        await rotate_google_cookies(dest)
                         return dest
                     await asyncio.sleep(1.0)
 
