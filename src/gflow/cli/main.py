@@ -49,12 +49,14 @@ class CliState:
     storage: str | None
     as_json: bool
     headed: bool = False
+    browser_engine: str | None = None
 
     def make_client(self) -> FlowClient:
         return FlowClient.from_storage(
             profile=self.profile,
             storage_path=self.storage,
             headless_recaptcha=False if self.headed else None,
+            browser_engine=self.browser_engine,
         )
 
 
@@ -149,10 +151,29 @@ _GFlowGroup.group_class = _GFlowGroup
 @click.option("--storage", default=None, help="Explicit path to Playwright storage_state.json.")
 @click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output for agents/scripts.")
 @click.option("--headed", is_flag=True, help="Run Flow browser session in a visible window instead of headless mode.")
+@click.option(
+    "--browser-engine",
+    type=click.Choice(["playwright", "patchright"]),
+    default=None,
+    help="Browser automation engine for reCAPTCHA token minting (default: env GFLOW_BROWSER_ENGINE or playwright).",
+)
 @click.pass_context
-def cli(ctx: click.Context, profile: str | None, storage: str | None, as_json: bool, headed: bool) -> None:
+def cli(
+    ctx: click.Context,
+    profile: str | None,
+    storage: str | None,
+    as_json: bool,
+    headed: bool,
+    browser_engine: str | None,
+) -> None:
     """Google Flow CLI — AI video, image & Scene Builder studio for humans and agents."""
-    ctx.obj = CliState(profile=profile, storage=storage, as_json=as_json, headed=headed)
+    ctx.obj = CliState(
+        profile=profile,
+        storage=storage,
+        as_json=as_json,
+        headed=headed,
+        browser_engine=browser_engine,
+    )
 
 
 # ── Session & Auth Commands ──────────────────────────────────────────────────
@@ -349,9 +370,91 @@ def cmd_models(state: CliState, kind: str | None) -> None:
     table.add_column("Family", style="bold")
     table.add_column("Model Key", style="green")
     table.add_column("Duration", justify="right")
+    table.add_column("Credits", justify="right")
+    table.add_column("Retires", style="yellow")
     for m in models:
         dur = f"{m['duration_seconds']}s" if m["duration_seconds"] else "-"
-        table.add_row(m["kind"], m["family_title"], m["key"], dur)
+        costs = m.get("credits_by_tier") or {}
+        if costs:
+            unique_vals = sorted(set(costs.values()))
+            credits_str = str(unique_vals[0]) if len(unique_vals) == 1 else "/".join(str(v) for v in unique_vals)
+        else:
+            credits_str = "-"
+        retires = m.get("retirement_date") or "-"
+        table.add_row(m["kind"], m["family_title"], m["key"], dur, credits_str, retires)
+    console.print(table)
+
+
+@cli.command("upscale-image")
+@click.argument("media_id")
+@click.option("-P", "--project", default=None, help="Project ID (default: active project).")
+@click.option("--scale", type=click.Choice(["2k", "4k"]), default="2k", show_default=True, help="Target image resolution.")
+@click.option("-o", "--output", default=None, help="Output file path or directory.")
+@click.pass_obj
+def cmd_upscale_image(state: CliState, media_id: str, project: str | None, scale: str, output: str | None) -> None:
+    """Synchronously upscale a Flow image to 2K (0 Veo credits) or 4K via SPrCad."""
+    async def _do() -> dict[str, Any]:
+        async with state.make_client() as client:
+            dest = Path(output) if output else (get_default_output_dir() / f"{media_id}_{scale}")
+            res = await client.upsample_image(project, media_id, scale=scale, output_path=dest)
+            return {k: v for k, v in res.items() if k != "data"}
+
+    result = _run(_do())
+    if state.as_json:
+        _emit_json(result)
+        return
+    console.print(
+        f"[bold green]Upscaled image ({result['scale'].upper()})![/bold green] "
+        f"Saved to [cyan]{result['saved_path']}[/cyan] ({result['bytes']:,} bytes)"
+    )
+
+
+@cli.command("image-layers")
+@click.argument("media_id")
+@click.option("-P", "--project", default=None, help="Project ID (default: active project).")
+@click.option("--prompt", default=None, help="Optional layer extraction prompt.")
+@click.option("-d", "--download", is_flag=True, help="Download all layer PNG/JPEG files locally.")
+@click.option("-o", "--output", default=None, help="Output directory when --download is set.")
+@click.pass_obj
+def cmd_image_layers(
+    state: CliState,
+    media_id: str,
+    project: str | None,
+    prompt: str | None,
+    download: bool,
+    output: str | None,
+) -> None:
+    """Decompose an image into full-canvas raster layers (b7qELb, 0 Veo credits, paid Google AI plan)."""
+    async def _do() -> list[dict[str, Any]]:
+        async with state.make_client() as client:
+            layers = await client.decompose_image_layers(project, media_id, prompt=prompt)
+            out_rows: list[dict[str, Any]] = []
+            out_dir = Path(output) if output else (get_default_output_dir() / f"{media_id}_layers")
+            if download:
+                out_dir.mkdir(parents=True, exist_ok=True)
+            for layer in layers:
+                row = layer.to_dict()
+                if download and layer.download_url:
+                    ext = ".jpg" if "jpeg" in layer.mime_type else ".png"
+                    saved = await client.download_url(layer.download_url, out_dir / f"layer_{layer.index:02d}{ext}")
+                    row["saved_path"] = str(saved)
+                out_rows.append(row)
+            return out_rows
+
+    rows = _run(_do())
+    if state.as_json:
+        _emit_json(rows)
+        return
+    table = Table(title=f"Decomposed Image Layers ({len(rows)})")
+    table.add_column("#", justify="right")
+    table.add_column("Media ID", style="cyan")
+    table.add_column("MIME")
+    table.add_column("Size", justify="right")
+    table.add_column("Saved / URL")
+    for r in rows:
+        sz = f"{r['width']}x{r['height']}" if r.get("width") and r.get("height") else "-"
+        loc = r.get("saved_path") or (r.get("download_url") or "-")
+        table.add_row(str(r["index"]), r["media_id"], r["mime_type"], sz, str(loc))
     console.print(table)
 
 

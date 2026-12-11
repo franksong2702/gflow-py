@@ -23,6 +23,7 @@ from .exceptions import (
     NotFoundError,
     RateLimitedError,
     RpcError,
+    ValidationError,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,8 +31,18 @@ logger = logging.getLogger(__name__)
 MUTATION_INTERVAL_ENV = "GFLOW_MIN_MUTATION_INTERVAL"
 HEADED_ENV = "GFLOW_HEADED"
 PERSISTENT_PROFILE_ENV = "GFLOW_PERSISTENT_PROFILE"
+BROWSER_ENGINE_ENV = "GFLOW_BROWSER_ENGINE"
 DEFAULT_MIN_MUTATION_INTERVAL_SECONDS = 3.0
 DEFAULT_MUTATION_JITTER_SECONDS = 0.6
+
+
+def _resolve_browser_engine(explicit: str | None) -> str:
+    raw = (explicit if explicit is not None else os.environ.get(BROWSER_ENGINE_ENV, "")).strip().lower()
+    if not raw or raw == "playwright":
+        return "playwright"
+    if raw == "patchright":
+        return "patchright"
+    raise ValidationError(f"Unsupported browser engine {raw!r}. Use 'playwright' or 'patchright'.")
 
 
 def _resolve_headless(explicit: bool | None) -> bool:
@@ -132,12 +143,14 @@ class RecaptchaTokenProvider:
         headless: bool | None = None,
         min_mutation_interval: float | None = None,
         browser_profile_dir: Path | None = None,
+        browser_engine: str | None = None,
     ) -> None:
         self._storage_state_path = storage_state_path
         self._default_sitekey = default_sitekey
         self._headless = _resolve_headless(headless)
         self._min_mutation_interval = _resolve_min_mutation_interval(min_mutation_interval)
         self._browser_profile_dir = browser_profile_dir
+        self._browser_engine = _resolve_browser_engine(browser_engine)
         self._last_mutation_ts: float | None = None
         self._lock = asyncio.Lock()
         self._pw: Any = None
@@ -189,14 +202,28 @@ class RecaptchaTokenProvider:
                 return self._page
             await self._close_unlocked()
 
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError as exc:
-            raise GFlowError(
-                "Playwright is required to mint Google Flow generation tokens. "
-                "Install with: pip install 'gflow-py[browser]' && playwright install chromium",
-                retriable=False,
-            ) from exc
+        if self._browser_engine == "patchright":
+            try:
+                from patchright.async_api import async_playwright
+            except ImportError as exc:
+                raise GFlowError(
+                    "Patchright engine requested (GFLOW_BROWSER_ENGINE=patchright) but patchright is not installed. "
+                    "Install with: pip install 'gflow-py[patchright]' && patchright install chrome",
+                    retriable=False,
+                    charged="no",
+                    next_action="fix_input",
+                ) from exc
+        else:
+            try:
+                from playwright.async_api import async_playwright
+            except ImportError as exc:
+                raise GFlowError(
+                    "Playwright is required to mint Google Flow generation tokens. "
+                    "Install with: pip install 'gflow-py[browser]' && playwright install chromium",
+                    retriable=False,
+                    charged="no",
+                    next_action="fix_input",
+                ) from exc
 
         state_dict = _load_playwright_storage_state(self._storage_state_path)
         self._pw = await async_playwright().start()

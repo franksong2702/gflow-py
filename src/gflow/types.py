@@ -54,6 +54,25 @@ class ModelVariant:
     kind: str  # "video" | "image" | "audio"
     duration_seconds: int | None = None
     capabilities: list[int] = field(default_factory=list)
+    enabled: bool | None = None
+    retirement_date: str | None = None  # ISO YYYY-MM-DD when announced by Flow HTrJv
+    credits_by_tier: dict[int, int] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class DecomposedLayer:
+    """One raster layer returned by Google Flow's `b7qELb` image layer decomposition."""
+
+    index: int
+    media_id: str
+    workflow_id: str
+    mime_type: str = "image/png"
+    width: int | None = None
+    height: int | None = None
+    download_url: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -19,6 +19,8 @@ class GFlowError(Exception):
 
     error_code: str = ERR_UPSTREAM_ERROR
     retriable: bool = True
+    charged: str = "maybe"  # "no" | "maybe" | "yes"
+    next_action: str = "retry"  # "retry" | "retry_after" | "wait" | "reauth" | "fix_input" | "reconcile" | "none"
 
     def __init__(
         self,
@@ -26,6 +28,8 @@ class GFlowError(Exception):
         *,
         error_code: str | None = None,
         retriable: bool | None = None,
+        charged: str | None = None,
+        next_action: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
@@ -33,6 +37,12 @@ class GFlowError(Exception):
             self.error_code = error_code
         if retriable is not None:
             self.retriable = retriable
+        if charged is not None:
+            self.charged = charged
+        if next_action is not None:
+            self.next_action = next_action
+        elif retriable is False and self.next_action in ("retry", "retry_after"):
+            self.next_action = "none" if self.charged == "no" else "reconcile"
         self.details: dict[str, Any] = details or {}
 
     def to_error_payload(self) -> dict[str, Any]:
@@ -40,6 +50,8 @@ class GFlowError(Exception):
             "code": self.error_code,
             "message": str(self),
             "retriable": self.retriable,
+            "charged": self.charged,
+            "next_action": self.next_action,
         }
         if self.details:
             error_obj["details"] = self.details
@@ -55,6 +67,8 @@ class AuthError(GFlowError):
 
     error_code = ERR_AUTH_EXPIRED
     retriable = False
+    charged = "no"
+    next_action = "reauth"
 
 
 class QuotaExceededError(GFlowError):
@@ -62,6 +76,8 @@ class QuotaExceededError(GFlowError):
 
     error_code = ERR_QUOTA_EXCEEDED
     retriable = False
+    charged = "no"
+    next_action = "wait"
 
 
 class ValidationError(GFlowError):
@@ -69,6 +85,8 @@ class ValidationError(GFlowError):
 
     error_code = ERR_INVALID_INPUT
     retriable = False
+    charged = "no"
+    next_action = "fix_input"
 
 
 class NotFoundError(GFlowError):
@@ -76,6 +94,8 @@ class NotFoundError(GFlowError):
 
     error_code = ERR_NOT_FOUND
     retriable = False
+    charged = "no"
+    next_action = "fix_input"
 
 
 class RateLimitedError(GFlowError):
@@ -83,6 +103,8 @@ class RateLimitedError(GFlowError):
 
     error_code = ERR_RATE_LIMITED
     retriable = True
+    charged = "no"
+    next_action = "retry_after"
 
 
 class RiskChallengedError(GFlowError):
@@ -90,6 +112,8 @@ class RiskChallengedError(GFlowError):
 
     error_code = ERR_RISK_CHALLENGED
     retriable = False
+    charged = "no"
+    next_action = "wait"
 
 
 class RpcError(GFlowError):
@@ -97,6 +121,8 @@ class RpcError(GFlowError):
 
     error_code = ERR_UPSTREAM_ERROR
     retriable = True
+    charged = "maybe"
+    next_action = "retry"
 
     def __init__(
         self,
@@ -106,6 +132,8 @@ class RpcError(GFlowError):
         code: int | None = None,
         error_code: str | None = None,
         retriable: bool | None = None,
+        charged: str | None = None,
+        next_action: str | None = None,
     ) -> None:
         details: dict[str, Any] = {}
         if rpc_id is not None:
@@ -116,6 +144,8 @@ class RpcError(GFlowError):
             message,
             error_code=error_code,
             retriable=retriable,
+            charged=charged,
+            next_action=next_action,
             details=details,
         )
         self.rpc_id = rpc_id
@@ -127,3 +157,5 @@ class GenerationError(GFlowError):
 
     error_code = ERR_UPSTREAM_ERROR
     retriable = True
+    charged = "maybe"
+    next_action = "reconcile"

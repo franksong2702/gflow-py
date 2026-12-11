@@ -1710,4 +1710,35 @@ def create_server(
             result.update(file_transfer.download_link_for_export(str(record["export_filename"])))
         return result
 
+    @mcp.tool()
+    @structured_tool
+    @_confine_output_path
+    async def flow_upsample_image(
+        media_id: str,
+        scale: str = "2k",
+        project_id: str | None = None,
+        output_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Synchronously upscale an image to 2K (0 Veo credits) or 4K via `SPrCad`."""
+        client = await manager.get()
+        dest = Path(output_path) if output_path else None
+        res = await client.upsample_image(project_id, media_id, scale=scale, output_path=dest)
+        return {k: v for k, v in res.items() if k != "data"}
+
+    @mcp.tool()
+    @structured_tool
+    async def flow_decompose_image_layers(
+        media_id: str,
+        prompt: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Decompose an image into full-canvas raster layers (`b7qELb`, 0 Veo credits, paid Google AI plan)."""
+        client = await manager.get()
+        layers = await client.decompose_image_layers(project_id, media_id, prompt=prompt)
+        return {
+            "media_id": media_id.strip(),
+            "layer_count": len(layers),
+            "layers": [layer.to_dict() for layer in layers],
+        }
+
     return mcp

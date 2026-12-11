@@ -34,26 +34,32 @@ from ._proto import (
     build_add_scene_clips_req,
     build_create_project_req,
     build_create_scene_req,
+    build_decompose_image_layers_req,
     build_export_scene_start_req,
     build_generate_image_req,
     build_generate_video_req,
     build_get_scene_req,
+    build_poll_image_status_req,
     build_poll_status_req,
     build_rename_project_req,
     build_rename_scene_req,
     build_save_video_frame_req,
     build_set_scene_clips_req,
     build_upload_image_req,
+    build_upsample_image_sync_req,
     jspb_msg,
     parse_create_or_get_scene,
     parse_credits,
+    parse_decompose_image_layers_resp,
     parse_generation_response,
     parse_get_scene_response,
     parse_media_item,
     parse_models,
+    parse_poll_image_status_resp,
     parse_project,
     parse_project_contents,
     parse_project_list,
+    parse_upsample_image_sync_resp,
     parse_user_account,
     parse_video_upload_response,
     resolve_image_aspect,
@@ -89,6 +95,7 @@ from .media_probe import detect_video_mime, measure_mp4_dimensions, measure_mp4_
 from .paths import get_active_profile, get_default_output_dir, get_storage_state_path, load_context
 from .types import (
     AccountCredits,
+    DecomposedLayer,
     MediaItem,
     ModelVariant,
     Project,
@@ -125,6 +132,7 @@ class FlowClient:
         headless_recaptcha: bool | None = None,
         min_mutation_interval: float | None = None,
         browser_profile_dir: Path | None = None,
+        browser_engine: str | None = None,
     ) -> None:
         self._rpc = rpc
         self._storage_state_path = storage_state_path
@@ -134,6 +142,7 @@ class FlowClient:
             headless=headless_recaptcha,
             min_mutation_interval=min_mutation_interval,
             browser_profile_dir=browser_profile_dir,
+            browser_engine=browser_engine,
         )
         self._recovery_lock = asyncio.Lock()
         self._rpc._on_auth_expired = self._recover_session
@@ -196,6 +205,7 @@ class FlowClient:
         timeout: float = 45.0,
         min_mutation_interval: float | None = None,
         headless_recaptcha: bool | None = None,
+        browser_engine: str | None = None,
     ) -> FlowClient:
         resolved_profile = get_active_profile(profile)
         path = get_storage_state_path(resolved_profile, explicit_storage=storage_path)
@@ -210,6 +220,7 @@ class FlowClient:
             profile=resolved_profile,
             headless_recaptcha=headless_recaptcha,
             min_mutation_interval=min_mutation_interval,
+            browser_engine=browser_engine,
         )
 
     async def __aenter__(self) -> FlowClient:
@@ -612,6 +623,7 @@ class FlowClient:
         references: list[str | Path] | None = None,
         base_image: str | Path | None = None,
         seed: int | None = None,
+        async_mode: bool = False,
         wait: bool = True,
         poll_interval: float = 3.0,
         timeout: float = 180.0,
@@ -639,14 +651,25 @@ class FlowClient:
                 base_image_media_id=base_id,
                 recaptcha_token=tok,
                 seed=seed,
+                async_mode=async_mode,
             ),
         )
-        items = parse_generation_response(raw)
+        items = parse_poll_image_status_resp(raw, project_id=pid) if async_mode else parse_generation_response(raw)
         if not items:
             raise GenerationError(f"Image generation returned no items: {raw}")
 
         if not wait:
             return items
+
+        if async_mode:
+            wf_ids = [it.workflow_id or it.id for it in items]
+            return await self.poll_image_status(
+                wf_ids,
+                project_id=pid,
+                wait=True,
+                poll_interval=poll_interval,
+                timeout=timeout,
+            )
 
         return await self.poll_media(
             [it.id for it in items],
@@ -654,6 +677,127 @@ class FlowClient:
             poll_interval=poll_interval,
             timeout=timeout,
         )
+
+    async def poll_image_status(
+        self,
+        workflow_ids: list[str],
+        *,
+        project_id: str | None = None,
+        wait: bool = False,
+        poll_interval: float = 3.0,
+        timeout: float = 180.0,
+    ) -> list[MediaItem]:
+        """Poll async image generation status via `iFxMud` (used after `Z9cAtf` submit)."""
+        deadline = time.monotonic() + timeout
+        rpc_id, payload = build_poll_image_status_req(workflow_ids)
+        while True:
+            raw = await self._rpc.call(rpc_id, payload)
+            items = parse_poll_image_status_resp(raw, project_id=project_id)
+            if not wait or (items and all(it.status == "completed" and it.image_url for it in items)):
+                return items
+            if time.monotonic() >= deadline:
+                raise GenerationError(
+                    f"Timed out after {timeout:.0f}s polling async image workflows: {workflow_ids}",
+                    charged="no",
+                    next_action="reconcile",
+                )
+            await asyncio.sleep(poll_interval)
+
+    async def upsample_image(
+        self,
+        project_id: str | None,
+        media_id: str,
+        *,
+        scale: str = "2k",
+        output_path: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Synchronously upscale an image to 2K (0 Veo credits) or 4K via `SPrCad`."""
+        pid = await self.resolve_project_id(project_id)
+        norm_scale = scale.strip().lower()
+        raw = await self._call_guarded(
+            "IMAGE_GENERATION",
+            pid,
+            lambda tok: build_upsample_image_sync_req(
+                pid,
+                media_id,
+                scale=norm_scale,
+                recaptcha_token=tok,
+            ),
+        )
+        data, ext = parse_upsample_image_sync_resp(raw, scale=norm_scale)
+        saved_path: Path | None = None
+        if output_path is not None:
+            dest = Path(output_path)
+            if dest.is_dir():
+                dest = dest / f"{media_id}_{norm_scale}{ext}"
+            elif not dest.suffix:
+                dest = dest.with_suffix(ext)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            saved_path = dest
+        return {
+            "media_id": media_id.strip(),
+            "project_id": pid,
+            "scale": norm_scale,
+            "ext": ext,
+            "bytes": len(data),
+            "data": data,
+            "saved_path": str(saved_path) if saved_path else None,
+        }
+
+    async def decompose_image_layers(
+        self,
+        project_id: str | None,
+        media_id: str,
+        *,
+        prompt: str | None = None,
+        collection_id: str | None = None,
+        resolve_urls: bool = True,
+    ) -> list[DecomposedLayer]:
+        """Split one image into full-canvas raster layers (`b7qELb`, 0 Veo credits, paid Google AI plan)."""
+        pid = await self.resolve_project_id(project_id)
+        mid = await self._ensure_media_id(pid, media_id)
+        raw = await self._call_guarded(
+            "IMAGE_GENERATION",
+            pid,
+            lambda tok: build_decompose_image_layers_req(
+                pid,
+                mid,
+                prompt=prompt,
+                collection_id=collection_id,
+                recaptcha_token=tok,
+            ),
+        )
+        layers = parse_decompose_image_layers_resp(raw)
+        if not layers:
+            raise GenerationError(
+                f"Image layer decomposition (b7qELb) returned no layers for {mid}.",
+                charged="no",
+                next_action="reconcile",
+            )
+        if not resolve_urls:
+            return layers
+        enriched: list[DecomposedLayer] = []
+        for layer in layers:
+            dl_url = layer.download_url
+            try:
+                item = await self.get_media(layer.media_id)
+                if item and item.download_url:
+                    dl_url = item.download_url
+            except Exception:
+                pass
+            enriched.append(
+                DecomposedLayer(
+                    index=layer.index,
+                    media_id=layer.media_id,
+                    workflow_id=layer.workflow_id,
+                    mime_type=layer.mime_type,
+                    width=layer.width,
+                    height=layer.height,
+                    download_url=dl_url,
+                )
+            )
+        return enriched
 
     # ── Video Generation (Text, Start Frame, Start+End, Refs, Extend, Upsample, Omni) ──
 

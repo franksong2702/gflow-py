@@ -34,6 +34,8 @@ def exception_to_error_payload(exc: BaseException) -> dict[str, Any]:
                 "code": ERR_INVALID_INPUT,
                 "message": str(exc),
                 "retriable": False,
+                "charged": "no",
+                "next_action": "fix_input",
             },
         }
     return {
@@ -43,6 +45,8 @@ def exception_to_error_payload(exc: BaseException) -> dict[str, Any]:
             "code": ERR_UPSTREAM_ERROR,
             "message": f"{type(exc).__name__}: {exc}",
             "retriable": True,
+            "charged": "maybe",
+            "next_action": "reconcile",
         },
     }
 
