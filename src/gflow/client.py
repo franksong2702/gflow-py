@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Sequence
 import math
 import mimetypes
@@ -581,15 +582,17 @@ class FlowClient:
         item = parse_video_upload_response(raw, project_id=pid, mime_type=mtype)
         if item is None:
             raise GenerationError(f"Video upload succeeded but returned no MediaItem: {raw}")
+        # MediaItem is frozen: fill in locally probed metadata with dataclasses.replace.
         if item.duration_seconds is None:
             probed_dur = measure_mp4_duration(video_bytes)
             if probed_dur is not None:
-                item.duration_seconds = probed_dur
+                item = dataclasses.replace(item, duration_seconds=probed_dur)
         if item.width is None or item.height is None:
             probed_dims = measure_mp4_dimensions(video_bytes)
             if probed_dims is not None:
-                item.width, item.height = probed_dims
-                item.dimensions_source = "measured_mp4"
+                item = dataclasses.replace(
+                    item, width=probed_dims[0], height=probed_dims[1], dimensions_source="measured_mp4"
+                )
         if not wait:
             return item
         polled = await self.poll_media(
@@ -666,6 +669,16 @@ class FlowClient:
         else:
             out = get_default_output_dir() / f"gflow_{item.media_type}_{item.id[:8]}{ext}"
 
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(data)
+        return out
+
+    async def download_url(self, url: str, output_path: str | Path) -> Path:
+        """Download a Flow-hosted asset URL (e.g. an image layer's ``download_url``) to ``output_path``."""
+        if not url:
+            raise ValidationError("download_url requires a non-empty URL.")
+        data, _ctype = await self._rpc.download_bytes(url)
+        out = Path(output_path).expanduser()
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
         return out

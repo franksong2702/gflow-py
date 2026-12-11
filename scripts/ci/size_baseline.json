@@ -3,7 +3,7 @@
   "max_complexity": 10,
   "files": {
     "src/gflow/_rpc.py": 840,
-    "src/gflow/client.py": 1698
+    "src/gflow/client.py": 1711
   },
   "complex_functions": [
     "src/gflow/_proto/builders.py::build_generate_video_req",

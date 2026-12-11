@@ -55,3 +55,13 @@ packages = ["src/gflow"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.basedpyright]
+# Standard pyright checks (not basedpyright's stricter defaults); CI requires zero errors.
+# Run locally with `uv sync --all-extras && uvx basedpyright`.
+include = ["src"]
+typeCheckingMode = "standard"
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+reportMissingModuleSource = false

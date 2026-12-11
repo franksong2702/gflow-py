@@ -155,7 +155,7 @@ async def _default_resolver(host: str, port: int) -> list[str]:
     infos = await loop.getaddrinfo(
         host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
     )
-    return [info[4][0] for info in infos]
+    return [str(info[4][0]) for info in infos]
 
 
 @dataclass(frozen=True)
