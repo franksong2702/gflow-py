@@ -242,6 +242,7 @@ def build_generate_video_req(
     if isinstance(count, bool) or not isinstance(count, int) or count < 1:
         raise ValidationError(f"count must be a positive integer, got {count!r}.")
     media_uuids = [str(uuid.uuid4()) for _ in range(count)]
+    rpc_id = RPC_VIDEO_TEXT  # reassigned per item below; the loop always runs (count >= 1)
     items: list[Any] = []
 
     for i, m_uuid in enumerate(media_uuids):
