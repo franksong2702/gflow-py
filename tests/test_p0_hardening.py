@@ -244,6 +244,13 @@ def test_recaptcha_injection_copies_page_csp_nonce() -> None:
     assert "setAttribute('nonce'" in src
 
 
+def test_recaptcha_unauthenticated_url_catches_about_redirect() -> None:
+    assert RecaptchaTokenProvider._is_unauthenticated_url("https://flow.google.com/about?returnUrl=%2Fproject%2Fabc")
+    assert RecaptchaTokenProvider._is_unauthenticated_url("https://accounts.google.com/ServiceLogin")
+    assert not RecaptchaTokenProvider._is_unauthenticated_url("https://flow.google.com/project/abc")
+    assert not RecaptchaTokenProvider._is_unauthenticated_url("https://flow.google.com/?pli=1")
+
+
 # ── P0-2: MCP GenerationRateLimiter ───────────────────────────────────────────
 
 

@@ -208,9 +208,16 @@ class RecaptchaTokenProvider:
         async with self._lock:
             await self._close_unlocked()
 
+    @staticmethod
+    def _is_unauthenticated_url(url: str) -> bool:
+        if "accounts.google.com" in url or "ServiceLogin" in url:
+            return True
+        path = urlsplit(url).path.rstrip("/")
+        return path == "/about" or path.startswith("/about/")
+
     async def _ensure_page(self, project_id: str | None = None) -> Any:
         if self._page is not None and not self._page.is_closed():
-            if "accounts.google.com" not in self._page.url and "ServiceLogin" not in self._page.url:
+            if not self._is_unauthenticated_url(self._page.url):
                 # If we opened `/?pli=1` earlier without a project_id and now have one, navigate once to `/project/<id>`
                 if project_id and "/project/" not in self._page.url:
                     await self._navigate_and_wait_gre(f"{FLOW_BASE_URL}/project/{project_id}")
@@ -348,14 +355,22 @@ class RecaptchaTokenProvider:
         assert self._page is not None
         await self._page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
 
-        if "accounts.google.com" in self._page.url or "ServiceLogin" in self._page.url:
+        if self._is_unauthenticated_url(self._page.url):
+            redirected_url = self._page.url
             await self._close_unlocked()
             raise AuthError(
-                "Google session expired while initializing Enterprise reCAPTCHA context. "
-                "Run 'gflow login' on the host machine."
+                f"Google browser profile session expired (redirected to {redirected_url}). "
+                "Run 'gflow login' for this profile on the host machine."
             )
 
         for _ in range(30):
+            if self._is_unauthenticated_url(self._page.url):
+                redirected_url = self._page.url
+                await self._close_unlocked()
+                raise AuthError(
+                    f"Google browser profile session expired (redirected to {redirected_url}). "
+                    "Run 'gflow login' for this profile on the host machine."
+                )
             ready = await self._page.evaluate(
                 """() => {
                     const wiz = window.WIZ_global_data || {};
@@ -377,9 +392,17 @@ class RecaptchaTokenProvider:
                     "fsid": str(ready.get("fsid") or ""),
                     "bl": str(ready["bl"]),
                 }
-            if ready.get("ok") and self._sitekey:
+            if ready.get("ok") and self._sitekey and self._wiz_meta.get("at"):
                 break
             await asyncio.sleep(0.5)
+
+        if not self._wiz_meta.get("at"):
+            final_url = self._page.url
+            await self._close_unlocked()
+            raise AuthError(
+                f"Google browser profile is not authenticated on {final_url} (missing SNlM0e). "
+                "Run 'gflow login' for this profile on the host machine."
+            )
 
         sitekey = self._sitekey or self._default_sitekey
         has_gre = await self._page.evaluate(
