@@ -9,6 +9,21 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Fixed
+
+- Video upload crashed with `FrozenInstanceError` whenever Flow's response lacked the
+  clip's duration or dimensions (`gflow upload-video`, MCP `flow_upload_video`) (#28).
+- `gflow image-layers --download` crashed with `AttributeError`; added
+  `FlowClient.download_url()` (#28).
+- `build_generate_video_req(count=0)` now raises `ValidationError` instead of
+  `UnboundLocalError` (#28).
+
+### Internal
+
+- CI type-checks `src/` with basedpyright, at zero errors (#28).
+- Secret scanning (gitleaks) on every PR, `pip-audit` of the lockfile on dependency
+  changes and nightly, and Dependabot for GitHub Actions and `uv.lock`.
+
 ## [0.2.0] - 2026-12-11
 
 First tagged release. It covers everything merged since the initial `0.1.0` code drop.

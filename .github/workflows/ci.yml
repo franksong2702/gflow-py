@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:  # manual run = gitleaks scans the full history
 
 permissions:
   contents: read
@@ -22,6 +23,20 @@ jobs:
         env:
           RUFF: uvx ruff@0.16.9
         run: python3 scripts/ci/check_size.py
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # gitleaks-action lists the PR's commits
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # gitleaks needs history to scan every commit in the PR / push
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   typecheck:
     runs-on: ubuntu-latest

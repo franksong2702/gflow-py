@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Pinned GitHub Actions (checkout, setup-uv, upload-artifact, gitleaks, ...).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Python deps in uv.lock. Version-range changes in pyproject.toml stay manual:
+  # the upper bounds there are deliberate (see the comments next to each one).
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
