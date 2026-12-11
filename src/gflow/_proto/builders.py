@@ -239,6 +239,8 @@ def build_generate_video_req(
     scene_dest = jspb_msg({1: scene_id, 2: scene_position or 0}) if scene_id is not None else None
     batch_meta = jspb_msg({1: str(uuid.uuid4()), 3: scene_dest})
 
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValidationError(f"count must be a positive integer, got {count!r}.")
     media_uuids = [str(uuid.uuid4()) for _ in range(count)]
     items: list[Any] = []
 

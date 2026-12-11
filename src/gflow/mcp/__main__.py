@@ -6,6 +6,7 @@ import argparse
 import logging
 import os
 import sys
+from typing import Any
 from urllib.parse import urlsplit
 
 from ..paths import get_home_dir
@@ -135,7 +136,7 @@ def _configure_mcp_http_body_limit(max_bytes: int = 24 * 1024 * 1024) -> None:
         class _LargeBodySessionManager(base_cls):  # type: ignore[valid-type,misc]
             _gflow_max_body_configured = True
 
-            def __init__(self, *args: object, **kwargs: object) -> None:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
                 super().__init__(*args, **kwargs)
                 self.max_request_body_size = max_bytes
                 self.asgi_app = RequestBodyLimitMiddleware(self._handle_request, max_bytes)

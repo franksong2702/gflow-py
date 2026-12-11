@@ -23,6 +23,16 @@ jobs:
           RUFF: uvx ruff@0.16.9
         run: python3 scripts/ci/check_size.py
 
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install (all extras, so optional imports resolve)
+        run: uv sync --all-extras
+      - name: basedpyright (standard mode, config in pyproject.toml)
+        run: uvx basedpyright@1.40.2
+
   test:
     runs-on: ubuntu-latest
     strategy:

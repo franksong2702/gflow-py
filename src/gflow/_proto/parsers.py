@@ -411,6 +411,12 @@ def _parse_duration_str(val: Any) -> float | None:
     return None
 
 
+def _subdict(obj: dict[str, Any], key: str) -> dict[str, Any]:
+    """Return ``obj[key]`` when it is a dict, else an empty dict."""
+    val = obj.get(key)
+    return val if isinstance(val, dict) else {}
+
+
 def parse_video_upload_response(
     raw: Any,
     *,
@@ -420,8 +426,8 @@ def parse_video_upload_response(
     """Parse JSON response returned by Google Flow's Scotty ``/upload/v1/flow/upload/video/{project_id}``."""
     if not isinstance(raw, dict):
         return None
-    media_obj = raw.get("media") if isinstance(raw.get("media"), dict) else {}
-    wf_obj = raw.get("workflow") if isinstance(raw.get("workflow"), dict) else {}
+    media_obj = _subdict(raw, "media")
+    wf_obj = _subdict(raw, "workflow")
 
     mid = raw.get("mediaId") or raw.get("media_id") or media_obj.get("name")
     if not isinstance(mid, str) or not mid.strip():
@@ -437,16 +443,16 @@ def parse_video_upload_response(
     )
     wf_id = wf_obj.get("name") or media_obj.get("workflowId") or media_obj.get("workflow_id")
 
-    vid_obj = media_obj.get("video") if isinstance(media_obj.get("video"), dict) else {}
-    dims_obj = vid_obj.get("dimensions") if isinstance(vid_obj.get("dimensions"), dict) else {}
+    vid_obj = _subdict(media_obj, "video")
+    dims_obj = _subdict(vid_obj, "dimensions")
     w_raw = dims_obj.get("width")
     h_raw = dims_obj.get("height")
     width = int(w_raw) if isinstance(w_raw, int) and not isinstance(w_raw, bool) and w_raw > 0 else None
     height = int(h_raw) if isinstance(h_raw, int) and not isinstance(h_raw, bool) and h_raw > 0 else None
     duration_sec = _parse_duration_str(dims_obj.get("length"))
 
-    meta_obj = media_obj.get("mediaMetadata") if isinstance(media_obj.get("mediaMetadata"), dict) else {}
-    status_obj = meta_obj.get("mediaStatus") if isinstance(meta_obj.get("mediaStatus"), dict) else {}
+    meta_obj = _subdict(media_obj, "mediaMetadata")
+    status_obj = _subdict(meta_obj, "mediaStatus")
     raw_status = str(status_obj.get("mediaGenerationStatus") or "").upper()
     if "FAILED" in raw_status or "ERROR" in raw_status:
         status = "failed"
