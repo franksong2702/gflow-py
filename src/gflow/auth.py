@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from ._lease import ProfileLease
-from ._recaptcha import _allow_bundled_chromium, _resolve_headless
+from ._recaptcha import _allow_bundled_chromium, _resolve_headless, persistent_launch_extras
 from ._rpc import FLOW_BASE_URL
 from .exceptions import AuthError, GFlowError, ProfileLockedError
 from .paths import (
@@ -378,6 +378,7 @@ async def _headless_remint_from_browser_profile(
                         }
                         if ch is not None:
                             launch_kwargs["channel"] = ch
+                        launch_kwargs.update(persistent_launch_extras(ch))
                         context = await p.chromium.launch_persistent_context(**launch_kwargs)
                         break
                     except Exception:
@@ -584,11 +585,7 @@ async def login_via_browser(
                         "viewport": {"width": 1360, "height": 900},
                         "args": ["--disable-blink-features=AutomationControlled"],
                     }
-                    if ch == "chrome":
-                        launch_kwargs["ignore_default_args"] = [
-                            "--use-mock-keychain",
-                            "--password-store=basic",
-                        ]
+                    launch_kwargs.update(persistent_launch_extras(ch))
                     context = await p.chromium.launch_persistent_context(**launch_kwargs)
                     break
                 except Exception as exc:

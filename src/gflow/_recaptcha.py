@@ -53,8 +53,23 @@ def _resolve_browser_engine(explicit: str | None) -> str:
     raise ValidationError(f"Unsupported browser engine {raw!r}. Use 'playwright' or 'patchright'.")
 
 
+# System Chrome on a persistent profile must use the real macOS keychain ("Chrome Safe Storage").
+# `gflow login` encrypts cookies with it (needed for iCloud passkeys / Touch ID); launching the same
+# profile with Playwright's default `--use-mock-keychain` cannot decrypt them and looks logged out.
+SYSTEM_CHROME_IGNORE_DEFAULT_ARGS: tuple[str, ...] = ("--use-mock-keychain", "--password-store=basic")
+
+
+def persistent_launch_extras(channel: str | None) -> dict[str, Any]:
+    """Extra ``launch_persistent_context`` kwargs shared by login, reCAPTCHA and re-mint paths."""
+    if channel == "chrome":
+        return {"ignore_default_args": list(SYSTEM_CHROME_IGNORE_DEFAULT_ARGS)}
+    return {}
+
+
 BROWSER_IDLE_ENV = "GFLOW_BROWSER_IDLE_SECONDS"
-DEFAULT_BROWSER_IDLE_SECONDS = 300.0
+# Default 0 = keep the warm headed Chrome window open instead of repeatedly closing & re-popping it.
+# Set GFLOW_BROWSER_IDLE_SECONDS=<seconds> to opt into automatic idle close.
+DEFAULT_BROWSER_IDLE_SECONDS = 0.0
 
 
 def _resolve_idle_seconds(explicit: float | None = None) -> float:
@@ -363,6 +378,7 @@ class RecaptchaTokenProvider:
                         viewport={"width": 1440, "height": 900},
                         locale="en-US",
                         args=launch_args,
+                        **persistent_launch_extras(ch),
                     )
                     break
                 except Exception as exc:

@@ -132,3 +132,13 @@ async def test_idle_timer_does_not_depend_on_asyncio_sleep(
     prov = RecaptchaTokenProvider(tmp_path / "s.json", idle_seconds=30)
     prov._schedule_idle_close()
     await asyncio.wait_for(prov.close(), timeout=2)
+
+
+def test_persistent_launch_extras_use_real_keychain_for_system_chrome() -> None:
+    from gflow._recaptcha import DEFAULT_BROWSER_IDLE_SECONDS, persistent_launch_extras
+
+    assert DEFAULT_BROWSER_IDLE_SECONDS == 0.0
+    extras = persistent_launch_extras("chrome")
+    assert "--use-mock-keychain" in extras["ignore_default_args"]
+    assert "--password-store=basic" in extras["ignore_default_args"]
+    assert persistent_launch_extras(None) == {}
