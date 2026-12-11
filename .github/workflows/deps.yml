@@ -57,5 +57,5 @@ jobs:
       - name: Export the lockfile (all extras, hashed)
         run: uv export --frozen --all-extras --no-emit-project --format requirements-txt -o requirements.lock.txt
       - name: Audit for known vulnerabilities
-        run: uvx pip-audit@2 -r requirements.lock.txt --disable-pip --require-hashes --progress-spinner off
+        run: uvx pip-audit@2 -r requirements.lock.txt --require-hashes --progress-spinner off
 
