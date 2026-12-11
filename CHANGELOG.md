@@ -21,6 +21,9 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 ### Internal
 
 - CI type-checks `src/` with basedpyright, at zero errors (#28).
+- `FlowClient` is assembled from per-area mixins in `gflow._client` (account, projects,
+  media, image, video, scene); `client.py` drops from 1711 to 167 lines. Public API
+  unchanged (#26).
 - Secret scanning (gitleaks) on every PR, `pip-audit` of the lockfile on dependency
   changes and nightly, and Dependabot for GitHub Actions and `uv.lock`.
 

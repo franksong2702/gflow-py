@@ -572,7 +572,7 @@ async def test_poll_media_classifies_async_risk_challenge_non_retriable(
             return None
 
     monkeypatch.setattr(
-        "gflow.client.parse_generation_response",
+        "gflow._client.video.parse_generation_response",
         lambda _raw: [
             MediaItem(
                 id="mid-risk-01",

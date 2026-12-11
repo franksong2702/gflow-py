@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
-import gflow.client as client_mod
+import gflow._client.media as media_mod
 from gflow._proto import build_generate_video_req
 from gflow.cli.main import CliState, cli
 from gflow.client import FlowClient
@@ -54,8 +54,8 @@ async def test_upload_video_fills_probed_metadata_on_frozen_item(monkeypatch, tm
         return "proj-1"
 
     monkeypatch.setattr(FlowClient, "resolve_project_id", _pid)
-    monkeypatch.setattr(client_mod, "measure_mp4_duration", lambda data: 6.5)
-    monkeypatch.setattr(client_mod, "measure_mp4_dimensions", lambda data: (1280, 720))
+    monkeypatch.setattr(media_mod, "measure_mp4_duration", lambda data: 6.5)
+    monkeypatch.setattr(media_mod, "measure_mp4_dimensions", lambda data: (1280, 720))
 
     item = await client.upload_video("proj-1", _FAKE_MP4, file_name="clip.mp4", wait=False)
 

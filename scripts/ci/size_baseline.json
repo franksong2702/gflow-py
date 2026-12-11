@@ -2,10 +2,13 @@
   "max_lines": 800,
   "max_complexity": 10,
   "files": {
-    "src/gflow/_rpc.py": 840,
-    "src/gflow/client.py": 1711
+    "src/gflow/_rpc.py": 840
   },
   "complex_functions": [
+    "src/gflow/_client/media.py::upload_video",
+    "src/gflow/_client/scene.py::export_scene_mp4",
+    "src/gflow/_client/video.py::edit_video",
+    "src/gflow/_client/video.py::poll_media",
     "src/gflow/_proto/builders.py::build_generate_video_req",
     "src/gflow/_proto/image_ops.py::_probe_image_dimensions",
     "src/gflow/_proto/image_ops.py::parse_poll_image_status_resp",
@@ -25,10 +28,6 @@
     "src/gflow/auth.py::rotate_google_cookies",
     "src/gflow/cli/batch.py::_do",
     "src/gflow/cli/batch.py::cmd_batch",
-    "src/gflow/client.py::edit_video",
-    "src/gflow/client.py::export_scene_mp4",
-    "src/gflow/client.py::poll_media",
-    "src/gflow/client.py::upload_video",
     "src/gflow/mcp/_fileroutes.py::register_file_routes",
     "src/gflow/mcp/_fileroutes.py::upload_post_route",
     "src/gflow/mcp/_jobs.py::submit_or_reuse",
