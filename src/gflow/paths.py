@@ -83,13 +83,18 @@ def get_profile_dir(profile: str | None = None, *, create: bool = True) -> Path:
     return path
 
 
-def get_storage_state_path(profile: str | None = None, explicit_storage: str | Path | None = None) -> Path:
+def get_storage_state_path(
+    profile: str | None = None,
+    explicit_storage: str | Path | None = None,
+    *,
+    create: bool = False,
+) -> Path:
     if explicit_storage:
         return Path(explicit_storage).expanduser()
     env_storage = os.environ.get(STORAGE_ENV, "").strip()
     if env_storage:
         return Path(env_storage).expanduser()
-    return get_profile_dir(profile) / "storage_state.json"
+    return get_profile_dir(profile, create=create) / "storage_state.json"
 
 
 def get_browser_profile_dir(profile: str | None = None) -> Path:
@@ -98,8 +103,8 @@ def get_browser_profile_dir(profile: str | None = None) -> Path:
     return p
 
 
-def get_context_path(profile: str | None = None) -> Path:
-    return get_profile_dir(profile) / "context.json"
+def get_context_path(profile: str | None = None, *, create: bool = False) -> Path:
+    return get_profile_dir(profile, create=create) / "context.json"
 
 
 def load_context(profile: str | None = None) -> dict[str, Any]:

@@ -142,3 +142,19 @@ def test_persistent_launch_extras_use_real_keychain_for_system_chrome() -> None:
     assert "--use-mock-keychain" in extras["ignore_default_args"]
     assert "--password-store=basic" in extras["ignore_default_args"]
     assert persistent_launch_extras(None) == {}
+
+
+def test_resolving_unknown_profile_paths_does_not_create_empty_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from gflow.paths import get_context_path, get_storage_state_path, list_profiles, load_context
+
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    typo_profile = "eb3e56af-82bb-49cf-80b4-e2c78f660ff6"
+
+    assert not get_storage_state_path(typo_profile).exists()
+    assert not get_context_path(typo_profile).exists()
+    assert load_context(typo_profile) == {}
+    assert list_profiles() == []
+    assert not (tmp_path / "profiles" / typo_profile).exists()
