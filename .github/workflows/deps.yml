@@ -54,8 +54,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - name: Export the lockfile (all extras, hashed)
-        run: uv export --frozen --all-extras --no-emit-project --format requirements-txt -o requirements.lock.txt
+      - name: Install exactly what uv.lock pins (all extras)
+        run: uv sync --frozen --all-extras
+      # Audits the installed environment rather than an exported requirements file:
+      # pip-audit's requirement parser rejects some markers in uv's export format.
       - name: Audit for known vulnerabilities
-        run: uvx pip-audit@2 -r requirements.lock.txt --require-hashes --progress-spinner off
+        run: uv run --frozen --with "pip-audit>=2,<3" pip-audit --skip-editable --progress-spinner off
 
