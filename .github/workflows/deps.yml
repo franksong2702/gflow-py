@@ -1,0 +1,49 @@
+name: Dependency resolution
+
+# `uv tool install` / `pip install` ignore uv.lock, so users get whatever the
+# pyproject ranges resolve to today. These jobs install from the ranges alone
+# (no lockfile) and run the test suite, so a breaking upstream release or a
+# stale lower bound fails here instead of on a user's machine.
+
+on:
+  pull_request:
+    paths: ["pyproject.toml", "uv.lock", ".github/workflows/deps.yml"]
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: ${{ matrix.resolution }} (py${{ matrix.python }}, no lockfile)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - resolution: highest
+            python: "3.13"
+          - resolution: lowest-direct
+            python: "3.11"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install from pyproject ranges
+        run: |
+          uv venv --python ${{ matrix.python }}
+          uv pip install --resolution ${{ matrix.resolution }} ".[mcp,browser,dev]"
+          uv pip list
+      - name: Smoke-import CLI and MCP surfaces
+        run: uv run --no-sync python -c "import gflow.cli.main, gflow.mcp.server, gflow.mcp._oauth, gflow._recaptcha"
+      - name: Tests
+        run: uv run --no-sync pytest -q
+
+  lockfile:
+    name: uv.lock is up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv lock --check
