@@ -1,0 +1,65 @@
+# Changelog
+
+All notable changes to gflow-py are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/). Before 1.0, minor versions may contain
+breaking changes; they are always listed under **Changed** with a migration note.
+
+Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](RELEASING.md).
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-11
+
+First tagged release. It covers everything merged since the initial `0.1.0` code drop.
+
+### Changed
+
+- **Breaking: CLI exit codes are now stable per error type** (#20). Before, every
+  failure exited `2`. Now: `INVALID_INPUT`=2, `AUTH_EXPIRED`=3, `QUOTA_EXCEEDED`=4,
+  `RATE_LIMITED`=5, `RISK_CHALLENGED`=6, `NOT_FOUND`=7, `UPSTREAM_ERROR`=8,
+  unexpected errors=1, Ctrl-C=130. *Migration:* scripts that checked `== 2` for "any
+  failure" should check `!= 0`, or branch on the specific codes (see README).
+- With `--json`, unexpected exceptions now print a structured `INTERNAL` error instead of
+  a traceback; set `GFLOW_DEBUG=1` for the traceback (#20).
+- Dependency upper bounds: `fastmcp<5`, `mcp<3`, `playwright<1.66`, `patchright<1.66`,
+  `httpx<1`, `starlette<2`, `click<9` (#21).
+- `gflow login` defaults to system Chrome (Passkey / Touch ID) with Chromium fallback
+  and a 60 s navigation timeout (#12), and desktop hosts default to headed Chrome with
+  a `--headless` override.
+- Nano Banana 3 (`BELUGA_THINKING_MED`) is the default image model (#10).
+
+### Added
+
+- `gflow-py` command, an alias of `gflow` that doesn't collide with ffroliva/gflow-cli's
+  `gflow`; `gflow doctor` now reports `gflow_command_conflict` when another package
+  owns `gflow` on `PATH` (#19).
+- Release workflow: tag `vX.Y.Z` to build, verify and publish a GitHub release (#19).
+- Model catalog with per-tier credit costs and retirement dates (`HTrJv`), async image
+  polling, sync 2K/4K image upscale (`SPrCad`), image layer decomposition (`b7qELb`),
+  optional patchright engine, and `charged` / `next_action` on structured errors.
+- Profile lease lock, silent-Chromium-downgrade guard, MCP generation rate limiter and
+  `--max-credits` / `GFLOW_MAX_CREDITS` budget guard.
+- `gflow batch --resume` and single-session batch manifests with `$step_id` chaining
+  (#4, #7); `--headed` / `GFLOW_HEADED=1` and a persistent browser profile (#13).
+- Omni 1.2 extend duration (3–10 s) and own-footage video upload and edit (#3).
+- Nightly checks: Flow RPC-ID drift and changelog watch; dependency resolution from
+  pyproject ranges without the lockfile (#21).
+
+### Fixed
+
+- `gflow upscale-image` and `gflow image-layers` crashed with `NameError` when `-o` was
+  omitted (#15).
+- 9:16 portrait pipeline and remote HTTP MCP hardening (#1); keepalive 401 circuit
+  breaker and async `RISK_CHALLENGED` classification (#6); reCAPTCHA browser error
+  wrapping and trailing CLI flags (#8); several reCAPTCHA / auth cookie and CSP fixes.
+
+### Internal
+
+- CI on every PR: pyflakes, a shrink-only size/complexity gate, and pytest on
+  Python 3.11–3.13 (#15, #25).
+- Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
+  behaviour change (#22, #23, #24).
+
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/franksong2702/gflow-py/releases/tag/v0.2.0
