@@ -274,6 +274,25 @@ Then in **`claude.ai` (or any remote MCP client) -> Settings -> Connectors -> Ad
 
 ---
 
+## CLI Exit Codes
+
+The values are stable, so scripts and agents can branch on `$?` without parsing output. Each one follows the error's `error_code`:
+
+| Exit | `error_code` | Meaning / what to do |
+|---|---|---|
+| `0` | – | Success |
+| `1` | `INTERNAL` | Unexpected bug; `--json` still prints a structured error. Re-run with `GFLOW_DEBUG=1` for a traceback |
+| `2` | `INVALID_INPUT` | Bad arguments/manifest, or `--max-credits` cap hit — fix input |
+| `3` | `AUTH_EXPIRED` | Re-run `gflow login` |
+| `4` | `QUOTA_EXCEEDED` | Out of credits — wait for renewal |
+| `5` | `RATE_LIMITED` | Back off and retry (also profile lock held by another process) |
+| `6` | `RISK_CHALLENGED` | **Stop. Do not retry.** |
+| `7` | `NOT_FOUND` | Wrong project / media / scene ID |
+| `8` | `UPSTREAM_ERROR` | Flow RPC or generation failed — check `charged` / `next_action` before retrying |
+| `130` | – | Interrupted (Ctrl-C) |
+
+---
+
 ## Development & Tests
 
 ```bash

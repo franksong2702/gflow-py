@@ -156,4 +156,19 @@ When driving `gflow-mcp` from a remote VM or `claude.ai` custom connector:
 - **Direct Finished Asset Download**: Generated items and `flow_scene_export_mp4` return unauthenticated HMAC-signed `download_link` URLs (`24h` / `86,400s` TTL) plus `file_size_bytes` & `sha256` (`X-GFlow-Bytes`, `X-GFlow-SHA256` headers). Scene exports and job records are retained on server disk for `7 days`.
 - **Timeout Safety & Idempotency**: Always pass a deterministic `idempotency_key` on `flow_generate_*` / `flow_scene_export_mp4`. Tools return `job_id` within `wait_timeout_seconds` (`25s` default, `35s` max) before client HTTP timeout; poll completion with `flow_poll_media(job_id=...)`. Retrying with the same `idempotency_key` never creates a duplicate task or charges duplicate Flow credits.
 - **Structured Error Codes (`charged` & `next_action`)**: Every tool and CLI `--json` error includes `error_code`, `error.retriable`, `error.charged` (`no | maybe | yes`), and `error.next_action` (`retry | retry_after | wait | reauth | fix_input | reconcile | none`). **Never blindly retry when `next_action == "reconcile"` or `charged != "no"`** — inspect the project (`gflow media` / `flow_list_media`) first to avoid double-billing credits. Canonical codes: `AUTH_EXPIRED` (`reauth`), `QUOTA_EXCEEDED` (`wait`), `RISK_CHALLENGED` (`wait` — **stop immediately**, never auto-retry), `INVALID_INPUT` (`fix_input`, including `CreditCapExceededError` when `--max-credits` / `max_credits` / `GFLOW_MAX_CREDITS` blocks an over-budget call pre-flight), `RATE_LIMITED` (`retry_after` with same `idempotency_key`, including `ProfileLockedError` when another process holds `browser_profile` and local MCP token-bucket throttling `GFLOW_MCP_RATE_LIMIT_CAPACITY`/`GFLOW_MCP_RATE_LIMIT_REFILL_SECONDS`), `UPSTREAM_ERROR` (`retry` / `reconcile`), `NOT_FOUND` (`fix_input`).
+- **CLI Exit Codes** (stable; branch on these instead of parsing text):
+
+| Exit | `error_code` | Meaning / what to do |
+|---|---|---|
+| `0` | – | Success |
+| `1` | `INTERNAL` | Unexpected bug; `--json` still prints a structured error. Re-run with `GFLOW_DEBUG=1` for a traceback |
+| `2` | `INVALID_INPUT` | Bad arguments/manifest, or `--max-credits` cap hit — fix input |
+| `3` | `AUTH_EXPIRED` | Re-run `gflow login` |
+| `4` | `QUOTA_EXCEEDED` | Out of credits — wait for renewal |
+| `5` | `RATE_LIMITED` | Back off and retry (also profile lock held by another process) |
+| `6` | `RISK_CHALLENGED` | **Stop. Do not retry.** |
+| `7` | `NOT_FOUND` | Wrong project / media / scene ID |
+| `8` | `UPSTREAM_ERROR` | Flow RPC or generation failed — check `charged` / `next_action` before retrying |
+| `130` | – | Interrupted (Ctrl-C) |
+
 - **Browser Safety Guards**: Mutations acquire a cross-process `fcntl.flock` lease on `browser_profile` (`GFLOW_LEASE_WAIT_SECONDS` to wait instead of failing fast) and refuse silent downgrade from system Chrome to bundled Chromium unless `GFLOW_ALLOW_BUNDLED_CHROMIUM=1` is explicitly set.

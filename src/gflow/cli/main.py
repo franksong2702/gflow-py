@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack
 import json
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +23,7 @@ from ..auth import (
     login_via_browser,
 )
 from ..client import FlowClient
-from ..exceptions import GFlowError, ValidationError
+from ..exceptions import ERR_INTERNAL, EXIT_INTERNAL, GFlowError, ValidationError
 from ..paths import (
     _atomic_write_json,
     get_active_profile,
@@ -73,9 +74,38 @@ def _run(coro: Any) -> Any:
     except GFlowError as exc:
         if as_json:
             _emit_json(exc.to_error_payload())
-            sys.exit(2)
-        err_console.print(f"[bold red]Error:[/bold red] {exc}")
-        sys.exit(2)
+        else:
+            err_console.print(f"[bold red]Error:[/bold red] {exc}")
+        sys.exit(exc.exit_code)
+    except (click.ClickException, click.exceptions.Exit, click.Abort):
+        raise
+    except KeyboardInterrupt:
+        err_console.print("[yellow]Interrupted.[/yellow]")
+        sys.exit(130)
+    except Exception as exc:  # noqa: BLE001 - last-resort guard so --json callers always get JSON
+        debug = os.environ.get("GFLOW_DEBUG", "").strip() not in ("", "0", "false")
+        if debug:
+            err_console.print_exception()
+        if as_json:
+            _emit_json(
+                {
+                    "ok": False,
+                    "error_code": ERR_INTERNAL,
+                    "error": {
+                        "code": ERR_INTERNAL,
+                        "message": f"{type(exc).__name__}: {exc}",
+                        "retriable": False,
+                        "charged": "maybe",
+                        "next_action": "none",
+                    },
+                }
+            )
+        elif not debug:
+            err_console.print(
+                f"[bold red]Unexpected error:[/bold red] {type(exc).__name__}: {exc}\n"
+                "[dim]Set GFLOW_DEBUG=1 for a full traceback.[/dim]"
+            )
+        sys.exit(EXIT_INTERNAL)
 
 
 def _subcmd_profile_cb(ctx: click.Context, _param: click.Parameter, value: str | None) -> None:

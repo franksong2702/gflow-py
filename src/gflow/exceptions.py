@@ -12,6 +12,27 @@ ERR_RATE_LIMITED = "RATE_LIMITED"
 ERR_RISK_CHALLENGED = "RISK_CHALLENGED"
 ERR_UPSTREAM_ERROR = "UPSTREAM_ERROR"
 ERR_NOT_FOUND = "NOT_FOUND"
+ERR_INTERNAL = "INTERNAL"
+
+# Stable CLI process exit status per error code. Agents and shell scripts branch on
+# these, so treat the values as public API: never renumber, only append.
+EXIT_OK = 0
+EXIT_INTERNAL = 1
+EXIT_CODES: dict[str, int] = {
+    ERR_INVALID_INPUT: 2,  # same as click usage errors
+    ERR_AUTH_EXPIRED: 3,
+    ERR_QUOTA_EXCEEDED: 4,
+    ERR_RATE_LIMITED: 5,
+    ERR_RISK_CHALLENGED: 6,
+    ERR_NOT_FOUND: 7,
+    ERR_UPSTREAM_ERROR: 8,
+    ERR_INTERNAL: EXIT_INTERNAL,
+}
+
+
+def exit_code_for(error_code: str) -> int:
+    """Return the CLI exit status for a canonical error code (unknown codes map to 1)."""
+    return EXIT_CODES.get(error_code, EXIT_INTERNAL)
 
 
 class GFlowError(Exception):
@@ -44,6 +65,11 @@ class GFlowError(Exception):
         elif retriable is False and self.next_action in ("retry", "retry_after"):
             self.next_action = "none" if self.charged == "no" else "reconcile"
         self.details: dict[str, Any] = details or {}
+
+    @property
+    def exit_code(self) -> int:
+        """CLI exit status, derived from ``error_code`` (see ``EXIT_CODES``)."""
+        return exit_code_for(self.error_code)
 
     def to_error_payload(self) -> dict[str, Any]:
         error_obj: dict[str, Any] = {

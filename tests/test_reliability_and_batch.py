@@ -298,7 +298,7 @@ def test_cli_batch_executes_chained_steps_in_one_session_and_reports_partial_pro
     monkeypatch.setattr(CliState, "make_client", lambda self: fake_fail)
 
     res_err = runner.invoke(cli, ["--json", "batch", str(manifest_file)])
-    assert res_err.exit_code == 2
+    assert res_err.exit_code == 6  # RISK_CHALLENGED
     err_json = json.loads(res_err.output)
     assert err_json["ok"] is False
     assert err_json["error_code"] == ERR_RISK_CHALLENGED
@@ -836,7 +836,7 @@ def test_cli_batch_resume_skips_completed_steps_same_and_cross_project(
     runner = CliRunner()
     # 1) First run fails on seg1 after uploading master_1 and downloading kf1.jpg
     r1 = runner.invoke(cli, ["--profile", "acct_a", "--json", "batch", "--resume", str(manifest_file)])
-    assert r1.exit_code == 2
+    assert r1.exit_code == 4  # QUOTA_EXCEEDED
     err1 = json.loads(r1.output)
     assert err1["error_code"] == "QUOTA_EXCEEDED"
     assert kf1_out.is_file()
