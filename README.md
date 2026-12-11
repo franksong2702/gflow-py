@@ -298,3 +298,5 @@ The values are stable, so scripts and agents can branch on `$?` without parsing 
 ```bash
 pytest -q
 ```
+
+CI also runs a shrink-only size/complexity gate (`scripts/ci/check_size.py`): files under `src/` may not exceed 800 lines and functions may not exceed McCabe complexity 10, except for the legacy entries in `scripts/ci/size_baseline.json`, which may shrink but never grow. After splitting or simplifying something, run `python scripts/ci/check_size.py --update` to lock in the improvement.
