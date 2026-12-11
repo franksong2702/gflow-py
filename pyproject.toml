@@ -55,3 +55,14 @@ packages = ["src/gflow"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.basedpyright]
+# Standard pyright checks (not basedpyright's stricter defaults). Existing errors are
+# recorded in .basedpyright/baseline.json; CI fails only on new ones. Regenerate with
+# `uvx basedpyright --writebaseline` after fixing some (the baseline only shrinks).
+include = ["src"]
+typeCheckingMode = "standard"
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+reportMissingModuleSource = false
