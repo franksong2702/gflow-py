@@ -1117,10 +1117,29 @@ def test_recaptcha_resolves_headed_env_and_persistent_profile_flag(
 
     monkeypatch.delenv("GFLOW_HEADED", raising=False)
     monkeypatch.delenv("GFLOW_PERSISTENT_PROFILE", raising=False)
-    p_default = RecaptchaTokenProvider(storage)
-    assert p_default._headless is True
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+
+    monkeypatch.setattr("gflow._recaptcha.sys.platform", "linux")
+    p_default_linux_headless = RecaptchaTokenProvider(storage)
+    assert p_default_linux_headless._headless is True
     assert _persistent_profile_enabled() is True
 
+    monkeypatch.setenv("DISPLAY", ":0")
+    p_linux_desktop = RecaptchaTokenProvider(storage)
+    assert p_linux_desktop._headless is False
+    monkeypatch.delenv("DISPLAY", raising=False)
+
+    monkeypatch.setattr("gflow._recaptcha.sys.platform", "darwin")
+    assert RecaptchaTokenProvider(storage)._headless is False
+
+    monkeypatch.setattr("gflow._recaptcha.sys.platform", "win32")
+    assert RecaptchaTokenProvider(storage)._headless is False
+
+    monkeypatch.setenv("GFLOW_HEADED", "0")
+    assert RecaptchaTokenProvider(storage)._headless is True
+
+    monkeypatch.setattr("gflow._recaptcha.sys.platform", "linux")
     monkeypatch.setenv("GFLOW_HEADED", "1")
     monkeypatch.setenv("GFLOW_PERSISTENT_PROFILE", "0")
     p_headed = RecaptchaTokenProvider(storage)

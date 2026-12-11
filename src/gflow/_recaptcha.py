@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import sys
 import time
 import urllib.parse
 from pathlib import Path
@@ -90,6 +91,12 @@ def _resolve_headless(explicit: bool | None) -> bool:
         return bool(explicit)
     raw = (os.environ.get(HEADED_ENV) or "").strip().lower()
     if raw in ("1", "true", "yes", "on"):
+        return False
+    if raw in ("0", "false", "no", "off"):
+        return True
+    if sys.platform in ("darwin", "win32"):
+        return False
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         return False
     return True
 

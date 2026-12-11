@@ -48,14 +48,14 @@ class CliState:
     profile: str | None
     storage: str | None
     as_json: bool
-    headed: bool = False
+    headed: bool | None = None
     browser_engine: str | None = None
 
     def make_client(self) -> FlowClient:
         return FlowClient.from_storage(
             profile=self.profile,
             storage_path=self.storage,
-            headless_recaptcha=False if self.headed else None,
+            headless_recaptcha=(not self.headed) if self.headed is not None else None,
             browser_engine=self.browser_engine,
         )
 
@@ -87,9 +87,9 @@ def _subcmd_json_cb(ctx: click.Context, _param: click.Parameter, value: bool) ->
         ctx.obj.as_json = True
 
 
-def _subcmd_headed_cb(ctx: click.Context, _param: click.Parameter, value: bool) -> None:
-    if value and isinstance(ctx.obj, CliState):
-        ctx.obj.headed = True
+def _subcmd_headed_cb(ctx: click.Context, _param: click.Parameter, value: bool | None) -> None:
+    if value is not None and isinstance(ctx.obj, CliState):
+        ctx.obj.headed = bool(value)
 
 
 class _GFlowCommand(click.Command):
@@ -124,13 +124,12 @@ class _GFlowCommand(click.Command):
         if "--headed" not in existing:
             self.params.append(
                 click.Option(
-                    ["--headed"],
-                    is_flag=True,
-                    default=False,
+                    ["--headed/--headless"],
+                    default=None,
                     expose_value=False,
                     hidden=True,
                     callback=_subcmd_headed_cb,
-                    help="Run Flow browser session in a visible window instead of headless mode.",
+                    help="Run Flow browser in a visible window (default on desktop) or headless.",
                 )
             )
 
@@ -150,7 +149,11 @@ _GFlowGroup.group_class = _GFlowGroup
 @click.option("-p", "--profile", default=None, help="Auth profile name (default: active or 'default').")
 @click.option("--storage", default=None, help="Explicit path to Playwright storage_state.json.")
 @click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output for agents/scripts.")
-@click.option("--headed", is_flag=True, help="Run Flow browser session in a visible window instead of headless mode.")
+@click.option(
+    "--headed/--headless",
+    default=None,
+    help="Run Flow browser in a visible window (default on desktop) or headless.",
+)
 @click.option(
     "--browser-engine",
     type=click.Choice(["playwright", "patchright"]),
@@ -163,7 +166,7 @@ def cli(
     profile: str | None,
     storage: str | None,
     as_json: bool,
-    headed: bool,
+    headed: bool | None,
     browser_engine: str | None,
 ) -> None:
     """Google Flow CLI — AI video, image & Scene Builder studio for humans and agents."""
