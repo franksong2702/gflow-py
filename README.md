@@ -45,6 +45,10 @@ uv tool install --python 3.12 "gflow-py[browser,mcp] @ git+https://github.com/fr
 uvx playwright install chromium
 ```
 
+> **Pin a release** instead of tracking `main`: append `@v0.2.0` (see [CHANGELOG.md](CHANGELOG.md)) to the git URL, e.g. `"gflow-py[browser,mcp] @ git+https://github.com/franksong2702/gflow-py.git@v0.2.0"`.
+>
+> **Also using [ffroliva/gflow-cli](https://github.com/ffroliva/gflow-cli)?** It installs a `gflow` command too, and whichever package was installed last owns it. gflow-py also installs **`gflow-py`**, an identical alias that never collides; `gflow doctor` warns (`gflow_command_conflict`) when `gflow` on your PATH isn't gflow-py.
+
 ### Option B: Editable install from a local clone (for development)
 
 ```bash

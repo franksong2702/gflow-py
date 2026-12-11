@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gflow-py"
-version = "0.1.0"
+version = "0.2.0"
 description = "Unofficial Python SDK, CLI, and dual-mode MCP server (stdio + remote HTTP OAuth) for Google Flow (Veo 3.1, Omni 1.2, Nano Banana, Scene Builder)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -44,6 +44,8 @@ Issues = "https://github.com/franksong2702/gflow-py/issues"
 
 [project.scripts]
 gflow = "gflow.cli.main:cli"
+# Collision-free alias: ffroliva/gflow-cli also installs a `gflow` command.
+gflow-py = "gflow.cli.main:cli"
 gflow-mcp = "gflow.mcp.__main__:main"
 
 [tool.hatch.build.targets.wheel]

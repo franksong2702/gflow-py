@@ -23,6 +23,7 @@ from ..paths import (
 )
 
 
+from .._cmdcheck import check_gflow_command
 from ._common import CliState, _emit_json, _run, cli, console
 
 
@@ -100,6 +101,7 @@ def cmd_login(
 def cmd_doctor(state: CliState) -> None:
     """Diagnose local profile, cookies, Playwright browser, and live Flow connectivity."""
     report = doctor_check(state.profile, explicit_storage=state.storage)
+    report.update(check_gflow_command())
     if report["cookies_valid"]:
         async def _live() -> dict[str, Any]:
             async with state.make_client() as client:
