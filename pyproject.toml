@@ -11,22 +11,22 @@ requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Frank Song" }]
 dependencies = [
-    "click>=8.1.7",
-    "httpx>=0.27.0",
+    "click>=8.1.7,<9",
+    "httpx>=0.27.0,<1",  # httpx 1.0 is a breaking API release
     "rich>=13.7.0",
 ]
 
 [project.optional-dependencies]
 browser = [
-    "playwright>=1.48.0",
+    "playwright>=1.48.0,<1.66",  # widen only after a live reCAPTCHA check on the new minor
 ]
 patchright = [
-    "patchright>=1.48.0",
+    "patchright>=1.48.0,<1.66",  # patched Chromium that handles live Google cookies: bump deliberately
 ]
 mcp = [
-    "fastmcp>=3.0.0",
-    "mcp>=1.20.0",
-    "starlette>=0.40.0",
+    "fastmcp>=3.0.0,<5",  # we import fastmcp.server.auth / .http internals
+    "mcp>=1.20.0,<3",  # mcp majors have removed modules outright (2.0 dropped mcp.server.fastmcp)
+    "starlette>=0.40.0,<2",
     "uvicorn>=0.30.0",
 ]
 all = [
