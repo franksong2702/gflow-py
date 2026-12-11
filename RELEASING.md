@@ -16,5 +16,18 @@ To dry-run the build without releasing: Actions → Release → *Run workflow*.
 Users can pin a release with
 `uv tool install "gflow-py[browser,mcp] @ git+https://github.com/franksong2702/gflow-py.git@vX.Y.Z"`.
 
-PyPI publishing is not set up yet. To add it, configure a PyPI Trusted Publisher for
-this repo and workflow, then add a `pypa/gh-action-pypi-publish` step to the `release` job.
+## PyPI
+
+Tag pushes also publish to https://pypi.org/project/gflow-py/ via **Trusted Publishing**
+(no API token in the repo). The GitHub release is only created after the PyPI upload
+succeeds. One-time setup, already done for this repo:
+
+- On pypi.org → *Your account → Publishing → Add a new pending publisher* (or, once the
+  project exists, *Manage project → Publishing*): PyPI project `gflow-py`, owner
+  `franksong2702`, repository `gflow-py`, workflow `release.yml`, environment `pypi`.
+- GitHub creates the `pypi` environment automatically on first use. Optionally add
+  yourself as a required reviewer under *Settings → Environments → pypi* so every
+  upload needs a click to approve.
+
+PyPI never accepts the same version twice. If a release goes wrong, yank it on
+pypi.org and bump the patch version.

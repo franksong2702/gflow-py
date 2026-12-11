@@ -40,14 +40,41 @@ jobs:
           uv pip install --python /tmp/smoke/bin/python dist/*.whl
           /tmp/smoke/bin/gflow --version
           /tmp/smoke/bin/gflow-py --version | grep -F "${{ steps.ver.outputs.version }}"
+      - name: Check wheel contents and package metadata
+        run: |
+          unzip -l dist/*.whl | tee /tmp/wheel.txt
+          for f in gflow/skill/SKILL.md gflow/mcp/_docs/CONNECTOR.md gflow/mcp/_docs/MCP_CONNECTOR_LIMITS.md; do
+            grep -q "$f" /tmp/wheel.txt || { echo "::error::$f missing from wheel"; exit 1; }
+          done
+          uvx twine check --strict dist/*
       - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
 
-  release:
+  pypi:
+    name: Publish to PyPI
     if: github.ref_type == 'tag'
     needs: build
+    runs-on: ubuntu-latest
+    # Trusted Publishing: PyPI accepts an OIDC token minted for this workflow +
+    # environment, so no PyPI API token is stored in the repo. Configure the
+    # publisher on pypi.org with workflow `release.yml` and environment `pypi`.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/gflow-py/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [build, pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: write

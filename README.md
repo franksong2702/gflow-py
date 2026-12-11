@@ -35,7 +35,19 @@ Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano 
 
 ## Installation
 
-### Option A: One-command install directly from GitHub (recommended for Agents & users)
+### Option A: Install from PyPI (recommended)
+
+```bash
+uv tool install --python 3.12 "gflow-py[browser,mcp]"
+uvx playwright install chromium
+
+# or try it without installing:
+uvx --from "gflow-py[browser,mcp]" gflow --help
+```
+
+Upgrade with `uv tool upgrade gflow-py`. With pip: `pip install "gflow-py[browser,mcp]" && python -m playwright install chromium`.
+
+### Option A2: Install directly from GitHub (tracks `main`, or pin a tag)
 
 ```bash
 # Install CLI + browser reCAPTCHA runtime + MCP server into an isolated uv tool env:
@@ -45,7 +57,7 @@ uv tool install --python 3.12 "gflow-py[browser,mcp] @ git+https://github.com/fr
 uvx playwright install chromium
 ```
 
-> **Pin a release** instead of tracking `main`: append `@v0.2.0` (see [CHANGELOG.md](CHANGELOG.md)) to the git URL, e.g. `"gflow-py[browser,mcp] @ git+https://github.com/franksong2702/gflow-py.git@v0.2.0"`.
+> **Pin a release** instead of tracking `main`: append `@v0.2.0` (see [CHANGELOG.md](https://github.com/franksong2702/gflow-py/blob/main/CHANGELOG.md)) to the git URL, e.g. `"gflow-py[browser,mcp] @ git+https://github.com/franksong2702/gflow-py.git@v0.2.0"`.
 >
 > **Also using [ffroliva/gflow-cli](https://github.com/ffroliva/gflow-cli)?** It installs a `gflow` command too, and whichever package was installed last owns it. gflow-py also installs **`gflow-py`**, an identical alias that never collides; `gflow doctor` warns (`gflow_command_conflict`) when `gflow` on your PATH isn't gflow-py.
 
@@ -75,7 +87,7 @@ gflow skill install --target all
 > **Agent First-Time Onboarding Checklist (Read This First)**:
 > 1. **Complete one-time human sign-in**: Run `gflow login` on a machine with a desktop browser (defaults to `--browser auto`: prefers system **Google Chrome** so macOS iCloud Passkey / Touch ID works out of the box, with automatic fallback to Playwright Chromium and a 60s navigation timeout; or reuse `~/.notebooklm` via `gflow login --from-notebooklm`). On a headless Linux server, log in on a local desktop first and copy `~/.gflow/profiles/default/storage_state.json` (mode `0600`) or import it via `gflow login --import-storage ./storage_state.json`.
 > 2. **Verify network, proxy & credits**: Ensure your shell can reach `https://flow.google.com` (export `HTTPS_PROXY` if behind a proxy), then run `gflow doctor && gflow usage --json`.
-> 3. **Load the full Agent Skill**: Run `gflow skill install --target all` (or read [`src/gflow/skill/SKILL.md`](src/gflow/skill/SKILL.md) directly) and optionally register local MCP via `gflow mcp install --target antigravity` (`antigravity`, `claude-desktop`, or `cursor`).
+> 3. **Load the full Agent Skill**: Run `gflow skill install --target all` (or read [`src/gflow/skill/SKILL.md`](https://github.com/franksong2702/gflow-py/blob/main/src/gflow/skill/SKILL.md) directly) and optionally register local MCP via `gflow mcp install --target antigravity` (`antigravity`, `claude-desktop`, or `cursor`).
 > 4. **Use single-session batching & safe models**: Always use default Nano Banana 3 (`--model 3`, not the retiring `pro` alias), bundle multi-step workflows into `gflow batch --resume` or mounted `gflow-mcp` tools, and **stop immediately without retrying** on `error_code == "RISK_CHALLENGED"`. On strict proxy/datacenter IPs where normal Chrome works but headless hits `RISK_CHALLENGED`, pass **`--headed`** (or set **`GFLOW_HEADED=1`**).
 
 ---
@@ -274,7 +286,7 @@ Then in **`claude.ai` (or any remote MCP client) -> Settings -> Connectors -> Ad
   - 9-minute `RotateCookies` keepalive (with recent-file dedup, jitter, and HTTP `429` exponential backoff) + 3-rung session recovery; unrecoverable revocation fails fast with `AUTH_EXPIRED`.
   - Soft-wait ceiling (`25s` default, `35s` max) + shielded `job_id` persistence + 7-day `idempotency_key` deduplication (never double-submits or double-charges Flow credits).
   - Canonical JSON `error_code` values: `AUTH_EXPIRED`, `QUOTA_EXCEEDED`, `INVALID_INPUT`, `RATE_LIMITED`, `RISK_CHALLENGED` (non-retriable stop on `PUBLIC_ERROR_UNUSUAL_ACTIVITY`), `UPSTREAM_ERROR`, `NOT_FOUND`.
-  - Full empirical limits & retention reference: [`docs/MCP_CONNECTOR_LIMITS.md`](docs/MCP_CONNECTOR_LIMITS.md).
+  - Full empirical limits & retention reference: [`docs/MCP_CONNECTOR_LIMITS.md`](https://github.com/franksong2702/gflow-py/blob/main/docs/MCP_CONNECTOR_LIMITS.md).
 
 ---
 

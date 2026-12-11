@@ -9,8 +9,19 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
+First release published to PyPI (`pip install gflow-py`).
+
+### Added
+
+- Published to PyPI through GitHub Actions Trusted Publishing; README install uses PyPI.
+
 ### Fixed
 
+- The MCP resources `gflow://docs/connector` and `gflow://docs/limits` returned the
+  fallback server instructions in every installed copy, because `docs/` was not in the
+  wheel. The docs are now bundled.
 - Video upload crashed with `FrozenInstanceError` whenever Flow's response lacked the
   clip's duration or dimensions (`gflow upload-video`, MCP `flow_upload_video`) (#28).
 - `gflow image-layers --download` crashed with `AttributeError`; added
@@ -79,5 +90,6 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/franksong2702/gflow-py/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/franksong2702/gflow-py/releases/tag/v0.2.0

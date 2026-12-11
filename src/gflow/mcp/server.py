@@ -403,6 +403,16 @@ def _serialize_media(item: MediaItem, ft: FileTransferConfig | None) -> dict[str
     return data
 
 
+def _read_bundled_doc(name: str) -> str:
+    """Read a connector doc: from the installed package (``gflow/mcp/_docs``, added at
+    wheel build time) or, in a source checkout, from the repo's ``docs/`` folder."""
+    here = Path(__file__).resolve().parent
+    for path in (here / "_docs" / name, here.parents[2] / "docs" / name):
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    return SERVER_INSTRUCTIONS
+
+
 def create_server(
     *,
     profile: str | None = None,
@@ -561,18 +571,12 @@ def create_server(
     @mcp.resource("gflow://docs/connector")
     def connector_reference_doc() -> str:
         """Canonical Google Flow MCP `CONNECTOR.md` with verified limits, concurrency caps, TTLs, auto-renewal, and full error table."""
-        doc_path = Path(__file__).resolve().parents[3] / "docs" / "CONNECTOR.md"
-        if doc_path.is_file():
-            return doc_path.read_text(encoding="utf-8")
-        return SERVER_INSTRUCTIONS
+        return _read_bundled_doc("CONNECTOR.md")
 
     @mcp.resource("gflow://docs/limits")
     def connector_limits_doc() -> str:
         """Detailed Google Flow MCP verified limits, retention windows, and `PublicAitkError` code mapping."""
-        doc_path = Path(__file__).resolve().parents[3] / "docs" / "MCP_CONNECTOR_LIMITS.md"
-        if doc_path.is_file():
-            return doc_path.read_text(encoding="utf-8")
-        return SERVER_INSTRUCTIONS
+        return _read_bundled_doc("MCP_CONNECTOR_LIMITS.md")
 
     # ── Tool groups (see tools_*.py) ─────────────────────────────────────────
     ctx = ToolContext(
