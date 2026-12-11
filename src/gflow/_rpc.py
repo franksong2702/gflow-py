@@ -15,10 +15,6 @@ import httpx
 
 from .exceptions import (
     ERR_INVALID_INPUT,
-    ERR_NOT_FOUND,
-    ERR_QUOTA_EXCEEDED,
-    ERR_RATE_LIMITED,
-    ERR_RISK_CHALLENGED,
     ERR_UPSTREAM_ERROR,
     AuthError,
     NotFoundError,

@@ -35,7 +35,7 @@ from gflow.mcp._filelink import DEFAULT_DOWNLOAD_TTL_SECONDS, FileLinkSigner, Fi
 from gflow.mcp._fileroutes import get_exports_dir, prune_expired_exports
 from gflow.mcp._jobs import JobStore
 from gflow.mcp.server import create_server
-from gflow.types import AccountCredits, MediaItem, Project, Scene, UserAccount
+from gflow.types import AccountCredits, MediaItem, Project, UserAccount
 
 VALID_PNG = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"

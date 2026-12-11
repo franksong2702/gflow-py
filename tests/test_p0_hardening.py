@@ -7,7 +7,6 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -37,7 +36,7 @@ from gflow.mcp._ratelimit import (
     GenerationRateLimiter,
 )
 from gflow.mcp.server import create_server
-from gflow.types import AccountCredits, MediaItem, ModelVariant
+from gflow.types import MediaItem, ModelVariant
 
 
 # ── P0-1: Cross-process ProfileLease ──────────────────────────────────────────

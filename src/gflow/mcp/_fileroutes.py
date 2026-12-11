@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import html
 import math
-import mimetypes
 import re
 import time
 from collections.abc import Awaitable, Callable

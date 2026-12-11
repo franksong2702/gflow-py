@@ -575,7 +575,6 @@ async def login_via_browser(
 
         async with async_playwright() as p:
             context = None
-            last_launch_err: Exception | None = None
             for idx, ch in enumerate(channels_to_try):
                 try:
                     launch_kwargs: dict[str, Any] = {
@@ -589,7 +588,6 @@ async def login_via_browser(
                     context = await p.chromium.launch_persistent_context(**launch_kwargs)
                     break
                 except Exception as exc:
-                    last_launch_err = exc
                     if idx + 1 < len(channels_to_try):
                         logger.info(
                             "Browser channel %r unavailable (%s); falling back to bundled Chromium.",
