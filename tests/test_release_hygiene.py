@@ -56,3 +56,20 @@ def test_no_conflict_for_our_own_script(tmp_path: Path) -> None:
 
 def test_no_gflow_on_path(tmp_path: Path) -> None:
     assert check_gflow_command(path_env=str(tmp_path)) == {"gflow_on_path": None}
+
+
+def test_mcp_docs_resources_serve_real_docs_not_fallback(tmp_path: Path, monkeypatch) -> None:
+    from gflow.mcp import server
+
+    for name in ("CONNECTOR.md", "MCP_CONNECTOR_LIMITS.md"):
+        text = server._read_bundled_doc(name)
+        assert text == (ROOT / "docs" / name).read_text(encoding="utf-8")
+        assert text != server.SERVER_INSTRUCTIONS
+    assert server._read_bundled_doc("NOPE.md") == server.SERVER_INSTRUCTIONS
+
+
+def test_wheel_bundles_mcp_docs() -> None:
+    cfg = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    forced = cfg["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    assert forced["docs/CONNECTOR.md"] == "gflow/mcp/_docs/CONNECTOR.md"
+    assert forced["docs/MCP_CONNECTOR_LIMITS.md"] == "gflow/mcp/_docs/MCP_CONNECTOR_LIMITS.md"

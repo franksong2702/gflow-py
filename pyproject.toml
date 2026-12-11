@@ -4,12 +4,31 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gflow-py"
-version = "0.2.0"
+version = "0.2.1"
 description = "Unofficial Python SDK, CLI, and dual-mode MCP server (stdio + remote HTTP OAuth) for Google Flow (Veo 3.1, Omni 1.2, Nano Banana, Scene Builder)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Frank Song" }]
+keywords = [
+    "google-flow", "veo", "veo-3", "omni", "nano-banana", "scene-builder",
+    "mcp", "mcp-server", "model-context-protocol", "text-to-video", "image-to-video",
+    "ai-video", "sdk", "cli", "agent",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "click>=8.1.7,<9",
     "httpx>=0.27.0,<1",  # httpx 1.0 is a breaking API release
@@ -41,6 +60,7 @@ dev = [
 Homepage = "https://github.com/franksong2702/gflow-py"
 Repository = "https://github.com/franksong2702/gflow-py"
 Issues = "https://github.com/franksong2702/gflow-py/issues"
+Changelog = "https://github.com/franksong2702/gflow-py/blob/main/CHANGELOG.md"
 
 [project.scripts]
 gflow = "gflow.cli.main:cli"
@@ -50,6 +70,11 @@ gflow-mcp = "gflow.mcp.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gflow"]
+
+# The MCP server serves these as gflow://docs/* resources; ship them in the wheel.
+[tool.hatch.build.targets.wheel.force-include]
+"docs/CONNECTOR.md" = "gflow/mcp/_docs/CONNECTOR.md"
+"docs/MCP_CONNECTOR_LIMITS.md" = "gflow/mcp/_docs/MCP_CONNECTOR_LIMITS.md"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
