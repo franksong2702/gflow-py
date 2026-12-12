@@ -169,7 +169,9 @@ Every command supports `--json` for deterministic agent parsing, `-p / --profile
 
 Use `flow_scheduler_status` to check pending jobs, capacity and cooldown locally.
 Images and videos share a conservative local pool of four outputs by default.
-Risk and quota pauses survive restart and require operator recovery.
+Risk and quota pauses survive restart and require operator recovery. CLI writes
+also honor these pauses, including `batch --resume`. Read-only commands and
+`batch --dry-run` remain available.
 See [scheduling and recovery](docs/MCP_CONNECTOR_LIMITS.md#local-mcp-scheduler)
 for `GFLOW_MCP_MAX_PENDING_OUTPUTS` and account stop behavior.
 

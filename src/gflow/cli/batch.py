@@ -70,6 +70,9 @@ def _has_complete_output(path: Path, count: int) -> bool:
     return all(complete)
 
 
+_RENDERS = {"generate_image", "generate_video", "extend", "extend_video", "edit", "edit_video"}
+
+
 def _load_manifest(manifest_path: str) -> dict[str, Any]:
     try:
         raw_text = (
@@ -170,12 +173,17 @@ def cmd_batch(
         return
     if offline:
         raise click.UsageError("--offline only applies together with --dry-run.")
-    prof = get_active_profile(state.profile)
 
     async def _do() -> dict[str, Any]:
         manifest = _load_manifest(manifest_path)
 
         steps: list[Any] = manifest["steps"]
+        # Avoid creating a project or uploading inputs for a blocked render plan.
+        state.check_write(render=any(
+            isinstance(step, dict) and str(step.get("op")).strip().lower().replace("-", "_") in _RENDERS
+            for step in steps
+        ))
+        prof = get_active_profile(state.profile)
         step_vars: dict[str, str] = {}
         step_results: list[dict[str, Any]] = []
         prev_id: str | None = None
@@ -251,14 +259,7 @@ def cmd_batch(
                 try:
                     count = _generation_count(step) if op in ("generate_image", "generate_video") else 1
                     # 1. Resume generation/edit steps only when every output is present.
-                    if should_try_skip and op in (
-                        "generate_image",
-                        "generate_video",
-                        "extend",
-                        "extend_video",
-                        "edit",
-                        "edit_video",
-                    ):
+                    if should_try_skip and op in _RENDERS:
                         out_raw = step.get("output")
                         if isinstance(out_raw, str) and out_raw.strip():
                             out_file = Path(out_raw).expanduser()
@@ -323,6 +324,7 @@ def cmd_batch(
                             step_results.append(entry_up)
                             continue
 
+                    state.check_write(render=op in _RENDERS)
                     client = await _get_client()
 
                     if op == "create_project":

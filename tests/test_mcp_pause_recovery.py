@@ -12,7 +12,7 @@ from fastmcp.exceptions import ToolError
 
 from gflow._mcp_pause import PauseStore
 from gflow.cli.main import cli
-from gflow.exceptions import QuotaExceededError, RiskChallengedError
+from gflow.exceptions import GFlowError, QuotaExceededError, RiskChallengedError
 from gflow.mcp._ratelimit import GenerationRateLimiter
 from gflow.mcp._scheduler import GenerationScheduler
 from gflow.mcp.server import create_server
@@ -87,8 +87,11 @@ def test_unreadable_pause_fails_closed(monkeypatch):
 
     monkeypatch.setattr(PauseStore, "active", fail)
     assert scheduler.status()["pause_storage_error"]
-    with pytest.raises(RiskChallengedError):
+    assert scheduler.status()["paused_reason"] == "PAUSE_STATE_UNREADABLE"
+    with pytest.raises(GFlowError) as err:
         scheduler.check_mutation()
+    assert err.value.error_code == "INTERNAL"
+    assert err.value.details["cause"] == "PAUSE_STATE_UNREADABLE"
 
 
 async def test_local_status_discovery():

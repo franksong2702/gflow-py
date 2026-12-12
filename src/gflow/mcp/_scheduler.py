@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-from .._mcp_pause import PAUSES, PauseStore
+from .._mcp_pause import PauseStore, check_pause, pause_state
 from ..client import FlowClient
 from ..exceptions import (
     GFlowError, NotFoundError, ProfileLockedError, QuotaExceededError, RateLimitedError,
@@ -40,17 +40,9 @@ class GenerationScheduler:
         self._pending: dict[str, tuple[str, float]] = {}
         self._reads: dict[tuple[str, ...], asyncio.Task[list[MediaItem]]] = {}
         self._until = 0.0
+        self._profile = profile
         self._pauses = PauseStore(profile) if profile else None
         self._memory_stop: str | None = None
-
-    def _pause_state(self) -> tuple[str | None, bool]:
-        try:
-            stored = self._pauses.active() if self._pauses else None
-        except OSError:
-            # An unreadable marker could be a risk stop. Never admit a write.
-            return "risk", True
-        reason = next((r for r in PAUSES if r in (stored, self._memory_stop)), None)
-        return reason, bool(self._pauses and self._memory_stop)
 
     def _pause(self, reason: str, exc: GFlowError) -> None:
         if self._pauses:
@@ -87,7 +79,7 @@ class GenerationScheduler:
         for job, (_, seen) in list(self._uncertain.items()):
             if now - seen >= self._ttl or self._resolved(job):
                 del self._uncertain[job]
-        reason, storage_error = self._pause_state()
+        reason, storage_error = pause_state(self._pauses, self._memory_stop)
         held = sum(count for count, _ in self._uncertain.values())
         return {
             "pending_ttl_seconds": self._ttl,
@@ -98,16 +90,14 @@ class GenerationScheduler:
             "reserved_outputs": self._reserved,
             "pending_outputs": len(self._pending) + held,
             "pending_job_ids": sorted({job for job, _ in self._pending.values()}),
-            "paused_reason": PAUSES[reason].error_code if reason else None,
+            "paused_reason": reason,
             "pause_storage_error": storage_error,
             **self._cooldown(),
         }
 
     def _check(self, count: int = 0) -> None:
         state = self.status()
-        for error in PAUSES.values():
-            if state["paused_reason"] == error.error_code and (count or error is RiskChallengedError):
-                raise error("Paused. Ask the operator to resolve the issue and clear the MCP pause.", details=state)
+        check_pause(state["paused_reason"], render=bool(count), details=state, profile=self._profile)
         if state["retry_after_seconds"]:
             raise RateLimitedError("Respect the upstream cooldown before polling or submitting.", details=state)
         if count > self._limit:

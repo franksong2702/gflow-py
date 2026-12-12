@@ -27,6 +27,7 @@ from ._downloads import serialize_results
 def cmd_upscale_image(state: CliState, media_id: str, project: str | None, scale: str, output: str | None, max_credits: int | None) -> None:
     """Synchronously upscale a Flow image to 2K (0 Veo credits) or 4K via SPrCad."""
     async def _do() -> dict[str, Any]:
+        state.check_write(render=True)
         async with state.make_client() as client:
             dest = Path(output) if output else (get_default_output_dir() / f"{media_id}_{scale}")
             res = await client.upsample_image(project, media_id, scale=scale, output_path=dest, max_credits=max_credits)
@@ -59,6 +60,7 @@ def cmd_image_layers(
 ) -> None:
     """Decompose an image into full-canvas raster layers (b7qELb, 0 Veo credits, paid Google AI plan)."""
     async def _do() -> list[dict[str, Any]]:
+        state.check_write(render=True)
         async with state.make_client() as client:
             layers = await client.decompose_image_layers(project, media_id, prompt=prompt)
             out_rows: list[dict[str, Any]] = []
@@ -141,6 +143,7 @@ def cmd_media(state: CliState, project: str | None, media_type: str, limit: int 
 def cmd_upload(state: CliState, image_paths: tuple[str, ...], project: str | None) -> None:
     """Upload one or more local reference/frame images in a single warm browser session."""
     async def _do() -> list[dict[str, Any]]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             if len(image_paths) == 1:
                 item = await client.upload_image(project, image_paths[0])
@@ -178,6 +181,7 @@ def cmd_upload_video(
 ) -> None:
     """Upload a local video clip (MP4/MOV/WebM, <= 100 MiB) into a Google Flow project."""
     async def _do() -> dict[str, Any]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             item = await client.upload_video(
                 project,
@@ -206,6 +210,7 @@ def cmd_upload_video(
 def cmd_frame_save(state: CliState, video_media_id: str, timestamp: float, project: str | None) -> None:
     """Extract a frame from an existing Flow video clip as a reusable image asset."""
     async def _do() -> dict[str, Any]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             item = await client.save_video_frame(project, video_media_id, timestamp)
             return item.to_dict()
@@ -253,6 +258,7 @@ def cmd_generate_image(
 ) -> None:
     """Generate Nano Banana images from text and optional reference images."""
     async def _do() -> list[dict[str, Any]]:
+        state.check_write(render=True)
         async with state.make_client() as client:
             items = await client.generate_image(
                 project,
@@ -317,6 +323,7 @@ def cmd_generate_video(
 ) -> None:
     """Generate Veo 3.1 or Omni 1.2 video (Text, Start-Frame, Start+End Frames, or Multi-Reference)."""
     async def _do() -> list[dict[str, Any]]:
+        state.check_write(render=True)
         async with state.make_client() as client:
             items = await client.generate_video(
                 project,
@@ -378,6 +385,7 @@ def cmd_extend(
 ) -> None:
     """Extend an existing Flow video clip seamlessly with Veo 3.1 or Omni 1.2 Flash (3..10s)."""
     async def _do() -> list[dict[str, Any]]:
+        state.check_write(render=True)
         async with state.make_client() as client:
             items = await client.extend_video(
                 project,
@@ -442,6 +450,7 @@ def cmd_edit(
 ) -> None:
     """Conversationally edit an uploaded or generated 3-15s video clip (media_id or local video path)."""
     async def _do() -> list[dict[str, Any]]:
+        state.check_write(render=True)
         async with state.make_client() as client:
             items = await client.edit_video(
                 project,
@@ -495,6 +504,7 @@ def cmd_upsample(
 ) -> None:
     """Upsample a Flow video clip to 1080p or 4K."""
     async def _do() -> list[dict[str, Any]]:
+        state.check_write(render=True)
         async with state.make_client() as client:
             items = await client.upsample_video(
                 project,

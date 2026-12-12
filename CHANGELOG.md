@@ -45,6 +45,13 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   1–4 (a decimal string such as `"2"` still works; `2.0` and `true` are rejected), and SDK
   `count=True` is no longer treated as 1.
 
+### Fixed
+
+- CLI writes now honor profile risk pauses. Quota pauses block renders, including
+  scene exports and batch plans with generation steps. Read-only commands and
+  `batch --dry-run` stay available. Unreadable pause state blocks writes and
+  reports `PAUSE_STATE_UNREADABLE` separately from Google account flags (#63).
+
 ## [0.3.0] - 2026-12-11
 
 Reliability release for agents: no silent input loss, no double submissions after an

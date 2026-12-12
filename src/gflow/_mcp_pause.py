@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .exceptions import QuotaExceededError, RiskChallengedError
+from .exceptions import ERR_INTERNAL, GFlowError, QuotaExceededError, RiskChallengedError
 from .paths import get_profile_dir
 
 # Independent markers keep a concurrent quota signal from replacing a risk stop.
@@ -44,3 +44,34 @@ class PauseStore:
         except FileNotFoundError:
             return False
         return True
+
+
+PAUSE_STATE_UNREADABLE = "PAUSE_STATE_UNREADABLE"
+
+
+def pause_state(store: PauseStore | None, memory_stop: str | None = None) -> tuple[str | None, bool]:
+    """Report storage failures separately from confirmed account signals."""
+    try:
+        stored = store.active() if store else None
+    except OSError:
+        return PAUSE_STATE_UNREADABLE, True
+    reason = next((r for r in PAUSES if r in (stored, memory_stop)), None)
+    return PAUSES[reason].error_code if reason else None, bool(store and memory_stop)
+
+
+def check_pause(reason: str | None, *, render: bool, details: dict, profile: str | None) -> None:
+    if reason == PAUSE_STATE_UNREADABLE:
+        raise GFlowError(
+            "Cannot read pause state. Check GFLOW_HOME and profile directory permissions.",
+            error_code=ERR_INTERNAL, retriable=False, charged="no", next_action="none",
+            details={**details, "cause": PAUSE_STATE_UNREADABLE, "pause_storage_error": True},
+        )
+    for name, error in PAUSES.items():
+        if reason == error.error_code and (render or name == "risk"):
+            command = f"gflow -p {profile} mcp resume --reason {name} --confirm" if profile else (
+                f"gflow mcp resume --reason {name} --confirm"
+            )
+            raise error(
+                f"Paused. After resolving the account issue, the operator can run {command}.",
+                details={**details, "paused_reason": reason, "resume_command": command},
+            )

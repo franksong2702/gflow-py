@@ -49,9 +49,9 @@ def cmd_list(state: CliState, limit: int) -> None:
 @click.pass_obj
 def cmd_create(state: CliState, title: str, use: bool) -> None:
     """Create a new Google Flow project."""
-    prof = get_active_profile(state.profile)
-
     async def _do() -> dict[str, Any]:
+        state.check_write(render=False)
+        prof = get_active_profile(state.profile)
         async with state.make_client() as client:
             proj = await client.create_project(title)
             if use:
@@ -72,6 +72,7 @@ def cmd_create(state: CliState, title: str, use: bool) -> None:
 def cmd_rename(state: CliState, new_title: str, project: str | None) -> None:
     """Rename a Google Flow project."""
     async def _do() -> dict[str, Any]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             proj = await client.rename_project(project or "", new_title)
             return proj.to_dict()
@@ -93,6 +94,7 @@ def cmd_delete(state: CliState, project_id: str, yes: bool) -> None:
         click.confirm(f"Delete Google Flow project {project_id}?", abort=True)
 
     async def _do() -> str:
+        state.check_write(render=False)
         async with state.make_client() as client:
             pid = await client.resolve_project_id(project_id)
             await client.delete_project(pid)
