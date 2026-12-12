@@ -206,7 +206,7 @@ Inspection limits the primary frame to 40 megapixels and each subprocess to
 
 ### 3. Single-Session Batching (`gflow batch`) & Safe Multi-Batch Pacing
 
-Batch `generate_image` and `generate_video` use the same numbering for a file output. With `--resume`, all requested files must be nonempty to skip the step. A partial set stops the batch before resubmission. Restore missing files or set `"skip_existing": false` on that step to regenerate the set (which can cost credits).
+Use `batch --resume` **from the first run** with a file manifest (stdin requires `state_file`). Keep the sidecar. Matching profile, project and inputs reuse all completed media IDs, including steps without downloads. Missing downloads are recovered by ID. Edited inputs or a different scope may cost credits even if an old output file exists. A legacy render row without a fingerprint, an interrupted SDK wait or an incomplete result requires reconciliation. Check Flow before choosing `skip_existing: false` to explicitly regenerate. Do not run the same CLI plan concurrently.
 
 See the [Flow capability audit](docs/FLOW_CAPABILITIES.md) for documented features, implementation gaps and checks still needed. Nano Banana 3 accepts up to 14 reference images per request. In image steps
 pass `refs` as a list. Omit `resolution`, `native_resolution` and `style_preset`
@@ -250,7 +250,7 @@ For multi-shot storyboards, bundle uploads, chained keyframes, and start+end vid
 ```
 
 ```bash
-# -P overrides manifest 'project_id'; --resume skips already-rendered output files & reuses cached step_ids
+# -P overrides manifest 'project_id'; --resume reuses matching checkpointed media IDs
 gflow --profile work --json batch --resume -P <project_uuid> ./storyboard_steps.json
 
 # Browser operations always use a visible desktop window.

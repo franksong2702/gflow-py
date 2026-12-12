@@ -1,0 +1,121 @@
+"""Small CLI resume guard until CLI and MCP share a batch engine."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any, Callable, Awaitable
+
+from ..client import FlowClient
+from ..exceptions import GFlowError
+from ..types import MediaItem
+from ._downloads import output_file_at
+
+Row = dict[str, Any]
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _source(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_source(v) for v in value]
+    if isinstance(value, str) and value:
+        path = Path(value).expanduser()
+        if path.is_file():
+            with path.open("rb") as stream:
+                return [str(path.resolve()), hashlib.file_digest(stream, "sha256").hexdigest()]
+    return value
+
+
+def fingerprint(step: Row, resolve: Callable[[Any], Any]) -> str:
+    inputs = {k: v for k, v in step.items() if k not in {
+        "output", "download", "wait", "skip_existing", "step_id", "project_id"
+    }}
+    for key in ("refs", "references", "base_image", "start_frame", "end_frame",
+                "video", "video_media_id", "scene_id"):
+        if key in inputs:
+            inputs[key] = _source(resolve(inputs[key]))
+    return _digest(inputs)
+
+
+def reconcile(ids: list[str] | None = None) -> GFlowError:
+    return GFlowError("Batch result uncertain or checkpoint unverifiable. Check existing Flow media before resubmitting.",
+                      retriable=False, next_action="reconcile", details={"media_ids": ids or []})
+
+
+def _stamp(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    return _digest([str(path.resolve()), stat.st_size, stat.st_mtime_ns]) if stat.st_size else None
+
+
+class RenderCheckpoint:
+    def __init__(self, step: Row, count: int, signature: str, save: Callable[[Row], None]):
+        self.step = step
+        self.count = count
+        self.signature = signature
+        self.save = save
+        self.record: Row = {"fingerprint": signature, "op": step["op"], "state": "uncertain"}
+
+    def begin(self) -> None:
+        # Written before dispatch. An interruption inside the SDK leaves a durable stop.
+        self.save(self.record)
+
+    def accepted(self, items: list[MediaItem]) -> None:
+        ids = [item.id for item in items]
+        complete = (len(set(ids)) == len(ids) == self.count and all(ids)
+                    and all(item.status == "completed" for item in items))
+        self.record.update(media_ids=ids, media_id=ids[0] if ids else None,
+                           state="completed" if complete else "uncertain", files={})
+        self.save(self.record)
+
+    def reuse(self, old: Row | None) -> bool:
+        if old is None:
+            return False
+        if not isinstance(old, dict) or old.get("state") != "completed":
+            raise reconcile(old.get("media_ids") if isinstance(old, dict) else None)
+        if old.get("fingerprint") != self.signature:
+            return False
+        ids = old.get("media_ids")
+        if not isinstance(ids, list) or len(ids) != self.count or not all(ids) or len(set(ids)) != self.count:
+            raise reconcile()
+        self.record = old
+        return True
+
+    def target(self, position: int) -> Path | None:
+        output = self.step.get("output")
+        if not output:
+            return None
+        path = Path(output).expanduser()
+        return path if path.is_dir() else output_file_at(path, position)
+
+    async def deliver(self, client: Callable[[], Awaitable[FlowClient]],
+                      items: list[MediaItem] | None = None) -> list[Row]:
+        rows = []
+        for i, mid in enumerate(self.record["media_ids"]):
+            item = items[i] if items is not None else None
+            row = item.to_dict() if item else {"id": mid, "status": "completed"}
+            if self.step.get("download"):
+                await self._download(client, item, mid, i + 1, row)
+            rows.append(row)
+        return rows
+
+    async def _download(self, client: Callable[[], Awaitable[FlowClient]],
+                        item: MediaItem | None, mid: str, position: int, row: Row) -> None:
+        target = self.target(position)
+        files = self.record.setdefault("files", {})
+        if target and files.get(mid) and files[mid] == _stamp(target):
+            row["saved_path"] = str(target)
+            return
+        if item is None:
+            item = await (await client()).get_media(mid)
+            if item.id != mid or not item.download_url:
+                raise reconcile(self.record["media_ids"])
+        if item.download_url:
+            path = await (await client()).download_media(item, output_path=target)
+            row["saved_path"] = str(path)
+            files[mid] = _stamp(Path(path))
+            self.save(self.record)
