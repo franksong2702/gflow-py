@@ -286,7 +286,7 @@ def cmd_generate_image(
 @click.option("--model", default="fast", show_default=True, help="Model: fast, quality, lite, omni (Omni 1.2 Flash), or raw key.")
 @click.option("--aspect", default="16:9", show_default=True, help="Aspect ratio: 16:9, 9:16, 1:1.")
 @click.option("--resolution", default="720p", show_default=True, help="Resolution: 720p, 1080p, 4k, 360p.")
-@click.option("--duration", default=8, show_default=True, type=int, help="Target duration in seconds (e.g. 4, 6, 8).")
+@click.option("--duration", default=8, show_default=True, type=int, help="Use omni for custom durations. Veo only accepts the default (8).")
 @click.option("-n", "--count", default=1, show_default=True, type=int, help="Number of videos (1..4).")
 @click.option("--start-frame", default=None, help="First-frame image media_id or local file path.")
 @click.option("--end-frame", default=None, help="Last-frame image media_id or local file path (enables Start+End Frame mode).")

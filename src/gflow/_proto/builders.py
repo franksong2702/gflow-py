@@ -18,6 +18,7 @@ from .models import (
     resolve_image_aspect,
     resolve_video_aspect,
     resolve_video_model_key,
+    video_generation_mode,
     resolve_video_resolution,
 )
 from .rpc_ids import (
@@ -213,14 +214,10 @@ def build_generate_video_req(
         mode = "EDIT_VIDEO"
     elif extend_video_media_id:
         mode = "EXTEND_VIDEO"
-    elif start_frame_media_id and end_frame_media_id:
-        mode = "START_END_FRAMES"
-    elif start_frame_media_id:
-        mode = "START_FRAME"
-    elif reference_media_ids:
-        mode = "REFERENCES"
     else:
-        mode = "TEXT"
+        mode = video_generation_mode(
+            start=bool(start_frame_media_id), end=bool(end_frame_media_id), references=bool(reference_media_ids)
+        )
 
     model_key, is_omni = resolve_video_model_key(
         model,

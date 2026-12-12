@@ -7,10 +7,12 @@ from typing import Any
 
 
 from .._proto import (
+    OMNI_VIDEO_ALIASES,
     resolve_image_aspect,
     resolve_image_model_key,
     resolve_video_aspect,
     resolve_video_model_key,
+    video_generation_mode,
     resolve_video_resolution,
 )
 from ..client import (
@@ -98,7 +100,7 @@ def register(ctx: ToolContext) -> None:
         model: str = "omni",
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
-        duration_seconds: int = 4,
+        duration_seconds: int | None = None,
         count: int = 1,
         start_frame_media_id: str | None = None,
         end_frame_media_id: str | None = None,
@@ -112,6 +114,8 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Generate video clips in Google Flow using Omni 1.2 Flash (`omni`, default, 3..15s) or Veo 3.1 (`fast`, `quality`, `lite`).
 
+        Omit duration_seconds for the default (4s on Omni, 8 on Veo). Only Omni accepts
+        a duration override in this client. Frames and references are mutually exclusive.
         Modes automatically selected from supplied inputs:
         - Text-to-Video: only `prompt`
         - Start-Frame Image-to-Video: `start_frame_media_id`
@@ -127,20 +131,15 @@ def register(ctx: ToolContext) -> None:
             raise ValidationError("prompt must not be empty.")
         if not 1 <= count <= 4:
             raise ValidationError("count must be between 1 and 4.")
-        if end_frame_media_id and not start_frame_media_id:
-            raise ValidationError("end_frame_media_id requires start_frame_media_id.")
         if reference_media_ids and len(reference_media_ids) > 3:
             raise ValidationError("reference_media_ids supports at most 3 reference images.")
         _, is_portrait = resolve_video_aspect(aspect_ratio)
         resolve_video_resolution(resolution)
-        if start_frame_media_id and end_frame_media_id:
-            v_mode = "START_END_FRAMES"
-        elif start_frame_media_id:
-            v_mode = "START_FRAME"
-        elif reference_media_ids:
-            v_mode = "REFERENCES"
-        else:
-            v_mode = "TEXT"
+        v_mode = video_generation_mode(
+            start=bool(start_frame_media_id), end=bool(end_frame_media_id), references=bool(reference_media_ids)
+        )
+        if duration_seconds is None:
+            duration_seconds = 4 if model.strip().lower() in OMNI_VIDEO_ALIASES else 8
         resolve_video_model_key(
             model,
             mode=v_mode,

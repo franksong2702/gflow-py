@@ -61,11 +61,13 @@ def _build(model: str, mode: str, aspect_ratio: str) -> tuple[Any, Any]:
 @pytest.mark.parametrize("model", _MODELS)
 @pytest.mark.parametrize("mode", list(_MODES))
 def test_portrait_and_landscape_differ_on_wire(mode: str, model: str) -> None:
-    try:
-        p_key, p_asp = _build(model, mode, "9:16")
-        l_key, l_asp = _build(model, mode, "16:9")
-    except ValidationError as exc:
-        pytest.skip(f"{model}/{mode} unsupported: {exc}")
+    if model == "lite" and mode == "EXTEND_VIDEO":
+        for aspect in ("9:16", "16:9"):
+            with pytest.raises(ValidationError, match="Lite"):
+                _build(model, mode, aspect)
+        return
+    p_key, p_asp = _build(model, mode, "9:16")
+    l_key, l_asp = _build(model, mode, "16:9")
 
     assert isinstance(p_asp, int) and isinstance(l_asp, int)
     assert p_asp != l_asp, f"{model}/{mode}: 9:16 and 16:9 encode the same aspect value {p_asp}"
