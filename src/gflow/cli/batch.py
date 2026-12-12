@@ -26,7 +26,7 @@ from ..paths import (
 
 
 from ._common import CliState, _emit_json, _run, cli, console
-from ._render_checkpoint import RenderCheckpoint, fingerprint, reconcile
+from ._render_checkpoint import RenderCheckpoint, fingerprint, reconcile, upload_matches, upload_signature, validate_checkpoint
 from ..types import Project
 
 
@@ -147,9 +147,8 @@ def _print_plan(report: dict[str, Any]) -> None:
 )
 @click.option(
     "--resume/--no-resume",
-    default=False,
-    show_default=True,
-    help="Reuse checkpointed results for matching inputs. Recover downloads by media ID.",
+    default=None,
+    help="File plans resume by default. --no-resume starts fresh and may spend credits again.",
 )
 @click.option(
     "--dry-run",
@@ -163,14 +162,14 @@ def _print_plan(report: dict[str, Any]) -> None:
 )
 @click.pass_obj
 def cmd_batch(
-    state: CliState, manifest_path: str, project: str | None, resume: bool, dry_run: bool, offline: bool
+    state: CliState, manifest_path: str, project: str | None, resume: bool | None, dry_run: bool, offline: bool
 ) -> None:
     """Execute multiple uploads and chained generations sequentially in ONE warm browser session.
 
     Pass a JSON manifest file path (or '-' for stdin) containing ``{"steps": [...]}``.
     Steps can set ``"step_id": "kf1"`` and later steps can reference ``"$kf1"`` or ``"$prev"``
     in ``base_image``, ``start_frame``, ``end_frame``, ``refs``, or ``video_media_id``.
-    Pass ``--resume`` (or ``"resume": true`` in manifest) for step-level idempotent resume.
+    File plans save and reuse progress by default. For stdin, specify ``state_file`` to resume.
     Pass ``--dry-run`` to check and price the plan first without submitting anything.
     """
     if dry_run:
@@ -196,15 +195,17 @@ def cmd_batch(
         current_pid: str | None = project or manifest.get("project_id")
         active_ctx_pid: str | None = load_context(prof).get("project_id")
 
-        manifest_resume = bool(manifest.get("resume", False))
+        file_plan = manifest_path.strip() != "-"
+        state_enabled = file_plan or bool(manifest.get("state_file"))
+        reuse_steps = bool(manifest.get("resume", state_enabled)) if resume is None else resume
         any_step_skip = any(isinstance(s, dict) and "skip_existing" in s for s in steps)
-        persist_state = bool(resume or manifest_resume or manifest.get("state_file") or any_step_skip)
+        persist_state = state_enabled or reuse_steps or any_step_skip
 
         sidecar_path: Path | None = None
         if persist_state:
             if manifest.get("state_file"):
                 sidecar_path = Path(str(manifest["state_file"])).expanduser()
-            elif manifest_path.strip() != "-":
+            elif file_plan:
                 sidecar_path = Path(f"{Path(manifest_path).expanduser()}.state.json")
 
         if persist_state and sidecar_path is None:
@@ -212,11 +213,7 @@ def cmd_batch(
         state_doc: dict[str, Any] = {"scopes": {}}
         if sidecar_path is not None and sidecar_path.is_file():
             try:
-                loaded_state = json.loads(sidecar_path.read_text(encoding="utf-8"))
-                if isinstance(loaded_state, dict) and isinstance(loaded_state.get("scopes"), dict):
-                    state_doc = loaded_state
-                else:
-                    raise reconcile()
+                state_doc = validate_checkpoint(json.loads(sidecar_path.read_text(encoding="utf-8")))
             except (OSError, ValueError) as exc:
                 raise reconcile() from exc
 
@@ -253,7 +250,7 @@ def cmd_batch(
                 return created
 
             if manifest.get("create_project"):
-                proj = await _project(str(manifest["create_project"]), "root", resume or manifest_resume)
+                proj = await _project(str(manifest["create_project"]), "root", reuse_steps)
                 current_pid = proj.id
                 if manifest.get("use_project"):
                     ctx = load_context(prof)
@@ -274,11 +271,7 @@ def cmd_batch(
                 eff_pid = _resolve_batch_var(step.get("project_id"), step_vars, prev_id) or current_pid
                 scope_k = _scope_key_for(str(eff_pid) if eff_pid else None)
                 scope_bucket: dict[str, Any] = state_doc["scopes"].setdefault(scope_k, {})
-                should_try_skip = (
-                    bool(step.get("skip_existing"))
-                    if "skip_existing" in step
-                    else bool(resume or manifest_resume)
-                )
+                should_try_skip = resume is not False and bool(step.get("skip_existing", reuse_steps))
 
                 produced_id: str | None = None
                 entry: dict[str, Any] = {}
@@ -316,11 +309,9 @@ def cmd_batch(
                             src_sig = _batch_file_sig(single_p) if single_p else None
                         cached_up = scope_bucket.get(skey)
                         if (
-                            src_sig
-                            and "?" not in src_sig
-                            and isinstance(cached_up, dict)
+                            isinstance(cached_up, dict)
                             and cached_up.get("op") == op
-                            and cached_up.get("source_sig") == src_sig
+                            and upload_matches(cached_up, src_sig, step)
                             and cached_up.get("media_id")
                         ):
                             produced_up = str(cached_up["media_id"])
@@ -373,7 +364,8 @@ def cmd_batch(
                             _persist_step_state(
                                 scope_k,
                                 skey,
-                                {"op": op, "media_id": produced_id, "source_sig": sig_multi, "items": serialized_items},
+                                {"op": op, "media_id": produced_id, "source_sig": upload_signature(sig_multi, step),
+                                 "items": [{"id": it.id} for it in items]},
                             )
                         else:
                             p = step.get("path") or step.get("file_path")
@@ -386,7 +378,7 @@ def cmd_batch(
                             _persist_step_state(
                                 scope_k,
                                 skey,
-                                {"op": op, "media_id": it.id, "source_sig": _batch_file_sig(p), "item": item_dict},
+                                {"op": op, "media_id": it.id, "source_sig": upload_signature(_batch_file_sig(p), step), "item": {"id": it.id}},
                             )
                     elif op == "upload_video":
                         p = step.get("path") or step.get("file_path")
@@ -405,7 +397,7 @@ def cmd_batch(
                         _persist_step_state(
                             scope_k,
                             skey,
-                            {"op": op, "media_id": it.id, "source_sig": _batch_file_sig(p), "item": item_dict},
+                            {"op": op, "media_id": it.id, "source_sig": upload_signature(_batch_file_sig(p), step), "item": {"id": it.id}},
                         )
                     elif op == "generate_image":
                         refs_raw = step.get("refs", step.get("references"))

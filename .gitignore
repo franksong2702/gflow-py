@@ -22,6 +22,7 @@ htmlcov/
 .env
 .env.*
 storage_state.json
+*.state.json
 filelink_secret.key
 *.pem
 *.key

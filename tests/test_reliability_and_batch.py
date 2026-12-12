@@ -298,7 +298,7 @@ def test_cli_batch_executes_chained_steps_in_one_session_and_reports_partial_pro
     manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
     monkeypatch.setattr(CliState, "make_client", lambda self: fake_fail)
 
-    res_err = runner.invoke(cli, ["--json", "batch", str(manifest_file)])
+    res_err = runner.invoke(cli, ["--json", "batch", "--no-resume", str(manifest_file)])
     assert res_err.exit_code == 6  # RISK_CHALLENGED
     err_json = json.loads(res_err.output)
     assert err_json["ok"] is False
