@@ -83,6 +83,17 @@ still marked `submitting`, try `flow_batch_resume` first to recover a recorded
 job. Resolution is refused while the original submission is still in flight or
 a durable job can be recovered. A missing record does not prove non-generation.
 
+Only a confirmed failure of every requested output permits whole-step retry.
+A mix of successful and failed outputs is `uncertain`. Inspect
+`completed_media_ids` and `failed_media_ids` in the checkpoint. For example,
+if one of two images succeeded, pass that image to `found` with
+`accept_partial=true` to keep it without buying another pair. No replacement
+is generated for the missing image. Do not use `missing` when a result exists.
+
+A result already recorded by a different step cannot be adopted again.
+If the media detail omits project ownership, the server checks the project's
+media list once. If membership cannot be established the step stays blocked.
+
 Call `flow_batch_resolve` with the same `project_id`, `batch_key`, current
 `step_id`, `expected_revision` from status and one action.
 

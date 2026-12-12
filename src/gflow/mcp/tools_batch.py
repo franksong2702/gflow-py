@@ -49,6 +49,12 @@ def _capture(row: Row, result: Row) -> None:
     if not ids or status not in {"completed", "running", "failed"}:
         status = "uncertain"
     row.update(status=status, job_id=result.get("job_id"), media_ids=ids)
+    if status == "failed":
+        items = result.get("items") or []
+        _record_outcomes(row, {
+            "failed_media_ids": [i["media_id"] for i in items if i.get("status") == "failed"],
+            "completed_media_ids": [i["media_id"] for i in items if i.get("download_url")],
+        })
 
 
 async def _submit(ctx: ToolContext, store: BatchStore, record: Row, row: Row, args: Row) -> None:
@@ -96,9 +102,19 @@ async def _recover(ctx: ToolContext, store: BatchStore, record: Row, row: Row) -
 def _capture_failure(row: Row, exc: ToolError) -> None:
     # The SDK raises on failed media instead of returning a failed row.
     details = json.loads(str(exc))["error"].get("details", {})
-    settled = set(details.get("settled_media_ids", []))
-    if settled.intersection(row["media_ids"]):
-        row["status"] = "failed" if settled.issuperset(row["media_ids"]) else "uncertain"
+    if set(details.get("settled_media_ids", [])).intersection(row["media_ids"]):
+        _record_outcomes(row, details)
+
+
+def _record_outcomes(row: Row, details: Row) -> None:
+    """A settled output can be a success. Only proven total failure allows retry."""
+    ids = list(dict.fromkeys(row["media_ids"]))
+    failed = [m for m in ids if m in details.get("failed_media_ids", [])]
+    completed = [m for m in ids if m in details.get("completed_media_ids", [])]
+    row.update(
+        failed_media_ids=failed, completed_media_ids=completed,
+        status="failed" if not completed and len(failed) == len(ids) == row["count"] else "uncertain",
+    )
 
 
 async def _poll_saved(ctx: ToolContext, row: Row) -> Row:
@@ -189,7 +205,7 @@ def register(ctx: ToolContext) -> None:
         """Resolve the current blocked step without submitting. Check project media first.
         For uncertain or orphaned submitting steps, use found with verified output IDs
         (accept_partial=true explicitly accepts fewer), or missing only after confirming
-        no work exists. Use retry only for failed steps. Missing and retry allow a later
+        no work exists. Use retry only when all outputs failed. Mixed outcomes are uncertain. Missing and retry allow a later
         flow_batch_resume to spend credits. Always use the latest revision.
         """
         store = BatchStore(ctx.resolved_profile, project_id, batch_key)

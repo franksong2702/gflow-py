@@ -291,7 +291,7 @@ async def test_failed_retry_keeps_unrelated_results_and_invalidates_dependents(b
 async def test_sdk_terminal_failure_becomes_retryable_by_explicit_resolution(batch, on_submit):
     client, steps = batch
     call = endpoint(client)
-    failure = GenerationError("render failed", details={"settled_media_ids": ["a"]})
+    failure = GenerationError("render failed", details={"settled_media_ids": ["a"], "failed_media_ids": ["a"]})
     client.poll_media.side_effect = [failure] if on_submit else [[MediaItem("a", "proj", status="running")], failure]
     if not on_submit:
         await call("submit", steps)
@@ -345,3 +345,76 @@ async def test_registered_resolve_serializes_with_resume(batch):
     assert result.structured_content["current_step"] == "second"
     client.generate_image.assert_awaited_once()
     client.generate_video.assert_not_called()
+
+
+@pytest.mark.parametrize("raised", [True, False])
+@pytest.mark.parametrize("all_failed", [True, False])
+async def test_mixed_results_can_keep_success_without_repaying(batch, raised, all_failed):
+    client, steps = batch
+    steps = [dict(steps[0], count=2)]
+    call = endpoint(client)
+    good = MediaItem("a", "proj", media_type="image", image_url="ready")
+    bad = MediaItem("b", "proj", status="failed")
+    outputs = [MediaItem("a", "proj", status="failed") if all_failed else good, bad]
+    client.generate_image.side_effect = [outputs]
+    if raised:
+        client.poll_media.side_effect = GenerationError("failure", details={
+            "settled_media_ids": ["a", "b"], "failed_media_ids": ["a", "b"] if all_failed else ["b"],
+            "completed_media_ids": [] if all_failed else ["a"],
+        })
+        with pytest.raises(ToolError):
+            await call("submit", steps)
+    else:
+        client.poll_media.side_effect = [outputs]
+        await call("submit", steps)
+    state = await call("status")
+    if all_failed:
+        assert state["status"] == "failed"
+        assert (await call("resolve", **decision("retry")))["status"] == "pending"
+    else:
+        assert state["status"] == "uncertain"
+        assert state["steps"][0]["completed_media_ids"] == ["a"]
+        assert state["steps"][0]["failed_media_ids"] == ["b"]
+        with pytest.raises(ToolError):
+            await call("resolve", **decision("retry"))
+        client.get_media = AsyncMock(return_value=good)
+        await call("resolve", **decision("found", media_ids=["a"], accept_partial=True))
+        assert (await call("resume", steps))["status"] == "completed"
+    client.generate_image.assert_awaited_once()
+
+
+@pytest.mark.parametrize("member", [True, False])
+async def test_missing_project_requires_membership(batch, member):
+    from gflow.types import ProjectContents
+
+    client, steps = batch
+    call = endpoint(client)
+    client.generate_image.side_effect = GenerationError("lost")
+    with pytest.raises(ToolError):
+        await call("submit", [dict(steps[0], count=2)])
+    items = [MediaItem(i, None, media_type="image", image_url="ready") for i in ("a", "b")]
+    client.get_media = AsyncMock(side_effect=items)
+    client.get_project_contents = AsyncMock(return_value=ProjectContents(
+        project_id="proj", media=items if member else items[:1],
+    ))
+    args = decision("found", media_ids=["a", "b"])
+    if member:
+        assert (await call("resolve", **args))["status"] == "completed"
+    else:
+        with pytest.raises(ToolError, match="membership"):
+            await call("resolve", **args)
+        assert (await call("status"))["revision"] == 1
+    client.get_project_contents.assert_awaited_once_with("proj")
+
+
+async def test_found_rejects_another_steps_media_before_network(batch):
+    client, steps = batch
+    call = endpoint(client)
+    steps = [steps[0], steps[2]]
+    await call("submit", steps)
+    client.generate_image.side_effect = GenerationError("lost")
+    with pytest.raises(ToolError):
+        await call("resume", steps)
+    with pytest.raises(ToolError, match="another step"):
+        await call("resolve", step_id="third", expected_revision=1, action="found", media_ids=["a"])
+    client.get_media.assert_not_called()

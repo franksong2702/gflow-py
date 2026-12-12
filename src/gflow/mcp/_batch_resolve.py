@@ -35,14 +35,29 @@ async def _verify(ctx: ToolContext, project_id: str, row: Row, ids: list[str], p
     if len(ids) > row["count"] or (len(ids) < row["count"] and not partial):
         raise ValidationError("Output count mismatch. Accept fewer results only with accept_partial=true.")
     expected = "image" if row["op"] == "generate_image" else "video"
+    unscoped = set()
     for mid in ids:
         # Share the existing risk and cooldown checks without reserving render slots.
         with ctx.scheduler.mutation():
             item = await (await ctx.manager.get()).get_media(mid)
-        if item.id != mid or item.project_id != project_id or item.media_type != expected:
-            raise ValidationError("Media ID, project or kind does not match the blocked step.")
+        if item.id != mid or item.media_type != expected:
+            raise ValidationError("Media ID or kind does not match the blocked step.")
+        if not item.project_id:
+            unscoped.add(mid)
+        elif item.project_id != project_id:
+            raise ValidationError("Media belongs to a different project.")
         if item.status != "completed" or not item.download_url:
             raise ValidationError("Only finished, downloadable media can resolve a step.")
+    if unscoped:
+        await _verify_membership(ctx, project_id, unscoped)
+
+
+async def _verify_membership(ctx: ToolContext, project_id: str, ids: set[str]) -> None:
+    with ctx.scheduler.mutation():
+        contents = await (await ctx.manager.get()).get_project_contents(project_id)
+    members = {m.id for m in contents.media if not m.project_id or m.project_id == project_id}
+    if contents.project_id != project_id or not ids <= members:
+        raise ValidationError("Could not verify project membership. Check project media before resolving.")
 
 
 def _invalidate_dependents(rows: list[Row], step_id: str) -> None:
@@ -54,7 +69,7 @@ def _invalidate_dependents(rows: list[Row], step_id: str) -> None:
 
 
 def _reset(row: Row) -> None:
-    for field in ("job_id", "idempotency_key", "accepted_partial"):
+    for field in ("job_id", "idempotency_key", "accepted_partial", "failed_media_ids", "completed_media_ids"):
         row.pop(field, None)
     row.update(status="pending", media_ids=[])
 
@@ -70,7 +85,12 @@ async def resolve(
     job_id = row.get("job_id")
     if action == "found":
         ids = media_ids or []
+        used = {mid for other in record["steps"] if other is not row for mid in other["media_ids"]}
+        if used.intersection(ids):
+            raise ValidationError("Media already belongs to another step in this batch.")
         await _verify(ctx, project_id, row, ids, accept_partial)
+        row.pop("failed_media_ids", None)
+        row.pop("completed_media_ids", None)
         row.update(status="completed", media_ids=ids, accepted_partial=len(ids) < row["count"])
     else:
         if media_ids is not None or accept_partial:

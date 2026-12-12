@@ -438,8 +438,15 @@ class _VideoMixin(ClientBase):
                     it = await self._poll_detail(mid, it)
 
                 if it.status == "failed":
-                    settled = [m for m, row in by_id.items() if row.download_url or row.status == "failed"]
-                    details = {"settled_media_ids": list(dict.fromkeys([*settled, mid]))}
+                    by_id[mid] = it  # Include failures discovered by detail hydration.
+                    requested = [m for m in dict.fromkeys(ids) if m in by_id]
+                    failed = [m for m in requested if by_id[m].status == "failed"]
+                    completed = [m for m in requested if by_id[m].download_url]
+                    details = {
+                        "settled_media_ids": [m for m in requested if m in failed or m in completed],
+                        "failed_media_ids": failed,
+                        "completed_media_ids": completed,
+                    }
                     err_txt = it.error_message or "upstream failure"
                     low_err = err_txt.lower()
                     if any(k in low_err for k in ("unusual_activity", "user_banned")):
