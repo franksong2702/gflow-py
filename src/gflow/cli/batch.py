@@ -55,6 +55,15 @@ def _batch_file_sig(path_like: str | Path) -> str | None:
         return None
 
 
+def _video_duration(step: dict[str, Any]) -> int:
+    value = step.get("duration", step.get("duration_seconds", 8))
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValidationError("Video duration must be a positive integer in seconds.")
+    return value
+
+
 def _generation_count(step: dict[str, Any]) -> int:
     try:
         count = int(step.get("count", 1))
@@ -363,7 +372,7 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                             model=str(step.get("model") or "fast"),
                             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
                             resolution=str(step.get("resolution") or "720p"),
-                            duration_seconds=int(step.get("duration") or step.get("duration_seconds") or 8),
+                            duration_seconds=_video_duration(step),
                             count=count,
                             start_frame=sf,
                             end_frame=ef,
@@ -401,7 +410,7 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                             model=str(step.get("model") or "fast"),
                             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
                             resolution=str(step.get("resolution") or "720p"),
-                            duration_seconds=int(step.get("duration") or step.get("duration_seconds") or 8),
+                            duration_seconds=_video_duration(step),
                             references=refs_resolved,
                             wait=bool(step.get("wait", True)),
                         )

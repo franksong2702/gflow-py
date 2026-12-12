@@ -51,6 +51,7 @@ from .models import (  # noqa: F401
     resolve_scene_aspect,
     resolve_video_aspect,
     resolve_video_model_key,
+    video_generation_mode,
     resolve_video_resolution,
 )
 from .parsers import (  # noqa: F401

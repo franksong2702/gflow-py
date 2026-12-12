@@ -206,6 +206,19 @@ def resolve_image_model_key(
     )
 
 
+def video_generation_mode(*, start: bool, end: bool, references: bool) -> str:
+    """Select a generation layout without silently discarding supplied inputs."""
+    if end and not start:
+        raise ValidationError("end_frame_media_id requires start_frame_media_id.")
+    if start and references:
+        raise ValidationError("Choose either start/end frames or reference images, not both.")
+    if end:
+        return "START_END_FRAMES"
+    if start:
+        return "START_FRAME"
+    return "REFERENCES" if references else "TEXT"
+
+
 def resolve_video_model_key(
     model: str,
     *,
@@ -333,6 +346,14 @@ def resolve_video_model_key(
             "Use model='omni' (Omni 1.2 Flash) or a raw edit model key such as 'macaron_cookie_edit' / 'abra_edit'."
         )
 
+    # The current Veo layouts do not encode a duration override. Preserve the
+    # historical default until a verified mapping exists for shorter clips.
+    if duration_seconds != 8:
+        raise ValidationError(
+            f"gflow cannot encode duration_seconds={duration_seconds!r} for {model!r}. "
+            "Use the default (8) or choose model='omni' for a custom duration."
+        )
+
     if mode == "START_END_FRAMES":
         if tier == "lite":
             return "veo_3_1_interpolation_lite", False
@@ -346,7 +367,9 @@ def resolve_video_model_key(
 
     if mode == "EXTEND_VIDEO":
         if tier == "lite":
-            return "veo_3_1_extension_lite", False
+            # Google lists "Extend videos" under "Unsupported features in Veo 3.1 - Lite":
+            # https://support.google.com/flow/answer/16352836 (checked 2026-12-11).
+            raise ValidationError("Veo Lite does not support extension. Choose model='omni'.")
         if tier == "quality":
             return ("veo_3_1_extend_portrait" if is_portrait else "veo_3_1_extend_landscape"), False
         return (

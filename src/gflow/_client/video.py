@@ -15,6 +15,7 @@ from .._proto import (
     parse_generation_response,
     resolve_video_aspect,
     resolve_video_model_key,
+    video_generation_mode,
     resolve_video_resolution,
 )
 
@@ -64,14 +65,9 @@ class _VideoMixin(ClientBase):
             raise ValidationError("reference_media_ids supports at most 3 reference images.")
         _, is_portrait = resolve_video_aspect(aspect_ratio)
         resolve_video_resolution(resolution)
-        if start_frame and end_frame:
-            pre_mode = "START_END_FRAMES"
-        elif start_frame:
-            pre_mode = "START_FRAME"
-        elif references:
-            pre_mode = "REFERENCES"
-        else:
-            pre_mode = "TEXT"
+        pre_mode = video_generation_mode(
+            start=bool(start_frame), end=bool(end_frame), references=bool(references)
+        )
         valid_vid_keys = await self._get_valid_model_keys("video")
         resolved_key, _ = resolve_video_model_key(
             model,
