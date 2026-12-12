@@ -284,6 +284,30 @@ gflow --json stats --period day --offset 1   # yesterday
 
 The equivalent MCP call is `flow_stats(period="week", offset=0)`. No session or extra balance check is needed. The local profile database stores sanitized metadata by default. Set `GFLOW_STATS=0` in each process to disable it. See [report semantics and privacy](docs/MCP_CONNECTOR_LIMITS.md#local-usage-reports) before interpreting credits.
 
+### Session controls
+
+Both controls default to **0**. Set them separately in the CLI environment and
+in the MCP service environment before startup. Changing your shell does not
+change a running service. With automatic recovery off, the next MCP session call
+picks up a new login file for the same profile without restarting the service.
+The failed operation is never replayed automatically. Neither setting clears an account pause.
+
+| Variable | 0 (default) | 1 |
+|---|---|---|
+| `GFLOW_KEEPALIVE` | No background task or `RotateCookies`, even during recovery | Allow rotation and the MCP background task (first check on startup, then roughly every 9 minutes) |
+| `GFLOW_AUTO_RECOVER` | Stop on expired auth without repair or auth replay | Allow bounded session recovery, which can open a visible browser. `GFLOW_DISABLE_AUTO_RENEW=1` still vetoes it |
+
+**Migration from v0.8.1**. Set both to `1` to opt back into both behaviors.
+With both at `0`, ordinary bootstrap, catalog reads, polling and downloads can
+still use httpx. This configuration cannot isolate browser-only traffic.
+
+Inspect `gflow --json mcp status` for the CLI process and `flow_scheduler_status`
+for MCP. Both are local. In `gflow --json stats`, look for `request_httpx_*`
+and `request_browser_*` in `events` and `recent_events`. These are best-effort
+Flow request attempts. They do not prove receipt, success or billing. See
+[coverage and privacy](docs/MCP_CONNECTOR_LIMITS.md#local-usage-reports).
+
+
 ## Python SDK Usage
 
 ```python
@@ -355,7 +379,7 @@ Then in **`claude.ai` (or any remote MCP client) -> Settings -> Connectors -> Ad
 - **Direct Remote Image Upload (`P0-1`)**: Remote VM agents can pass `image_base64` directly to `flow_upload_image` (up to **15 MiB** decoded `PNG`/`JPEG`/`WebP`), or `PUT` raw binary bytes to `flow_create_upload_link` (up to **20 MiB** / `20,971,520` bytes, 30m TTL) with zero human relay, receiving a `media_id` for `start_frame_media_id` / `end_frame_media_id` / `reference_media_ids`.
 - **Direct Remote Asset Retrieval (`P0-2`)**: Generated images/videos and Scene Builder stitched MP4 exports (`flow_scene_export_mp4`) return **24-hour (`86,400s`)** HMAC-signed HTTPS `download_link` URLs with `file_size_bytes` / `sha256` (`X-GFlow-Bytes` & `X-GFlow-SHA256` headers) for unauthenticated byte-exact VM downloads.
 - **Session Auto-Renewal (`P0-3`), Timeout/Idempotency (`P1-4`), Structured Errors (`P1-5`), & Verified Limits (`P2-6`)**:
-  - 9-minute `RotateCookies` keepalive (with recent-file dedup, jitter, and HTTP `429` exponential backoff) + 3-rung session recovery; unrecoverable revocation fails fast with `AUTH_EXPIRED`.
+  - Background renewal and session recovery are opt-in. See [session controls](#session-controls).
   - Generation polling has a soft limit of `25s` by default (`35s` max). Save the returned `job_id` and poll it to check progress.
   - **Run one MCP server per `GFLOW_HOME`**. Retries with the same operation, parameters and `idempotency_key` can reuse an in-flight or retained job (7-day retention, 2,000 jobs). Concurrent writers can overwrite job records. If a submission may have reached Flow, [check its outcome before retrying](docs/MCP_CONNECTOR_LIMITS.md).
   - Canonical JSON `error_code` values: `AUTH_EXPIRED`, `QUOTA_EXCEEDED`, `INVALID_INPUT`, `RATE_LIMITED`, `RISK_CHALLENGED` (non-retriable stop on `PUBLIC_ERROR_UNUSUAL_ACTIVITY`), `UPSTREAM_ERROR`, `NOT_FOUND`.

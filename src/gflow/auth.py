@@ -17,6 +17,7 @@ import httpx
 
 from ._lease import ProfileLease
 from ._mcp_pause import check_profile
+from ._session_policy import auto_recover_enabled, keepalive_enabled, request_hook
 from ._stats import event
 from ._recaptcha import _allow_bundled_chromium, _resolve_headless, persistent_launch_extras, require_display
 from ._rpc import FLOW_BASE_URL
@@ -254,6 +255,7 @@ def _session_version(path: Path) -> tuple[int, int, int, int] | None:
 async def rotate_google_cookies(
     storage_path: Path,
     *,
+    profile: str | None = None,
     source_jar: httpx.Cookies | None = None,
     min_fresh_age_seconds: float = 0.0,
     respect_cooldown: bool = False,
@@ -265,6 +267,8 @@ async def rotate_google_cookies(
     a sibling ``gflow`` or ``notebooklm`` process), reuses the fresh on-disk jar without an extra POST.
     On HTTP 429, records exponential backoff so proactive keepalive loops stop hammering Google.
     """
+    if not keepalive_enabled():
+        return None
     cooldown_key = _storage_cooldown_key(storage_path)
     if respect_cooldown and get_rotation_cooldown_remaining(storage_path) > 0.0:
         return None
@@ -292,6 +296,7 @@ async def rotate_google_cookies(
     try:
         async with httpx.AsyncClient(
             cookies=fresh_jar,
+            event_hooks={"request": [request_hook(profile, "rotate")]},
             follow_redirects=True,
             timeout=12.0,
         ) as client:
@@ -337,11 +342,12 @@ async def rotate_google_cookies(
         return None
 
 
-async def _verify_jar_against_flow(jar: httpx.Cookies) -> bool:
+async def _verify_jar_against_flow(jar: httpx.Cookies, profile: str) -> bool:
     """Quick check whether ``jar`` loads ``flow.google.com`` with a live ``SNlM0e`` XSRF token."""
     try:
         async with httpx.AsyncClient(
             cookies=jar,
+            event_hooks={"request": [request_hook(profile, "verify")]},
             follow_redirects=True,
             timeout=12.0,
         ) as client:
@@ -366,8 +372,9 @@ def _is_unauthenticated_flow_url(url: str) -> bool:
     return path == "/about" or path.startswith("/about/")
 
 
-async def _read_browser_session(context: Any, dest_storage: Path) -> httpx.Cookies | None:
+async def _read_browser_session(context: Any, dest_storage: Path, profile: str) -> httpx.Cookies | None:
     page = context.pages[0] if context.pages else await context.new_page()
+    event(profile, "request_browser_verify")
     await page.goto(f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
     if _is_unauthenticated_flow_url(page.url):
         return None
@@ -439,7 +446,7 @@ async def _remint_from_browser_profile(
                 if context is None:
                     return None
                 try:
-                    return await _read_browser_session(context, dest_storage)
+                    return await _read_browser_session(context, dest_storage, profile)
                 finally:
                     await context.close()
     except ProfileLockedError as exc:
@@ -467,7 +474,7 @@ async def recover_google_session(
     """
     check_profile(profile)
     relogin_cmd = "gflow login" if profile == "default" else f"gflow --profile {profile} login"
-    if os.environ.get("GFLOW_DISABLE_AUTO_RENEW") == "1":
+    if not auto_recover_enabled():
         raise AuthError(
             f"AUTH_EXPIRED: Google Flow session for profile '{profile}' has expired "
             f"(auto-renew disabled). Run '{relogin_cmd}' on the server host.",
@@ -479,16 +486,18 @@ async def recover_google_session(
     if storage_path.exists():
         try:
             disk_jar = load_cookies_from_storage(storage_path)
-            if await _verify_jar_against_flow(disk_jar):
+            if await _verify_jar_against_flow(disk_jar, profile):
                 event(profile, "recovery_disk")
                 return disk_jar
         except AuthError:
             pass
 
         # Rung 1: Direct RotateCookies POST against storage_path
-        rotated = await rotate_google_cookies(storage_path, respect_cooldown=True)
+        rotated = None
+        if keepalive_enabled():
+            rotated = await rotate_google_cookies(storage_path, profile=profile, respect_cooldown=True)
         _check_rotation_limit(storage_path)
-        if rotated is not None and await _verify_jar_against_flow(rotated):
+        if rotated is not None and await _verify_jar_against_flow(rotated, profile):
             event(profile, "recovery_rotation")
             logger.info("Recovered Google Flow session via RotateCookies (Rung 1).")
             return rotated
@@ -506,7 +515,7 @@ async def recover_google_session(
             if candidate.exists() and candidate.resolve() != storage_path.resolve():
                 try:
                     sib_jar = load_cookies_from_storage(candidate)
-                    if await _verify_jar_against_flow(sib_jar):
+                    if await _verify_jar_against_flow(sib_jar, profile):
                         shutil.copyfile(candidate, storage_path)
                         try:
                             os.chmod(storage_path, 0o600)
@@ -530,7 +539,7 @@ async def recover_google_session(
             )
         for bdir in candidate_dirs:
             reminted = await _remint_from_browser_profile(bdir, storage_path, profile)
-            if reminted is not None and await _verify_jar_against_flow(reminted):
+            if reminted is not None and await _verify_jar_against_flow(reminted, profile):
                 event(profile, "recovery_browser")
                 logger.info("Recovered Google Flow session via headed browser_profile %s (Rung 3).", bdir)
                 return reminted
@@ -647,6 +656,7 @@ async def login_via_browser(
             try:
                 page = context.pages[0] if context.pages else await context.new_page()
                 try:
+                    event(resolved_profile, "request_browser_login")
                     await page.goto(f"{FLOW_BASE_URL}/", wait_until="domcontentloaded", timeout=60_000)
                 except Exception as nav_exc:
                     raise GFlowError(

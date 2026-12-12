@@ -351,10 +351,17 @@ Run **one MCP server per `GFLOW_HOME`**, including local stdio servers. Each ser
 ## 7. Google Session Auto-Renewal & Structured Error Codes (`P0-3`, `P1-5`)
 
 ### Automatic Session Renewal (`P0-3`)
+
+Both features are off by default. The first section below applies only with
+`GFLOW_KEEPALIVE=1`, the second only with `GFLOW_AUTO_RECOVER=1`. Even during
+recovery, rotation requires `GFLOW_KEEPALIVE=1`. With recovery disabled,
+expired auth stops the operation immediately. Inspect MCP settings locally
+with `flow_scheduler_status`. See [session controls](../README.md#session-controls).
+
 1. **Proactive Background Keepalive**: `gflow-mcp` runs a background task every **9 minutes (`540s`)** calling `POST https://accounts.google.com/RotateCookies` to refresh short-lived `__Secure-1PSIDTS` / `SIDCC` cookies atomically (`0600`).
 2. **Reactive 3-Rung Self-Healing**: If a Google session expires while idle, `FlowClient` transparently attempts:
-   - **Rung 1**: Reload `storage_state.json` + `RotateCookies`
-   - **Rung 2**: Sync fresher sibling `~/.notebooklm/profiles/<profile>/storage_state.json` + `RotateCookies`
+   - **Rung 1**: Reload `storage_state.json` (rotation only when enabled)
+   - **Rung 2**: Sync fresher sibling `~/.notebooklm/profiles/<profile>/storage_state.json` (rotation only when enabled)
    - **Rung 3**: Open a visible browser using the persistent profile. No display means no browser recovery. A risk stop blocks automatic renewal and background keepalive.
 3. **Fail-Fast Signal & Non-Destructive Empirical Verification**:
    - If all renewal rungs fail (e.g. Google account credentials revoked), tools fail immediately (typically `< 4s`) with `error_code = "AUTH_EXPIRED"` (`retriable = false`) and `error.details.relogin_command = "gflow login"`, instructing the operator to run `gflow login` on server host.
@@ -388,7 +395,7 @@ Every structured error includes `charged` (`"no" | "maybe" | "yes"`) and `next_a
 
 | `error_code` | `retriable` | Exact Client / HTTP / gRPC / `PublicAitkError` (`_.pta`) Triggers | Recommended Caller Action |
 | --- | --- | --- | --- |
-| `AUTH_EXPIRED` | `false` | Google `ServiceLogin` redirect, HTTP `401`/`403`, or Boq gRPC `16` (`UNAUTHENTICATED`) after all 3 auto-renewal rungs fail | **Stop** pipeline immediately and notify operator to run `gflow login` on server host |
+| `AUTH_EXPIRED` | `false` | Google `ServiceLogin` redirect, HTTP `401`/`403`, or Boq gRPC `16` (`UNAUTHENTICATED`) when recovery is disabled or exhausted | **Stop** pipeline immediately and notify operator to run `gflow login` on server host |
 | `QUOTA_EXCEEDED` | `false` | Boq gRPC `8` (`RESOURCE_EXHAUSTED` non-rate), `PublicAitkError` codes `{2, 32, 34, 48, 57, 70, 71}` (`USER_QUOTA_REACHED`, `PER_MODEL_DAILY_QUOTA_REACHED*`, `WORKSPACE_ACCOUNT_QUOTA_REACHED`, `VERTEX_QUOTA_EXHAUSTED*`), or poll failure due to insufficient credits | **Stop** pipeline and notify operator to top up / check quota |
 | `INVALID_INPUT` | `false` | Unknown/unsupported `model` (`flow_generate_video`, `flow_extend_video`, `flow_generate_image`, `flow_upsample_video`), invalid `aspect_ratio`/`resolution`/`duration_seconds`/`count`, missing `project_id`, bad base64, unsupported image magic bytes or size (`> 15 MiB` inline / `> 20 MiB` URL), HTTP `400`, Boq gRPC `3` (`INVALID_ARGUMENT`), or `PublicAitkError` safety/policy/input codes (`{1, 7, 8, 11, 12, 14..26, 29..31, 33, 36, 39..41, 43..47, 52, 53, 55, 56, 59..69, 73..75}`) | Fix model/parameters/prompt before retrying |
 | `RISK_CHALLENGED` | `false` | `PublicAitkError` codes `{49, 50, 76}` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC`, `PUBLIC_ERROR_USER_BANNED`) or upstream unusual-activity block | Stop. Check local status and alert the operator. No automatic retry, expiry or profile switch. |
@@ -421,6 +428,13 @@ and the latest 20 attempt summaries and 20 non-balance events.
   `custom`. Polls update the same attempt via hashed output IDs. Attempts are
   grouped by start time. Latency includes time until completion is observed.
   Completion rate counts completed / (completed + partial + failed + rejected). Running and uncertain attempts remain separate.
+- `request_httpx_*` records Flow SDK sends (including redirect hops), rotation
+  and verification. `request_browser_*` records explicit login, verification,
+  navigation and guarded fetch attempts. Browser subresources, internal browser
+  redirects, SDK-internal page scripts and external input URL imports are outside
+  this trace. Only fixed categories and timestamps are added, never URLs, headers,
+  prompts, payloads or account identifiers. `recent_events` shows the last 20
+  non-balance events. History may be incomplete if stats are disabled or busy.
 - Events track retries, explicit resolutions, reuse, session recovery, cooldowns
   and pauses separately from attempt reasons. They can describe the same incident.
   Advice is historical. Consult current scheduler and job state before acting.

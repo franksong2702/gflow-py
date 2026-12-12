@@ -91,6 +91,8 @@ def test_allowlisted_risk_codes_and_no_duplicate_event(monkeypatch, code):
 
 
 async def test_paused_keepalive_never_opens_session(monkeypatch, tmp_path):
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
+    monkeypatch.setenv("GFLOW_AUTO_RECOVER", "1")
     factory = MagicMock(side_effect=AssertionError("unexpected session"))
     manager = _ClientManager(factory, profile="work", keepalive_interval=60)
     PauseStore("work").record("risk")
@@ -153,6 +155,8 @@ async def test_headless_and_missing_display_fail_before_launch(tmp_path, monkeyp
 
 @pytest.mark.parametrize("route", ["disk", "rotation", "browser"])
 async def test_recovery_paths_are_explicit(monkeypatch, tmp_path, route):
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
+    monkeypatch.setenv("GFLOW_AUTO_RECOVER", "1")
     monkeypatch.setenv("GFLOW_STATS", "1")
     monkeypatch.setenv("GFLOW_DISABLE_SIBLING_AUTH_SYNC", "1")
     monkeypatch.delenv("GFLOW_DISABLE_HEADLESS_REAUTH", raising=False)
@@ -193,6 +197,7 @@ def test_cli_headless_rejected_before_client_bootstrap():
 
 
 async def test_sibling_recovery_route(monkeypatch, tmp_path):
+    monkeypatch.setenv("GFLOW_AUTO_RECOVER", "1")
     from pathlib import Path
 
     monkeypatch.setenv("GFLOW_STATS", "1")

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import click
 
+from .._session_policy import auto_recover_enabled, keepalive_enabled
 from .._stats import event, report
 from .._mcp_pause import PAUSES, PauseStore, pause_state
 from ..paths import (
@@ -148,6 +149,7 @@ def cmd_mcp_status(state: CliState) -> None:
     reason, failed = pause_state(PauseStore(profile))
     if state.as_json:
         _emit_json({"profile": profile, "paused_reason": reason, "pause_storage_error": failed,
+                    "cli_session_policy": {"keepalive": keepalive_enabled(), "auto_recover": auto_recover_enabled()},
                     "automatic_resume": False, "provider_status": "unknown"})
     else:
         click.echo(f"{profile}: {reason or 'No local pause'}. No automatic resume. Provider status unknown.")

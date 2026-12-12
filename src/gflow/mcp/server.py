@@ -23,9 +23,11 @@ from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 
 from .._mcp_pause import check_profile, persist_risk
+from .._session_policy import auto_recover_enabled, keepalive_enabled
 from .._stats import event
 from ..auth import (
     DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+    _session_version,
     get_auth_expired_cooldown_remaining,
     get_rotation_cooldown_remaining,
 )
@@ -34,9 +36,9 @@ from ..client import (
     MAX_VIDEO_UPLOAD_BYTES,
     FlowClient,
 )
-from ..exceptions import ERR_UPSTREAM_ERROR, GFlowError, ValidationError
+from ..exceptions import AuthError, ERR_UPSTREAM_ERROR, GFlowError, ValidationError
 from ..media_probe import detect_video_mime
-from ..paths import get_active_profile, load_context
+from ..paths import get_active_profile, get_storage_state_path, load_context
 from ..types import MediaItem
 from ._filelink import FileTransferConfig
 from ._jobs import JobStore
@@ -127,9 +129,8 @@ SERVER_INSTRUCTIONS = (
     "On risk or quota stops, ask the operator for help. Never resubmit a job after a poll error. "
     "Generation soft-wait covers polling only (default 25s, max 35s). If the response was lost, poll by key "
     "and check project media or exports before resubmitting. Missing records can mean duplicate charges on retry.\n"
-    "4. Session Auto-Renewal & Errors: Outside risk pauses, background keepalive rotates Google cookies via `RotateCookies` every "
-    "9 minutes (540s) with 3-rung reactive recovery; if unrecoverable, tools fail fast with `AUTH_EXPIRED` "
-    "instructing the operator to run `gflow login` on the server host (verifiable via `flow_account_usage(profile='expired-test')`). "
+    "4. Background rotation and reactive recovery are independent opt-ins, both off by default. "
+    "On AUTH_EXPIRED stop and ask the operator to run gflow login. "
     "All tool failures return structured JSON with `error_code` in "
     "{`AUTH_EXPIRED`, `QUOTA_EXCEEDED`, `INVALID_INPUT`, `RATE_LIMITED`, `RISK_CHALLENGED`, `UPSTREAM_ERROR`, `NOT_FOUND`}. "
     "On `RISK_CHALLENGED` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY` / `USER_BANNED`, `retriable=false`), STOP automated retries immediately.\n"
@@ -288,10 +289,13 @@ class _ClientManager:
         *,
         keepalive_interval: float = 0.0,
         profile: str | None = None,
+        storage_path: Path | None = None,
     ) -> None:
+        self._storage_path = storage_path
+        self._version: tuple[int, int, int, int] | None = None
         self._profile = profile
         self._factory = factory
-        self._keepalive_interval = keepalive_interval
+        self._keepalive_interval = keepalive_interval if keepalive_enabled() else 0.0
         self._client: FlowClient | None = None
         self._lock = asyncio.Lock()
         self._keepalive_task: asyncio.Task[None] | None = None
@@ -300,17 +304,27 @@ class _ClientManager:
         self._last_success_ts: float | None = None
         self._attempt_count: int = 0
         self._success_count: int = 0
-        self._last_status: str = "idle" if keepalive_interval <= 0 else "starting"
+        self._last_status: str = "idle" if self._keepalive_interval <= 0 else "starting"
 
     async def get(self) -> FlowClient:
         async with self._lock:
+            # Only observe the operator's file on demand. Never replay a failed call.
+            version = None
+            if self._storage_path is not None and not auto_recover_enabled():
+                version = _session_version(self._storage_path)
+                if self._client is not None and version != self._version:
+                    stale, self._client = self._client, None
+                    await stale.close()
             if self._client is None:
                 client = self._factory()
                 await client.__aenter__()
                 self._client = client
+                self._version = version
             return self._client
 
     async def _run_single_rotation(self) -> None:
+        if not keepalive_enabled():
+            return
         if self._profile:
             try:
                 check_profile(self._profile)
@@ -321,32 +335,39 @@ class _ClientManager:
         self._last_attempt_ts = time.time()
         try:
             client = await self.get()
-            if hasattr(client, "keepalive_rotate"):
-                ok = await client.keepalive_rotate()
-                if ok:
-                    self._success_count += 1
-                    self._last_success_ts = time.time()
-                    self._last_status = "ok"
-                elif (
-                    hasattr(client, "_storage_state_path")
-                    and get_auth_expired_cooldown_remaining(client._storage_state_path) > 0
-                ):
-                    self._last_status = "auth_expired_backoff"
-                elif (
-                    hasattr(client, "_storage_state_path")
-                    and get_rotation_cooldown_remaining(client._storage_state_path) > 0
-                ):
-                    self._last_status = "rate_limited_backoff"
-                else:
-                    self._last_status = "skipped_or_noop"
-            else:
-                self._last_status = "unsupported_mock"
+            await self._rotate_client(client)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if isinstance(exc, AuthError) and not auto_recover_enabled():
+                self._last_status = "auth_expired"
+                self._keepalive_interval = 0.0
+                return
             self._last_status = f"error: {type(exc).__name__}"
             if isinstance(exc, GFlowError):
                 persist_risk(self._profile, exc)
+
+    async def _rotate_client(self, client: FlowClient) -> None:
+        if hasattr(client, "keepalive_rotate"):
+            ok = await client.keepalive_rotate()
+            if ok:
+                self._success_count += 1
+                self._last_success_ts = time.time()
+                self._last_status = "ok"
+            elif (
+                hasattr(client, "_storage_state_path")
+                and get_auth_expired_cooldown_remaining(client._storage_state_path) > 0
+            ):
+                self._last_status = "auth_expired_backoff"
+            elif (
+                hasattr(client, "_storage_state_path")
+                and get_rotation_cooldown_remaining(client._storage_state_path) > 0
+            ):
+                self._last_status = "rate_limited_backoff"
+            else:
+                self._last_status = "skipped_or_noop"
+        else:
+            self._last_status = "unsupported_mock"
 
     def renewal_telemetry(self) -> dict[str, Any]:
         cooldown = 0.0
@@ -360,11 +381,8 @@ class _ClientManager:
         return {
             "enabled": self._keepalive_interval > 0,
             "interval_seconds": int(self._keepalive_interval),
-            "mechanism": (
-                "Proactive POST https://accounts.google.com/RotateCookies every 540s (9m) "
-                "+ 3-rung reactive recovery (disk RotateCookies -> sibling ~/.notebooklm sync -> "
-                "headed browser_profile recovery); raises AUTH_EXPIRED if all fail."
-            ),
+            "auto_recover": auto_recover_enabled(),
+            "mechanism": "RotateCookies" if self._keepalive_interval > 0 else "disabled",
             "on_failure_error_code": "AUTH_EXPIRED",
             "on_failure_operator_action": "Run 'gflow login' on the server host",
             "started_at": self._started_at,
@@ -386,7 +404,7 @@ class _ClientManager:
 
         async def _loop() -> None:
             await self._run_single_rotation()
-            while True:
+            while self._keepalive_interval > 0:
                 jittered = self._keepalive_interval * random.uniform(0.9, 1.1)
                 cooldown = 0.0
                 if self._client is not None and hasattr(self._client, "_storage_state_path"):
@@ -466,7 +484,10 @@ def create_server(
         return client
 
     factory = client_factory or default_client
-    manager = _ClientManager(factory, keepalive_interval=effective_keepalive, profile=resolved_profile)
+    manager = _ClientManager(
+        factory, keepalive_interval=effective_keepalive, profile=resolved_profile,
+        storage_path=get_storage_state_path(resolved_profile) if client_factory is None else None,
+    )
     # The packaged entrypoint already holds the lease and passes its store.
     # Embedded servers using the default store must also protect initial pruning.
     with server_lease() if job_store is None else nullcontext():

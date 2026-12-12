@@ -34,7 +34,7 @@ def register(ctx: ToolContext) -> None:
     @structured_tool
     async def flow_scheduler_status() -> dict[str, Any]:
         """Inspect local generation capacity, cooldown and pending job IDs without contacting Flow."""
-        return ctx.scheduler.status()
+        return {**ctx.scheduler.status(), "session_renewal": manager.renewal_telemetry()}
 
     @mcp.tool()
     @structured_tool

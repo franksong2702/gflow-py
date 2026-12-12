@@ -482,6 +482,7 @@ class RecaptchaTokenProvider:
 
     async def _navigate_and_wait_gre(self, target_url: str) -> None:
         assert self._page is not None
+        event(self._profile, "request_browser_navigation")
         await self._page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
 
         if self._is_unauthenticated_url(self._page.url):
@@ -676,6 +677,7 @@ class RecaptchaTokenProvider:
                     )
                     self._check_risk_stop()
                     # From here a lost reply can hide a successful, billable submission.
+                    event(self._profile, "request_browser_guarded")
                     dispatched = True
                     resp = await page.evaluate(
                         """async ({ url, body }) => {
