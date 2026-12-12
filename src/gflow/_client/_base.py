@@ -75,6 +75,9 @@ class ClientBase:
         ) -> Any:
             ...
 
+        async def _edit_tier(self) -> int | None:
+            ...
+
         async def _enforce_credit_budget(
             self,
             model_key: str,
@@ -82,6 +85,7 @@ class ClientBase:
             count: int = 1,
             max_credits: int | None = None,
             known_unit_cost: int | None = None,
+            kind: str | None = None,
         ) -> None:
             ...
 

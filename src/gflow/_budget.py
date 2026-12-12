@@ -45,17 +45,16 @@ def estimate_credits_from_catalog(
     that exact tier quote; otherwise conservatively falls back to the highest quoted tier
     cost so budget enforcement errs on the side of protecting user credits.
     """
-    n = max(1, int(count))
+    # Repeated keys must not make a cap depend on the catalog's ordering.
+    prices: list[int] = []
     for variant in models:
-        if variant.key == model_key:
-            if not variant.credits_by_tier:
-                return None
-            if service_tier is not None and service_tier in variant.credits_by_tier:
-                unit_cost = int(variant.credits_by_tier[service_tier])
-            else:
-                unit_cost = int(max(variant.credits_by_tier.values()))
-            return unit_cost * n
-    return None
+        if variant.key != model_key:
+            continue
+        quotes = variant.credits_by_tier
+        if not quotes or any(price < 0 for price in quotes.values()):
+            return None
+        prices.append(quotes[service_tier] if service_tier is not None and service_tier in quotes else max(quotes.values()))
+    return max(prices) * max(1, int(count)) if prices else None
 
 
 def enforce_credit_cap(

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 
+from ..capabilities import catalog_status
 from .._budget import (
     enforce_credit_cap,
     estimate_credits_from_catalog,
@@ -18,7 +20,7 @@ from .._proto import (
 )
 
 from ..exceptions import (
-    AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError,
+    AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError, RpcError, ValidationError,
 )
 from ..types import (
     AccountCredits,
@@ -30,7 +32,23 @@ from ..types import (
 from ._base import ClientBase
 
 
+_CATALOG_TTL = 300.0
+
+
+def _dispatch_models(models: list[ModelVariant] | None, kind: str, key: str) -> list[ModelVariant]:
+    matches = [m for m in models or [] if m.kind == kind and m.key == key]
+    status = catalog_status({m.enabled for m in matches})
+    if status in ("not_listed", "disabled"):
+        raise ValidationError(
+            f"Cannot submit {kind} model {key!r} (catalog status {status}). "
+            "Check account capabilities for this mode and duration before choosing a model.",
+            details={"model_key": key, "kind": kind, "catalog_status": status},
+        )
+    return matches
+
+
 class _AccountMixin(ClientBase):
+    _catalog_expires: float | None = None
     # ── Account & Model Catalog ──────────────────────────────────────────────
 
     async def whoami(self) -> UserAccount:
@@ -46,29 +64,42 @@ class _AccountMixin(ClientBase):
         return credits
 
     async def list_models(self, kind: str | None = None) -> list[ModelVariant]:
+        # A failed explicit refresh must not authorize a later call from stale data.
+        self._catalog_expires = 0.0
+        if self._cached_models is not None:
+            self._cached_service_tier = None
         raw = await self._rpc.call(RPC_MODELS, [])
         models = parse_models(raw)
         by_kind: dict[str, set[str]] = {}
         for m in models:
             by_kind.setdefault(m.kind, set()).add(m.key)
         self._cached_model_keys = by_kind
-        self._cached_models = models
+        self._cached_models = list(models)
+        self._catalog_expires = time.monotonic() + _CATALOG_TTL
         if kind:
             low = kind.strip().lower()
             models = [m for m in models if m.kind == low]
         return models
 
     async def _get_valid_model_keys(self, kind: str) -> set[str] | None:
-        if self._cached_model_keys is None:
+        if self._cached_model_keys is None or (
+            self._catalog_expires is not None and time.monotonic() >= self._catalog_expires
+        ):
             try:
                 await self.list_models()
-            except (AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError):
-                raise
-            except Exception:
-                return None
-        if self._cached_model_keys is None:
-            return None
-        return self._cached_model_keys.get(kind)
+            except RpcError as exc:
+                # Only the read failed. No render needs reconciliation.
+                raise RpcError("Cannot verify the model catalog. Refresh it before submitting.",
+                               rpc_id=RPC_MODELS, charged="no", next_action="retry") from exc
+        return (self._cached_model_keys or {}).get(kind)
+
+    async def _edit_tier(self) -> int | None:
+        if self._cached_service_tier is None:
+            try:
+                await self.get_credits()
+            except RpcError as exc:
+                raise RpcError("Cannot verify the editing tier.", rpc_id=RPC_CREDITS, charged="no") from exc
+        return self._cached_service_tier
 
     async def _enforce_credit_budget(
         self,
@@ -77,8 +108,10 @@ class _AccountMixin(ClientBase):
         count: int = 1,
         max_credits: int | None = None,
         known_unit_cost: int | None = None,
+        kind: str | None = None,
     ) -> None:
         """Abort before launching browser / minting tokens if estimated spend exceeds max_credits."""
+        matches = _dispatch_models(self._cached_models, kind, model_key) if kind else None
         cap = resolve_max_credits(max_credits)
         if cap is None:
             return
@@ -106,7 +139,7 @@ class _AccountMixin(ClientBase):
             except Exception:
                 pass
         estimated = estimate_credits_from_catalog(
-            self._cached_models or [],
+            matches if matches is not None else self._cached_models or [],
             model_key,
             service_tier=self._cached_service_tier,
             count=count,

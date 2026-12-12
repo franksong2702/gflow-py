@@ -72,7 +72,7 @@ class _VideoMixin(ClientBase):
             n_references=len(references or []),
             valid_keys=valid_vid_keys,
         )
-        await self._enforce_credit_budget(plan.model_key, count=count, max_credits=max_credits)
+        await self._enforce_credit_budget(plan.model_key, kind="video", count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         start_id = await self._ensure_media_id(pid, start_frame) if start_frame else None
@@ -145,7 +145,7 @@ class _VideoMixin(ClientBase):
             n_references=len(references or []),
             valid_keys=valid_vid_keys,
         )
-        await self._enforce_credit_budget(plan.model_key, count=1, max_credits=max_credits)
+        await self._enforce_credit_budget(plan.model_key, kind="video", count=1, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         resolved_vid_id = await self._ensure_video_media_id(pid, video_media_id)
@@ -205,6 +205,8 @@ class _VideoMixin(ClientBase):
         When ``aspect_ratio`` is omitted, the source clip's orientation is preserved automatically.
         """
         valid_vid_keys = await self._get_valid_model_keys("video")
+        # Keep the same tier for validation, budgeting and the eventual request builder.
+        edit_tier = await self._edit_tier()
         resolved_key = check_edit_request(
             model,
             prompt=prompt,
@@ -215,10 +217,10 @@ class _VideoMixin(ClientBase):
             n_references=len(references or []),
             start_time_seconds=start_time_seconds,
             end_time_seconds=end_time_seconds,
-            service_tier=self._cached_service_tier,
+            service_tier=edit_tier,
             valid_keys=valid_vid_keys,
         )
-        await self._enforce_credit_budget(resolved_key, count=count, max_credits=max_credits)
+        await self._enforce_credit_budget(resolved_key, kind="video", count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         src_str = str(video).strip()
@@ -315,7 +317,7 @@ class _VideoMixin(ClientBase):
                 reference_media_ids=ref_ids if ref_ids else None,
                 recaptcha_token=tok,
                 seed=seed,
-                service_tier=self._cached_service_tier,
+                service_tier=edit_tier,
                 valid_video_model_keys=valid_vid_keys,
             )
             expected_uuids = uuids
@@ -367,7 +369,7 @@ class _VideoMixin(ClientBase):
             extra_valid_keys=valid_vid_keys,
         )
         resolve_video_resolution(target)
-        await self._enforce_credit_budget(resolved_key, count=1, max_credits=max_credits)
+        await self._enforce_credit_budget(resolved_key, kind="video", count=1, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         expected_uuids: list[str] = []
