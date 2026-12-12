@@ -85,7 +85,8 @@ async def test_read_risk_persists_and_stops_later_mcp_write(client):
 async def test_video_metadata_auth_failure_stops_before_submit(client, op):
     client._get_valid_model_keys = AsyncMock(return_value=None)
     client._enforce_credit_budget = AsyncMock()
-    client._cached_service_tier = None
+    client._cached_service_tier = 1
+    client._edit_tier = AsyncMock(return_value=1)  # Isolate metadata auth from the tier read in #95.
     client.get_media.side_effect = AuthError("expired")
     client._call_guarded = AsyncMock(return_value=[])
     with pytest.raises(AuthError):
@@ -93,6 +94,7 @@ async def test_video_metadata_auth_failure_stops_before_submit(client, op):
             await FlowClient.edit_video(client, "project", "movie", "rain", wait=False, allow_local_paths=False)
         else:
             await FlowClient.upsample_video(client, "project", "movie", wait=False)
+    client.get_media.assert_awaited_once()
     client._call_guarded.assert_not_called()
 
 
