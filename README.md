@@ -122,7 +122,7 @@ gflow list
 gflow create "Cyberpunk Short Film" --use
 
 # Generate a Nano Banana 3 keyframe image (default model='3')
-gflow generate image "Neon-lit rainy alley in Neo-Tokyo, anamorphic 35mm" --aspect 16:9 -o start.jpg
+gflow generate image "Neon-lit rainy alley in Neo-Tokyo, anamorphic 35mm" --aspect 16:9 -d -o start.jpg
 
 # Synchronously upscale an image to 2K (0 Veo credits) or 4K via SPrCad
 gflow upscale-image <image_media_id> --scale 2k -o start_2k.jpg
@@ -135,7 +135,7 @@ gflow models
 
 # Generate an 8s Veo 3.1 video starting from an image or media_id
 gflow generate video "Camera dollies forward through steam as neon signs flicker" \
-  --model fast --start-frame start.jpg --wait -o shot1.mp4
+  --model fast --start-frame start.jpg --wait -d -o shot1.mp4
 
 # Extract the final frame at 7.8s to chain Shot 2 seamlessly
 gflow frame-save <shot1_media_id> --at 7.8
@@ -154,7 +154,7 @@ gflow edit ./my_footage.mp4 "Shift lighting to warm golden hour sunset, smooth s
   --model omni --wait -d -o my_footage_edited.mp4
 
 # Upsample a clip to 1080p or 4K
-gflow upsample <shot1_media_id> --target 1080p --wait -o shot1_1080p.mp4
+gflow upsample <shot1_media_id> --target 1080p --wait -d -o shot1_1080p.mp4
 
 # Assemble & export a multi-clip stitched MP4 in Scene Builder
 gflow scene create "Main Cut" --aspect 16:9 --clip <shot1_media_id> --clip <shot2_media_id>
@@ -163,11 +163,15 @@ gflow scene reorder <scene_id> --from-index 1 --to-index 0
 gflow scene export <scene_id> -o final_cut.mp4
 ```
 
+For generation, editing, extension and upsampling, use `-d` to download. With `-n 3 -d -o shot.jpg`, the first result uses `shot.jpg` and the others use `shot_2.jpg` and `shot_3.jpg`. Pass an existing directory for automatic media names. JSON results include each downloaded item's `saved_path`.
+
 Every command supports `--json` for deterministic agent parsing, `-p / --profile <name>` and `-P / --project <id>` for stateless scripting, `--headed / --headless` (or `GFLOW_HEADED=1/0`) to control visible vs. headless Chrome (**headed by default on desktop hosts** — macOS, Windows, and Linux with `DISPLAY`/`WAYLAND_DISPLAY` — so real-Keychain/DPAPI `browser_profile/` cookies decrypt cleanly and avoid headless `RISK_CHALLENGED`; falls back to headless on display-less Linux servers), `--max-credits <N>` (or `GFLOW_MAX_CREDITS=<N>`) to abort before submitting if estimated Flow credit cost exceeds budget, and `--browser-engine patchright` (or `GFLOW_BROWSER_ENGINE=patchright`, installable via `pip install 'gflow-py[patchright]'`) as an opt-in patched browser engine that avoids CDP `Runtime.enable` leaks on strict proxy lines. Mutations automatically reuse each profile's persistent `browser_profile/` directory under a cross-process advisory lease (`GFLOW_LEASE_WAIT_SECONDS` to wait on contention; fails fast by default; `GFLOW_BROWSER_IDLE_SECONDS=0` by default keeps the warm window open, or set `>0` to auto-close and release the lease after inactivity) and refuse silent downgrade to bundled Chromium unless `GFLOW_ALLOW_BUNDLED_CHROMIUM=1` is set (set `GFLOW_PERSISTENT_PROFILE=0` to force an ephemeral context). Mounted `gflow-mcp` generation tools also enforce a local token-bucket rate limiter (`GFLOW_MCP_RATE_LIMIT_CAPACITY=8`, `GFLOW_MCP_RATE_LIMIT_REFILL_SECONDS=20`; set capacity to `0` to disable) to prevent WAF burst triggers.
 
 > **Automated Protocol & Changelog Monitoring**: `.github/workflows/flow-watch.yml` runs daily with zero cookies and zero credits (`scripts/ci/rpc_drift.py` verifies all Boq RPC IDs against `flow.google.com`'s public JS bundles, and `scripts/ci/flow_changelog_watch.py` opens one deduplicated issue per new Flow changelog entry).
 
 ### 3. Single-Session Batching (`gflow batch`) & Safe Multi-Batch Pacing
+
+Batch `generate_image` and `generate_video` use the same numbering for a file output. With `--resume`, all requested files must be nonempty to skip the step. A partial set stops the batch before resubmission. Restore missing files or set `"skip_existing": false` on that step to regenerate the set (which can cost credits).
 
 For multi-shot storyboards, bundle uploads, chained keyframes, and start+end videos into **one warm browser session** via `gflow batch` (supports `"$step_id"` and `"$prev"` variable substitution in `base_image`, `start_frame`, `end_frame`, `refs`, and `video_media_id`, or `-` for stdin):
 

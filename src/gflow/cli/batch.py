@@ -21,6 +21,7 @@ from ..paths import (
 
 
 from ._common import CliState, _emit_json, _run, cli, console
+from ._downloads import output_file_at, serialize_results
 
 
 # ── Single-Session Batch Pipeline Command ────────────────────────────────────
@@ -52,6 +53,29 @@ def _batch_file_sig(path_like: str | Path) -> str | None:
         return f"{p.resolve()}:{st.st_size}:{st.st_mtime_ns}"
     except OSError:
         return None
+
+
+def _generation_count(step: dict[str, Any]) -> int:
+    try:
+        count = int(step.get("count", 1))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValidationError("Batch generation count must be between 1 and 4.") from exc
+    if not 1 <= count <= 4:
+        raise ValidationError("Batch generation count must be between 1 and 4.")
+    return count
+
+
+def _has_complete_output(path: Path, count: int) -> bool:
+    if path.is_dir():
+        return False
+    paths = [output_file_at(path, i) for i in range(1, count + 1)]
+    complete = [p.is_file() and p.stat().st_size > 0 for p in paths]
+    if any(complete) and not all(complete):
+        raise ValidationError(
+            f"Only {sum(complete)} of {count} outputs found for {path}. "
+            "Restore the missing files or set skip_existing=false on this step to regenerate all outputs."
+        )
+    return all(complete)
 
 
 @cli.command("batch")
@@ -167,7 +191,8 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                 )
 
                 try:
-                    # 1. Resume check for generation/edit steps with an existing non-empty output file
+                    count = _generation_count(step) if op in ("generate_image", "generate_video") else 1
+                    # 1. Resume generation/edit steps only when every output is present.
                     if should_try_skip and op in (
                         "generate_image",
                         "generate_video",
@@ -179,7 +204,7 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                         out_raw = step.get("output")
                         if isinstance(out_raw, str) and out_raw.strip():
                             out_file = Path(out_raw).expanduser()
-                            if out_file.is_file() and out_file.stat().st_size > 0:
+                            if _has_complete_output(out_file, count):
                                 cached_rec = scope_bucket.get(skey)
                                 cached_mid = (
                                     str(cached_rec["media_id"])
@@ -314,19 +339,15 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                             str(step.get("prompt") or ""),
                             model=str(step.get("model") or "3"),
                             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
-                            count=int(step.get("count", 1)),
+                            count=count,
                             references=refs_resolved,
                             base_image=base_resolved,
                             seed=step.get("seed"),
                             wait=bool(step.get("wait", True)),
                         )
-                        out_items: list[dict[str, Any]] = []
-                        for it in items:
-                            d = it.to_dict()
-                            if step.get("download") and it.download_url:
-                                saved = await client.download_media(it, output_path=step.get("output"))
-                                d["saved_path"] = str(saved)
-                            out_items.append(d)
+                        out_items = await serialize_results(
+                            client, items, download=bool(step.get("download")), output=step.get("output")
+                        )
                         produced_id = items[0].id if items else None
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
                         if produced_id:
@@ -343,7 +364,7 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
                             resolution=str(step.get("resolution") or "720p"),
                             duration_seconds=int(step.get("duration") or step.get("duration_seconds") or 8),
-                            count=int(step.get("count", 1)),
+                            count=count,
                             start_frame=sf,
                             end_frame=ef,
                             references=refs_resolved,
@@ -351,13 +372,9 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                             seed=step.get("seed"),
                             wait=bool(step.get("wait", True)),
                         )
-                        out_items = []
-                        for it in items:
-                            d = it.to_dict()
-                            if step.get("download") and it.download_url:
-                                saved = await client.download_media(it, output_path=step.get("output"))
-                                d["saved_path"] = str(saved)
-                            out_items.append(d)
+                        out_items = await serialize_results(
+                            client, items, download=bool(step.get("download")), output=step.get("output")
+                        )
                         produced_id = items[0].id if items else None
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
                         if produced_id:
@@ -388,13 +405,9 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                             references=refs_resolved,
                             wait=bool(step.get("wait", True)),
                         )
-                        out_items = []
-                        for it in items:
-                            d = it.to_dict()
-                            if step.get("download") and it.download_url:
-                                saved = await client.download_media(it, output_path=step.get("output"))
-                                d["saved_path"] = str(saved)
-                            out_items.append(d)
+                        out_items = await serialize_results(
+                            client, items, download=bool(step.get("download")), output=step.get("output")
+                        )
                         produced_id = items[0].id if items else None
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
                         if produced_id:
@@ -418,13 +431,9 @@ def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: 
                             seed=step.get("seed"),
                             wait=bool(step.get("wait", True)),
                         )
-                        out_items = []
-                        for it in items:
-                            d = it.to_dict()
-                            if step.get("download") and it.download_url:
-                                saved = await client.download_media(it, output_path=step.get("output"))
-                                d["saved_path"] = str(saved)
-                            out_items.append(d)
+                        out_items = await serialize_results(
+                            client, items, download=bool(step.get("download")), output=step.get("output")
+                        )
                         produced_id = items[0].id if items else None
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
                         if produced_id:
