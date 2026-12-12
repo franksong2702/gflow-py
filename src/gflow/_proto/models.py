@@ -367,6 +367,8 @@ def resolve_video_model_key(
 
     if mode == "EXTEND_VIDEO":
         if tier == "lite":
+            # Google lists "Extend videos" under "Unsupported features in Veo 3.1 - Lite":
+            # https://support.google.com/flow/answer/16352836 (checked 2026-12-11).
             raise ValidationError("Veo Lite does not support extension. Choose model='omni'.")
         if tier == "quality":
             return ("veo_3_1_extend_portrait" if is_portrait else "veo_3_1_extend_landscape"), False
