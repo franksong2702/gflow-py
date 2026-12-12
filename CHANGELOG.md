@@ -9,8 +9,34 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (video): unsupported inputs are now rejected instead of silently dropped** (#47).
+  - Veo aliases (`fast`, `quality`, `lite`) only accept the default `duration_seconds=8`.
+    A 4 or 6 s request used to be sent as 8 s without warning. *Migration:* omit the
+    duration, or use `model="omni"` for 3–10 s (frames / extend) or 3–15 s clips. This is a
+    client restriction: Google lists 4/6/8 s for Lite, but the request mapping isn't verified yet.
+  - Veo Lite extension is rejected, because Google lists "Extend videos" as unsupported
+    for Veo 3.1 Lite. *Migration:* extend with `model="omni"`.
+  - Start/end frames and reference images can't be combined (references used to be
+    dropped silently), and an end frame requires a start frame.
+  - MCP `flow_generate_video`: when `duration_seconds` is omitted it now defaults to 4 s on
+    Omni and 8 s on Veo (it was 4 s for every model).
+  - Batch: `duration` must be a positive integer; `0`, `null` and fractional values are
+    errors instead of falling back to 8.
+- Submissions whose response is lost after dispatch are no longer re-sent automatically.
+  They fail with `charged: "maybe"`, `next_action: "reconcile"` (exit code 8); check the
+  project's media before submitting again (#46).
+
 ### Fixed
 
+- Polling: a thumbnail or preview no longer counts as a finished result. `download_url` is
+  only set for completed media (videos need the video URL), so jobs aren't reported
+  `completed` and previews aren't downloaded as final outputs. MCP waits for every requested
+  ID (#45).
+- Polling: auth, quota, rate-limit and risk errors from the per-item detail request stop
+  the poll immediately instead of being reported as "running"; each ID is fetched at most
+  once per poll round (#45).
 - MCP: a submission that failed with an unknown outcome (`next_action: "reconcile"` or
   `charged: "yes"`) no longer frees its `idempotency_key`. Retrying with the same key used to
   submit the paid request again; it now returns the same `reconcile` error, and
