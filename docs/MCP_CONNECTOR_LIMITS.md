@@ -398,6 +398,17 @@ Every structured error includes `charged` (`"no" | "maybe" | "yes"`) and `next_a
 
 ## Local usage reports
 
+### Batch outcomes
+
+Read `gflow --json stats --period week` or `flow_stats` locally. Generation attempts and workflows have different denominators.
+
+- `workflows.cli` counts each execution after argument handling, including a resumed invocation. Dry runs are excluded. A returned command can skip work or use `wait=false`. A stopped command can have completed earlier steps. A started command with no final observation may have been interrupted.
+- `workflows.mcp` counts one logical plan per profile, project and batch key. Polls, retries, restarts and edits update that plan. Counts belong to the first observed day or week. The latest checkpoint can therefore change an earlier report. States include plans first seen mid-run. Both rates exclude those plans (`missing_start`) and are null without observed starts.
+- Completion divides completed plans by observed starts, including cancelled, unresolved and active plans in the denominator. The unassisted proxy counts only completed plans still on revision 1. Explicit resolution, edits and cancellation advance the revision. Ordinary resume does not. A person can resume a plan and an agent can resolve one. The proxy cannot establish who intervened.
+- Local storage adds a random CLI execution ID or a digest of the MCP plan identity and numeric flags, revision and state. No prompts, raw keys or project IDs are added. The first write upgrades the database. Old reports do not reconstruct historical workflows. The same 90-day retention and best-effort writer apply. Check for dropped or pending writes before interpreting a small sample.
+
+### Attempt history
+
 Use `flow_stats(period="day", offset=0)` or `gflow --json stats --period day`.
 Reports are on demand, using the host's local calendar. Weeks start Monday.
 Offsets 0–11 select the current or previous periods. Times in records are Unix

@@ -5,12 +5,13 @@ from __future__ import annotations
 from contextlib import AsyncExitStack
 import json
 import sys
+from uuid import uuid4
 from pathlib import Path
 from typing import Any
 
 import click
 
-from .._stats import event
+from .._stats import event, workflow
 from ..client import FlowClient
 from .._validate import check_image_options, check_image_references
 from .._budget import resolve_max_credits
@@ -545,7 +546,15 @@ def cmd_batch(
             "results": step_results,
         }
 
-    result = _run(_do())
+    profile = get_active_profile(state.profile)
+    run_id = uuid4().hex
+    workflow(profile, run_id, "cli", "started", start=True)
+    try:
+        result = _run(_do())
+    except BaseException:
+        workflow(profile, run_id, "cli", "stopped")
+        raise
+    workflow(profile, run_id, "cli", "returned", reused=bool(result["skipped_count"]))
     if state.as_json:
         _emit_json(result)
         return
