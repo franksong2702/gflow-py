@@ -167,3 +167,49 @@ async def test_rotation_rejection_is_logged_without_repair(tmp_path, monkeypatch
         assert _stats.report("test")["events"] == {"request_httpx_rotate": 1}
     finally:
         await client.close()
+
+
+async def test_mcp_picks_up_manual_login_on_next_call(tmp_path, monkeypatch):
+    from fastmcp.exceptions import ToolError
+
+    path = tmp_path / "login.json"
+    monkeypatch.setenv("GFLOW_STORAGE_STATE", str(path))
+
+    def login(value):
+        replacement = tmp_path / "new.json"
+        replacement.write_text(json.dumps({"cookies": [
+            {"name": name, "value": value, "domain": ".google.com", "path": "/"}
+            for name in auth.REQUIRED_AUTH_COOKIES
+        ]}))
+        replacement.replace(path)
+
+    login("old")
+    server = create_server(profile="test")
+    tool = await server.get_tool("flow_project_list")
+    seen = []
+
+    async def send(self, request):
+        fresh = "SID=new" in request.headers.get("cookie", "")
+        seen.append((request.method, fresh))
+        if request.method == "GET":
+            return httpx.Response(200, text='{"SNlM0e":"x","cfb2h":"b"}')
+        return httpx.Response(200 if fresh else 401, text="mock")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setattr(FlowHttpRpc, "_parse_batchexecute", staticmethod(lambda *_: []))
+    async with server._lifespan_manager():
+        with pytest.raises(ToolError, match="AUTH_EXPIRED"):
+            await tool.fn()
+        assert seen == [("GET", False), ("POST", False)]
+        path.unlink()
+        with pytest.raises(ToolError, match="AUTH_EXPIRED"):
+            await tool.fn()
+        assert len(seen) == 2
+        login("old")
+        with pytest.raises(ToolError, match="AUTH_EXPIRED"):
+            await tool.fn()
+        login("new")
+        assert (await tool.fn())["count"] == 0
+        assert (await tool.fn())["count"] == 0
+        assert seen[2:] == [("GET", False), ("POST", False),
+                            ("GET", True), ("POST", True), ("POST", True)]

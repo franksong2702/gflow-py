@@ -27,6 +27,7 @@ from .._session_policy import auto_recover_enabled, keepalive_enabled
 from .._stats import event
 from ..auth import (
     DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+    _session_version,
     get_auth_expired_cooldown_remaining,
     get_rotation_cooldown_remaining,
 )
@@ -37,7 +38,7 @@ from ..client import (
 )
 from ..exceptions import AuthError, ERR_UPSTREAM_ERROR, GFlowError, ValidationError
 from ..media_probe import detect_video_mime
-from ..paths import get_active_profile, load_context
+from ..paths import get_active_profile, get_storage_state_path, load_context
 from ..types import MediaItem
 from ._filelink import FileTransferConfig
 from ._jobs import JobStore
@@ -288,7 +289,10 @@ class _ClientManager:
         *,
         keepalive_interval: float = 0.0,
         profile: str | None = None,
+        storage_path: Path | None = None,
     ) -> None:
+        self._storage_path = storage_path
+        self._version: tuple[int, int, int, int] | None = None
         self._profile = profile
         self._factory = factory
         self._keepalive_interval = keepalive_interval if keepalive_enabled() else 0.0
@@ -304,10 +308,18 @@ class _ClientManager:
 
     async def get(self) -> FlowClient:
         async with self._lock:
+            # Only observe the operator's file on demand. Never replay a failed call.
+            version = None
+            if self._storage_path is not None and not auto_recover_enabled():
+                version = _session_version(self._storage_path)
+                if self._client is not None and version != self._version:
+                    stale, self._client = self._client, None
+                    await stale.close()
             if self._client is None:
                 client = self._factory()
                 await client.__aenter__()
                 self._client = client
+                self._version = version
             return self._client
 
     async def _run_single_rotation(self) -> None:
@@ -472,7 +484,10 @@ def create_server(
         return client
 
     factory = client_factory or default_client
-    manager = _ClientManager(factory, keepalive_interval=effective_keepalive, profile=resolved_profile)
+    manager = _ClientManager(
+        factory, keepalive_interval=effective_keepalive, profile=resolved_profile,
+        storage_path=get_storage_state_path(resolved_profile) if client_factory is None else None,
+    )
     # The packaged entrypoint already holds the lease and passes its store.
     # Embedded servers using the default store must also protect initial pruning.
     with server_lease() if job_store is None else nullcontext():

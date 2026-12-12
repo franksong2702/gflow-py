@@ -288,7 +288,9 @@ The equivalent MCP call is `flow_stats(period="week", offset=0)`. No session or 
 
 Both controls default to **0**. Set them separately in the CLI environment and
 in the MCP service environment before startup. Changing your shell does not
-change a running service. Neither setting clears an account pause.
+change a running service. With automatic recovery off, the next MCP session call
+picks up a new login file for the same profile without restarting the service.
+The failed operation is never replayed automatically. Neither setting clears an account pause.
 
 | Variable | 0 (default) | 1 |
 |---|---|---|
