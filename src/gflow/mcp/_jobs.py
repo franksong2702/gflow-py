@@ -1,15 +1,9 @@
 """Persistent job registry & idempotency coordinator (`P1-4`).
 
-Guarantees:
-1. Every generation/export submission receives a stable ``job_id`` persisted to
-   ``~/.gflow/jobs.json`` (`0600`) inside ``asyncio.shield`` — even if the remote
-   MCP client disconnects mid-request, the ``job_id`` and ``idempotency_key`` are saved.
-2. Duplicate submissions carrying the same ``(op, idempotency_key)`` coalesce onto any
-   in-flight submission task OR return the already-committed ``job_id`` without firing
-   a second Google Flow RPC or charging duplicate credits.
-3. Reusing an ``idempotency_key`` with *different* output-affecting parameters (tracked via a
-   ``params_fingerprint``) is rejected with ``ValidationError`` (``INVALID_INPUT``) instead of silently
-   replaying a job generated from other parameters (e.g. 16:9 vs 9:16).
+Run one writer per jobs file. Each store coalesces concurrent submissions
+by (operation, key) and replays retained jobs with matching parameters.
+The shielded task persists a record after submit_fn returns. A crash before
+persistence or a stale write from another store can leave a job untracked.
 """
 
 from __future__ import annotations

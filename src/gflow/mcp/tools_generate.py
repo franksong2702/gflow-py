@@ -52,7 +52,7 @@ def register(ctx: ToolContext) -> None:
         """Generate Nano Banana images (`3`=BELUGA_THINKING_MED [Nano Banana 3, default], `pro`=GEM_PIX_2, `2`/`2.1`=BELUGA, `lite`=HARBOR_SEAL).
 
         Returns `job_id`, `status`, `media_ids`, and `items` (each with `media_id` & 24h `download_link`).
-        Supports `idempotency_key` so retries never create duplicate jobs.
+        Use `idempotency_key` to reuse an in-flight or retained job with matching parameters.
         """
         if not prompt.strip():
             raise ValidationError("prompt must not be empty.")
@@ -121,7 +121,7 @@ def register(ctx: ToolContext) -> None:
         Always persists and returns `job_id` before polling. If rendering exceeds `wait_timeout_seconds`
         (default 25s, max 35s), returns `status='running'` + `job_id` cleanly so client connections
         never time out; call `flow_poll_media(job_id=...)` to fetch the finished `download_link`.
-        Pass `idempotency_key` to make retries 100% deduplicated (zero duplicate credit charges).
+        Use `idempotency_key` to reuse an in-flight or retained job with matching parameters.
         """
         if not prompt.strip():
             raise ValidationError("prompt must not be empty.")

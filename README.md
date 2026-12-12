@@ -288,7 +288,8 @@ Then in **`claude.ai` (or any remote MCP client) -> Settings -> Connectors -> Ad
 - **Direct Remote Asset Retrieval (`P0-2`)**: Generated images/videos and Scene Builder stitched MP4 exports (`flow_scene_export_mp4`) return **24-hour (`86,400s`)** HMAC-signed HTTPS `download_link` URLs with `file_size_bytes` / `sha256` (`X-GFlow-Bytes` & `X-GFlow-SHA256` headers) for unauthenticated byte-exact VM downloads.
 - **Session Auto-Renewal (`P0-3`), Timeout/Idempotency (`P1-4`), Structured Errors (`P1-5`), & Verified Limits (`P2-6`)**:
   - 9-minute `RotateCookies` keepalive (with recent-file dedup, jitter, and HTTP `429` exponential backoff) + 3-rung session recovery; unrecoverable revocation fails fast with `AUTH_EXPIRED`.
-  - Soft-wait ceiling (`25s` default, `35s` max) + shielded `job_id` persistence + 7-day `idempotency_key` deduplication (never double-submits or double-charges Flow credits).
+  - Generation polling has a soft limit of `25s` by default (`35s` max). Save the returned `job_id` and poll it to check progress.
+  - **Run one MCP server per `GFLOW_HOME`**. Retries with the same operation, parameters and `idempotency_key` can reuse an in-flight or retained job (7-day retention, 2,000 jobs). Concurrent writers can overwrite job records. If a submission may have reached Flow, [check its outcome before retrying](docs/MCP_CONNECTOR_LIMITS.md).
   - Canonical JSON `error_code` values: `AUTH_EXPIRED`, `QUOTA_EXCEEDED`, `INVALID_INPUT`, `RATE_LIMITED`, `RISK_CHALLENGED` (non-retriable stop on `PUBLIC_ERROR_UNUSUAL_ACTIVITY`), `UPSTREAM_ERROR`, `NOT_FOUND`.
   - Full empirical limits & retention reference: [`docs/MCP_CONNECTOR_LIMITS.md`](https://github.com/franksong2702/gflow-py/blob/main/docs/MCP_CONNECTOR_LIMITS.md).
 

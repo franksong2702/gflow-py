@@ -80,10 +80,13 @@ Remote VM callers can upload keyframes, reference images, and own 3–15s video 
 
 ## 6. Timeout Protection, `job_id`, & Idempotency (`P1-4`)
 
-- **Shielded Submission**: Every `flow_generate_video`, `flow_extend_video`, `flow_edit_video`, `flow_upsample_video`, `flow_generate_image`, and `flow_scene_export_mp4` call executes upstream submission inside `asyncio.shield` and atomically persists `job_id` + `media_ids` + `idempotency_key` to `~/.gflow/jobs.json` (`0600`). Even if the remote VM HTTP client disconnects mid-request, the job record is preserved.
-- **Soft-Wait Ceiling (< 45s Client Timeout)**: Even when `wait=True` (default), generation tools poll for at most `wait_timeout_seconds` (**default `25.0s`, hard cap `35.0s`**) and return `{"job_id": "job_...", "status": "running", "media_ids": [...]}` cleanly *before* a 45-second remote MCP HTTP timeout can sever the connection.
-- **Polling**: Call `flow_poll_media(job_id=...)` (or `flow_poll_media(idempotency_key=...)`) until `"status": "completed"`, at which point `items[i]["download_link"]` is ready to download.
-- **Idempotency**: Passing `idempotency_key="<caller-unique-id>"` guarantees **at-most-once upstream execution** (both for concurrent in-flight retries and sequential retries over 7 days), returning `"idempotent_replay": true` with the original `job_id` and **never charging duplicate Flow credits**.
+Run **one MCP server per `GFLOW_HOME`**, including local stdio servers. Each server keeps a private snapshot of `jobs.json`. Two writers can overwrite each other's records, even when they use different profiles. Separate homes have independent job histories.
+
+- **Submission**. The server shields the task from caller cancellation with `asyncio.shield`. It writes the job record to `$GFLOW_HOME/jobs.json` (default `~/.gflow/jobs.json`, mode `0600`) after the generation submission returns or the scene export finishes. A crash or write failure can leave accepted work without a local record.
+- **Polling**. Save `job_id` and call `flow_poll_media(job_id=...)` for progress. The soft wait for generation (`25s` default, `35s` maximum) covers polling only. Submission time also counts toward the client's HTTP timeout.
+- **Retries**. Use a unique `idempotency_key` per logical request. With the same operation and parameters, a matching in-flight or retained job returns the original `job_id` and `"idempotent_replay": true`. The store prunes records after 7 days or when it exceeds 2,000 jobs.
+- **Unknown outcome**. If the response was lost, poll by key. A missing record does not establish that the submission failed. Check `flow_project_contents` for generated media or the export destination for a finished file. If the outcome remains unclear, stop before resubmitting to avoid a second charge.
+
 
 ---
 
