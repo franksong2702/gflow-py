@@ -195,6 +195,7 @@ def register(ctx: ToolContext) -> None:
             measured = measure_mp4_dimensions(saved.read_bytes())
             return {
                 "kind": "scene_export",
+                "profile": ctx.resolved_profile,
                 "status": "completed",
                 "scene_id": scene_id.strip(),
                 "export_filename": export_fname,
