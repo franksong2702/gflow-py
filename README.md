@@ -282,10 +282,13 @@ gflow mcp install --target antigravity
 # 2. Launch gflow-mcp with self-hosted single-password OAuth 2.1
 export GFLOW_MCP_OAUTH_PASSWORD="$(openssl rand -base64 18)"
 export GFLOW_MCP_OAUTH_BASE_URL="https://<your-device>.<tailnet>.ts.net:8443"
-export GFLOW_MCP_ALLOW_EXTERNAL_BIND=1
+export FASTMCP_HTTP_ALLOWED_HOSTS='["<your-device>.<tailnet>.ts.net"]'
+gflow doctor --mcp-hosts
 
 gflow-mcp --transport http --host 127.0.0.1 --port 9421
 ```
+
+Replace both hostname placeholders with the same public DNS name. Keep the listener on loopback. If you already have an allowlist, append the public name to it. See [diagnosing HTTP 421 behind a proxy](docs/CONNECTOR.md#diagnosing-http-421-behind-a-proxy) for service environments and checks after an upgrade.
 
 Then in **`claude.ai` (or any remote MCP client) -> Settings -> Connectors -> Add custom connector**:
 - **Remote MCP Server URL**: `https://<your-device>.<tailnet>.ts.net:8443/mcp`
