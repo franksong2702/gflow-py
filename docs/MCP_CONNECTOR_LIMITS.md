@@ -338,7 +338,7 @@ operator decision about recovery.
 
 ## 6. Timeout Protection, `job_id`, & Idempotency (`P1-4`)
 
-Run **one MCP server per `GFLOW_HOME`**, including local stdio servers. Each server keeps a private snapshot of `jobs.json`. Two writers can overwrite each other's records, even when they use different profiles. Separate homes have independent job histories.
+Run **one MCP server per `GFLOW_HOME`**, including local stdio servers. Each server keeps a private snapshot of `jobs.json`. Two writers can overwrite each other's records, even when they use different profiles. Separate homes have independent job histories. A second HTTP or stdio launcher exits before loading jobs, even with another profile or port. Stop old versions before upgrading. Share one HTTP service across clients. The OS releases the lock on exit, so leave `.mcp-server.lock` in place. Embedded servers using the default store acquire the lock during startup and hold it for their lifespan. Custom JobStore owners must provide their own exclusion. Use a local filesystem with reliable OS locks. This does not guarantee exactly-once submission across a crash.
 
 - **Submission**. The server shields the task from caller cancellation with `asyncio.shield`. It writes the job record to `$GFLOW_HOME/jobs.json` (default `~/.gflow/jobs.json`, mode `0600`) after the generation submission returns or the scene export finishes. A crash or write failure can leave accepted work without a local record.
 - **Polling**. Save `job_id` and call `flow_poll_media(job_id=...)` for progress. The soft wait for generation (`25s` default, `35s` maximum) covers polling only. Submission time also counts toward the client's HTTP timeout.

@@ -48,6 +48,12 @@ class JobStore:
         self._idem_index: dict[_IdemKey, str] = {}
         self._load()
 
+    def reload_before_serving(self) -> None:
+        """Refresh an embedded server's snapshot under its lifetime lease."""
+        self._jobs.clear()
+        self._idem_index.clear()
+        self._load()
+
     def _idem_composite(self, op: str, key: str) -> _IdemKey:
         return op, key.strip()
 

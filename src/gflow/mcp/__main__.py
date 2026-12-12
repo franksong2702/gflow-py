@@ -31,6 +31,8 @@ from ._oauth import (
     get_oauth_config,
 )
 from .server import create_server
+from ._singleton import ServerBusyError, server_lease
+from ._jobs import JobStore
 
 __all__ = ["main"]
 
@@ -153,6 +155,14 @@ def main(argv: list[str] | None = None) -> None:
     if args.transport not in _VALID_TRANSPORTS:
         raise SystemExit(f"Invalid transport {args.transport!r}: expected 'stdio' or 'http'.")
 
+    try:
+        with server_lease():
+            _serve(args)
+    except ServerBusyError as exc:
+        raise SystemExit(str(exc)) from None
+
+
+def _serve(args: argparse.Namespace) -> None:
     if args.transport == "http":
         host = args.host.strip()
         allow_external = os.environ.get(ALLOW_EXTERNAL_BIND_ENV) == "1"
@@ -167,6 +177,7 @@ def main(argv: list[str] | None = None) -> None:
 
         server = create_server(
             profile=args.profile,
+            job_store=JobStore(),
             auth=build_auth(token, oauth_provider),
             file_transfer=file_transfer,
             restricted=True,
@@ -201,7 +212,7 @@ def main(argv: list[str] | None = None) -> None:
             ],
         )
     else:
-        server = create_server(profile=args.profile)
+        server = create_server(profile=args.profile, job_store=JobStore())
         server.run(transport="stdio", show_banner=False)
 
 

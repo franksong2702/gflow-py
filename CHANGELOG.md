@@ -11,6 +11,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Changed
 
+- Only one MCP server may own a `GFLOW_HOME` across HTTP and stdio. Stop older versions before upgrading and connect multiple clients to one server (#35).
+
 - MCP now allows one pending output by default. Set `GFLOW_MCP_MAX_PENDING_OUTPUTS` explicitly for larger requests. Guarded writes default to 30 s plus up to 5 s jitter per session (`GFLOW_MIN_MUTATION_INTERVAL`). Automatic polling backs off from 10 s to 30 s. Faster settings increase throttling and challenge risk (#121, item 3).
 
 ### Fixed
