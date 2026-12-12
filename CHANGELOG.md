@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Fixed
+
+- CLI batch resume saves all returned IDs before download and stops on interrupted submissions (#120). Keep the sidecar from the first run. File existence alone no longer skips generation. Changed inputs or projects may spend credits. Reconcile legacy or uncertain results before a fresh submission.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

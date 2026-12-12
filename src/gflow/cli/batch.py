@@ -26,7 +26,8 @@ from ..paths import (
 
 
 from ._common import CliState, _emit_json, _run, cli, console
-from ._downloads import output_file_at, serialize_results
+from ._render_checkpoint import RenderCheckpoint, fingerprint, reconcile
+from ..types import Project
 
 
 # ── Single-Session Batch Pipeline Command ────────────────────────────────────
@@ -69,19 +70,6 @@ def _batch_file_sig(path_like: str | Path) -> str | None:
         return f"{p.resolve()}:{st.st_size}:{st.st_mtime_ns}"
     except OSError:
         return None
-
-
-def _has_complete_output(path: Path, count: int) -> bool:
-    if path.is_dir():
-        return False
-    paths = [output_file_at(path, i) for i in range(1, count + 1)]
-    complete = [p.is_file() and p.stat().st_size > 0 for p in paths]
-    if any(complete) and not all(complete):
-        raise ValidationError(
-            f"Only {sum(complete)} of {count} outputs found for {path}. "
-            "Restore the missing files or set skip_existing=false on this step to regenerate all outputs."
-        )
-    return all(complete)
 
 
 _RENDERS = {"generate_image", "generate_video", "extend", "extend_video", "edit", "edit_video"}
@@ -161,7 +149,7 @@ def _print_plan(report: dict[str, Any]) -> None:
     "--resume/--no-resume",
     default=False,
     show_default=True,
-    help="Skip already-rendered output files and reuse cached step_id media IDs from sidecar state.",
+    help="Reuse checkpointed results for matching inputs. Recover downloads by media ID.",
 )
 @click.option(
     "--dry-run",
@@ -219,14 +207,18 @@ def cmd_batch(
             elif manifest_path.strip() != "-":
                 sidecar_path = Path(f"{Path(manifest_path).expanduser()}.state.json")
 
+        if persist_state and sidecar_path is None:
+            raise ValidationError("Batch resume from stdin requires state_file.")
         state_doc: dict[str, Any] = {"scopes": {}}
         if sidecar_path is not None and sidecar_path.is_file():
             try:
                 loaded_state = json.loads(sidecar_path.read_text(encoding="utf-8"))
                 if isinstance(loaded_state, dict) and isinstance(loaded_state.get("scopes"), dict):
                     state_doc = loaded_state
-            except (OSError, ValueError):
-                pass
+                else:
+                    raise reconcile()
+            except (OSError, ValueError) as exc:
+                raise reconcile() from exc
 
         def _scope_key_for(pid_val: str | None) -> str:
             effective = pid_val or active_ctx_pid or "_active_"
@@ -249,9 +241,19 @@ def cmd_batch(
                     lazy_client = await stack.enter_async_context(state.make_client())
                 return lazy_client
 
+            async def _project(title: str, key: str, reuse: bool) -> Project:
+                bucket = state_doc.setdefault("projects", {}).setdefault(prof, {})
+                sig = fingerprint({"title": title}, str)
+                if reuse and key in bucket and bucket[key]["signature"] == sig:
+                    return Project(id=bucket[key]["id"], title=title)
+                created = await (await _get_client()).create_project(title)
+                if sidecar_path:
+                    bucket[key] = {"signature": sig, "id": created.id}
+                    _atomic_write_json(sidecar_path, state_doc, mode=0o600)
+                return created
+
             if manifest.get("create_project"):
-                client = await _get_client()
-                proj = await client.create_project(str(manifest["create_project"]))
+                proj = await _project(str(manifest["create_project"]), "root", resume or manifest_resume)
                 current_pid = proj.id
                 if manifest.get("use_project"):
                     ctx = load_context(prof)
@@ -259,50 +261,46 @@ def cmd_batch(
                     ctx["project_title"] = proj.title
                     save_context(ctx, prof)
 
+            seen_keys: set[str] = set()
             for idx, step in enumerate(steps):
                 if not isinstance(step, dict) or not isinstance(step.get("op"), str):
                     raise ValidationError(f"Batch step #{idx} must be an object with a string 'op' field.")
                 op = step["op"].strip().lower().replace("-", "_")
                 step_id = str(step["step_id"]).strip() if step.get("step_id") else None
                 skey = step_id or f"step_{idx}"
+                if persist_state and skey in seen_keys:
+                    raise ValidationError("Duplicate batch step key. Use distinct step IDs.")
+                seen_keys.add(skey)
                 eff_pid = _resolve_batch_var(step.get("project_id"), step_vars, prev_id) or current_pid
                 scope_k = _scope_key_for(str(eff_pid) if eff_pid else None)
-                scope_bucket: dict[str, Any] = state_doc.get("scopes", {}).get(scope_k, {})
+                scope_bucket: dict[str, Any] = state_doc["scopes"].setdefault(scope_k, {})
                 should_try_skip = (
                     bool(step.get("skip_existing"))
                     if "skip_existing" in step
                     else bool(resume or manifest_resume)
                 )
 
+                produced_id: str | None = None
+                entry: dict[str, Any] = {}
+                checkpoint = None
                 try:
-                    count = _generation_count(step) if op in ("generate_image", "generate_video") else 1
-                    # 1. Resume generation/edit steps only when every output is present.
-                    if should_try_skip and op in _RENDERS:
-                        out_raw = step.get("output")
-                        if isinstance(out_raw, str) and out_raw.strip():
-                            out_file = Path(out_raw).expanduser()
-                            if _has_complete_output(out_file, count):
-                                cached_rec = scope_bucket.get(skey)
-                                cached_mid = (
-                                    str(cached_rec["media_id"])
-                                    if isinstance(cached_rec, dict) and cached_rec.get("media_id")
-                                    else None
-                                )
-                                produced_id_skip = cached_mid or str(out_file)
-                                entry_skip: dict[str, Any] = {
-                                    "index": idx,
-                                    "op": op,
-                                    "step_id": step_id,
-                                    "media_id": produced_id_skip,
-                                    "saved_path": str(out_file),
-                                    "skipped": True,
-                                }
-                                prev_id = produced_id_skip
-                                if step_id:
-                                    step_vars[step_id] = produced_id_skip
-                                event(prof, "output_reused")
-                                step_results.append(entry_skip)
-                                continue
+                    count = _generation_count(step) if op in ("generate_image", "generate_video", "edit", "edit_video") else 1
+                    items = []
+                    if op in _RENDERS:
+                        signature = fingerprint(step, lambda v: _resolve_batch_var(v, step_vars, prev_id))
+                        checkpoint = RenderCheckpoint(
+                            step, count, signature,
+                            lambda row: _persist_step_state(scope_k, skey, row),
+                        )
+                        if should_try_skip and checkpoint.reuse(scope_bucket.get(skey)):
+                            rows = await checkpoint.deliver(_get_client)
+                            prev_id = str(checkpoint.record["media_ids"][0])
+                            if step_id:
+                                step_vars[step_id] = prev_id
+                            event(prof, "output_reused")
+                            step_results.append({"index": idx, "op": op, "step_id": step_id,
+                                                 "media_id": prev_id, "items": rows, "skipped": True})
+                            continue
 
                     # 2. Resume check for upload steps with unchanged local source signature in same project scope
                     if should_try_skip and op in ("upload", "upload_image", "upload_video"):
@@ -347,15 +345,15 @@ def cmd_batch(
                     client = await _get_client()
 
                     if op == "create_project":
-                        proj = await client.create_project(str(step.get("title") or "Untitled project"))
+                        proj = await _project(str(step.get("title") or "Untitled project"), "step:" + skey, should_try_skip)
                         current_pid = proj.id
                         if step.get("use"):
                             ctx = load_context(prof)
                             ctx["project_id"] = proj.id
                             ctx["project_title"] = proj.title
                             save_context(ctx, prof)
-                        produced_id: str | None = proj.id
-                        entry: dict[str, Any] = {"index": idx, "op": op, "step_id": step_id, "project": proj.to_dict()}
+                        produced_id = proj.id
+                        entry = {"index": idx, "op": op, "step_id": step_id, "project": proj.to_dict()}
                     elif op in ("upload", "upload_image"):
                         if "paths" in step:
                             paths = step["paths"]
@@ -413,6 +411,8 @@ def cmd_batch(
                         refs_raw = step.get("refs", step.get("references"))
                         refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
                         base_resolved = _resolve_batch_var(step.get("base_image"), step_vars, prev_id)
+                        assert checkpoint is not None
+                        checkpoint.begin()
                         items = await client.generate_image(
                             eff_pid,
                             str(step.get("prompt") or ""),
@@ -424,18 +424,13 @@ def cmd_batch(
                             seed=step.get("seed"),
                             wait=bool(step.get("wait", True)),
                         )
-                        out_items = await serialize_results(
-                            client, items, download=bool(step.get("download")), output=step.get("output")
-                        )
-                        produced_id = items[0].id if items else None
-                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
-                        if produced_id:
-                            _persist_step_state(scope_k, skey, {"op": op, "media_id": produced_id, "output": step.get("output")})
                     elif op == "generate_video":
                         refs_raw = step.get("refs", step.get("references"))
                         refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
                         sf = _resolve_batch_var(step.get("start_frame"), step_vars, prev_id)
                         ef = _resolve_batch_var(step.get("end_frame"), step_vars, prev_id)
+                        assert checkpoint is not None
+                        checkpoint.begin()
                         items = await client.generate_video(
                             eff_pid,
                             str(step.get("prompt") or ""),
@@ -451,13 +446,6 @@ def cmd_batch(
                             seed=step.get("seed"),
                             wait=bool(step.get("wait", True)),
                         )
-                        out_items = await serialize_results(
-                            client, items, download=bool(step.get("download")), output=step.get("output")
-                        )
-                        produced_id = items[0].id if items else None
-                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
-                        if produced_id:
-                            _persist_step_state(scope_k, skey, {"op": op, "media_id": produced_id, "output": step.get("output")})
                     elif op == "frame_save":
                         vid_id = _resolve_batch_var(step.get("video_media_id"), step_vars, prev_id)
                         if not vid_id:
@@ -473,6 +461,8 @@ def cmd_batch(
                             raise ValidationError(f"Step #{idx} ({op}): missing 'video_media_id'.")
                         refs_raw = step.get("refs", step.get("references"))
                         refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
+                        assert checkpoint is not None
+                        checkpoint.begin()
                         items = await client.extend_video(
                             eff_pid,
                             str(vid_id),
@@ -484,19 +474,14 @@ def cmd_batch(
                             references=refs_resolved,
                             wait=bool(step.get("wait", True)),
                         )
-                        out_items = await serialize_results(
-                            client, items, download=bool(step.get("download")), output=step.get("output")
-                        )
-                        produced_id = items[0].id if items else None
-                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
-                        if produced_id:
-                            _persist_step_state(scope_k, skey, {"op": op, "media_id": produced_id, "output": step.get("output")})
                     elif op in ("edit", "edit_video"):
                         vid_src = _resolve_batch_var(step.get("video") or step.get("video_media_id"), step_vars, prev_id)
                         if not vid_src:
                             raise ValidationError(f"Step #{idx} ({op}): missing 'video' or 'video_media_id'.")
                         refs_raw = step.get("refs", step.get("references"))
                         refs_resolved = _resolve_batch_var(refs_raw, step_vars, prev_id) if refs_raw else None
+                        assert checkpoint is not None
+                        checkpoint.begin()
                         items = await client.edit_video(
                             eff_pid,
                             str(vid_src),
@@ -504,25 +489,39 @@ def cmd_batch(
                             model=str(step.get("model") or "omni"),
                             aspect_ratio=step.get("aspect") or step.get("aspect_ratio"),
                             resolution=str(step.get("resolution") or "720p"),
+                            count=count,
                             start_time_seconds=step.get("start_time_seconds"),
                             end_time_seconds=step.get("end_time_seconds"),
                             references=refs_resolved,
                             seed=step.get("seed"),
                             wait=bool(step.get("wait", True)),
                         )
-                        out_items = await serialize_results(
-                            client, items, download=bool(step.get("download")), output=step.get("output")
-                        )
-                        produced_id = items[0].id if items else None
-                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
-                        if produced_id:
-                            _persist_step_state(scope_k, skey, {"op": op, "media_id": produced_id, "output": step.get("output")})
                     else:
                         raise ValidationError(
                             f"Unsupported batch op {op!r} at step #{idx}. Supported: create_project, upload, "
                             "upload_video, generate_image, generate_video, frame_save, extend_video, edit_video."
                         )
+                    if checkpoint is not None:
+                        checkpoint.accepted(items)
+                        out_items = await checkpoint.deliver(_get_client, items)
+                        produced_id = items[0].id if items else None
+                        entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
+                        if not items:
+                            raise reconcile()
                 except GFlowError as exc:
+                    if checkpoint and exc.details.get("settled_media_ids") and "media_ids" not in checkpoint.record:
+                        checkpoint.record.update(media_ids=exc.details["settled_media_ids"])
+                        try:
+                            checkpoint.save(checkpoint.record)
+                        except OSError:
+                            pass  # Keep the pre-dispatch stop and original error, especially risk signals.
+                    if (checkpoint and exc.charged == "no" and sidecar_path
+                            and exc.error_code in {"QUOTA_EXCEEDED", "CREDIT_CAP_EXCEEDED", "INVALID_INPUT"}
+                            and not exc.details.get("settled_media_ids")
+                            and "media_ids" not in checkpoint.record
+                            and scope_bucket.get(skey) is checkpoint.record):
+                        scope_bucket.pop(skey)
+                        _atomic_write_json(sidecar_path, state_doc, mode=0o600)
                     exc.details = {
                         **exc.details,
                         "failed_step_index": idx,

@@ -875,7 +875,7 @@ def test_cli_batch_resume_skips_completed_steps_same_and_cross_project(
     assert _FakeSessionClient.enter_count == before_enters
 
     # 4) Cross-account resume (`--profile acct_b -P proj-acct-b`) when seg1 needs rendering:
-    #    kf1.jpg is STILL skipped (0 Nano Banana credits!), and $kf1 falls back to local file path str(kf1_out)
+    #    A file from the other profile cannot prove this project has the same result.
     seg1_out.unlink()
     fake.calls.clear()
     r4 = runner.invoke(
@@ -885,12 +885,12 @@ def test_cli_batch_resume_skips_completed_steps_same_and_cross_project(
     assert r4.exit_code == 0, r4.output
     out4 = json.loads(r4.output)
     assert out4["project_id"] == "proj-acct-b"
-    assert out4["skipped_count"] == 1  # kf1 skipped!
+    assert out4["skipped_count"] == 0
     op_names = [c[0] for c in fake.calls]
-    assert "generate_image" not in op_names
+    assert "generate_image" in op_names
     vid_call = next(c[1] for c in fake.calls if c[0] == "generate_video")
     assert vid_call["project_id"] == "proj-acct-b"
-    assert vid_call["start_frame"] == str(kf1_out)
+    assert vid_call["start_frame"] == out4["step_ids"]["kf1"]
 
 
 def test_cli_profile_switch_and_skill_commands_support_json(
