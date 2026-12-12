@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gflow-py"
-version = "0.3.0"
+version = "0.4.0"
 description = "Unofficial Python SDK, CLI, and dual-mode MCP server (stdio + remote HTTP OAuth) for Google Flow (Veo 3.1, Omni 1.2, Nano Banana, Scene Builder)."
 readme = "README.md"
 requires-python = ">=3.11"

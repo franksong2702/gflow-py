@@ -74,10 +74,20 @@ separate request token bucket is disabled.
   (at most 900 seconds), then recheck local status. The server enforces the full
   `cooldown_remaining_seconds`. Quota exhaustion blocks generation and renders.
   Risk challenges block all Flow writes (including preissued signed uploads)
-  and media polling. Local scheduler status stays available.
-- These checks apply to new MCP admissions. Already admitted calls, the CLI
+  and MCP media polling. Local scheduler status stays available.
+- These checks apply to new MCP admissions. Already admitted calls
   and unrelated reads are outside their scope. Reservations and timed cooldowns
   are process-local. Reconcile retained jobs after a restart before submitting work.
+
+### CLI behavior while paused
+
+The CLI checks the same profile markers before opening a write session. Risk
+blocks Flow writes. Quota blocks renders, including scene export. Batch checks
+the manifest before creating a project or uploading inputs, then checks again
+before each pending step. This includes `--resume`. A quota pause blocks any
+manifest containing a render step, even if that step might be skipped.
+Read-only CLI commands and `batch --dry-run` remain available. MCP output
+reservations and timed cooldowns apply only within the running MCP server.
 
 ### Operator recovery after a risk or quota stop
 
@@ -94,8 +104,11 @@ They never expire automatically. A risk stop takes precedence when both exist.
 3. Check status again. Only the selected marker is cleared. No restart, network
    call or automatic submission occurs. No MCP tool clears a pause.
 
-If `pause_storage_error` is true, check profile directory access. An unreadable
-marker blocks writes and polling. A failed marker write leaves an in-memory stop
+If `pause_storage_error` is true, check profile directory access. Unreadable
+state blocks writes and MCP polling. The scheduler reports
+`paused_reason=PAUSE_STATE_UNREADABLE`. Both interfaces return `INTERNAL` with
+`details.cause=PAUSE_STATE_UNREADABLE`. Check `GFLOW_HOME` and file permissions
+before drawing conclusions about the account. A failed marker write leaves an in-memory stop
 that cannot survive a restart. Resolve the account issue and restore storage access
 before restarting in that case.
 

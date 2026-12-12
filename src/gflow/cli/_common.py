@@ -13,6 +13,8 @@ import click
 from rich.console import Console
 
 from .. import __version__
+from .._mcp_pause import PAUSE_STATE_UNREADABLE, PauseStore, check_pause, pause_state
+from ..paths import get_active_profile
 from ..client import FlowClient
 from ..exceptions import ERR_INTERNAL, EXIT_INTERNAL, GFlowError
 
@@ -27,6 +29,15 @@ class CliState:
     as_json: bool
     headed: bool | None = None
     browser_engine: str | None = None
+
+    def check_write(self, *, render: bool) -> None:
+        """Pin the checked profile before opening a session. Recheck each batch write."""
+        try:
+            self.profile = get_active_profile(self.profile)
+            reason, _ = pause_state(PauseStore(self.profile))
+        except OSError:
+            reason = PAUSE_STATE_UNREADABLE
+        check_pause(reason, render=render, details={}, profile=self.profile)
 
     def make_client(self) -> FlowClient:
         return FlowClient.from_storage(

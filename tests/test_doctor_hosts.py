@@ -19,6 +19,12 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "empty"))
 
 
+@pytest.fixture
+def guarded_fastmcp(monkeypatch):
+    """Exercise Host allowlist diagnostics even on the FastMCP 3 dependency floor."""
+    monkeypatch.setattr("gflow._hostcheck._fastmcp_version", lambda: "4.0.0")
+
+
 def doctor():
     return CliRunner().invoke(cli, ["--json", "doctor", "--mcp-hosts"])
 
@@ -29,7 +35,7 @@ def test_no_service_environment_is_inconclusive():
     assert json.loads(result.output)["mcp_host_status"] == "not_configured"
 
 
-def test_offline_does_not_check_cookies(monkeypatch):
+def test_offline_does_not_check_cookies(guarded_fastmcp, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("host-only check must not inspect the Flow account")
 
@@ -41,7 +47,7 @@ def test_offline_does_not_check_cookies(monkeypatch):
     assert ALLOWED in result.output
 
 
-def test_both_origins_checked(monkeypatch):
+def test_both_origins_checked(guarded_fastmcp, monkeypatch):
     monkeypatch.setenv(OAUTH, "https://node.example:8443")
     monkeypatch.setenv(PUBLIC, "https://files.example")
     monkeypatch.setenv(ALLOWED, '["node.example"]')
@@ -52,7 +58,7 @@ def test_both_origins_checked(monkeypatch):
 
 
 @pytest.mark.parametrize("bad", ["not-json", '"secret-value"', '[123]', '["https://secret-value/path"]'])
-def test_invalid_settings_do_not_echo_values(monkeypatch, bad):
+def test_invalid_settings_do_not_echo_values(guarded_fastmcp, monkeypatch, bad):
     monkeypatch.setenv(PUBLIC, "https://node.example")
     monkeypatch.setenv(ALLOWED, bad)
     result = doctor()
@@ -69,7 +75,7 @@ def test_invalid_origin_does_not_echo_credentials(monkeypatch):
     assert "secret-value" not in result.output
 
 
-def test_regular_doctor_is_advisory(monkeypatch):
+def test_regular_doctor_is_advisory(guarded_fastmcp, monkeypatch):
     monkeypatch.setattr("gflow.cli.session.doctor_check", lambda *a, **kw: {"cookies_valid": False})
     run = lambda: CliRunner().invoke(cli, ["--json", "doctor"])
     assert "mcp_host_status" not in json.loads(run().output)
@@ -89,7 +95,12 @@ async def test_matches_fastmcp_middleware(monkeypatch, entry, expected):
     from httpx import ASGITransport, AsyncClient
 
     if not hasattr(http, "HostOriginGuardMiddleware"):
-        pytest.skip("FastMCP version predates the Host guard")
+        monkeypatch.setenv(OAUTH, "https://node.example:8443")
+        monkeypatch.setenv(ALLOWED, json.dumps([entry]))
+        result = doctor()
+        assert result.exit_code == 0
+        assert json.loads(result.output)["mcp_host_status"] == "no_host_guard"
+        return
     guard = http.HostOriginGuardMiddleware(Response(status_code=204), allowed_hosts=[entry])
     async with AsyncClient(transport=ASGITransport(app=guard), base_url="http://127.0.0.1:9421") as client:
         response = await client.get("/mcp", headers={"Host": "node.example:8443"})

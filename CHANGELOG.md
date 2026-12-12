@@ -9,6 +9,13 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
+Two new MCP tools complement the existing `flow_preflight` workflow.
+Use `flow_capabilities` to choose a model and `flow_scheduler_status` to
+check capacity before submitting. Review the profile pause behavior below
+before upgrading an unattended workflow.
+
 ### Added
 
 - MCP persists risk and quota pauses by profile until explicit operator recovery
@@ -19,7 +26,6 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   Pending reservations expire after 30 minutes by default.
 - MCP advises polling the existing job after transient read failures. Invalid
   or over-24-hour cooldown hints fall back to 30 seconds with diagnostics.
-
 - `gflow doctor --mcp-hosts`: offline check that the public MCP origins
   (`GFLOW_MCP_OAUTH_BASE_URL`, `GFLOW_MCP_PUBLIC_URL`) are allowed by FastMCP's Host
   allowlist (`FASTMCP_HTTP_ALLOWED_HOSTS`), which otherwise answers `421 Misdirected
@@ -27,12 +33,6 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   which has no Host guard), 2 otherwise. Plain `gflow doctor` reports it as an advisory (#55).
 - `gflow capabilities` and MCP `flow_capabilities` (#57) compare documented generation
   modes and client validation offline, with an optional read-only account catalog lookup.
-- **Preflight planning** (#40, P1): `gflow batch plan.json --dry-run` and the MCP tool
-  `flow_preflight(steps=[...])` check every step and price it from Flow's model catalog
-  without uploading, opening a browser, submitting or spending credits. Reports per-step
-  errors (with field and fix), the resolved mode and model key, `estimated_credits` with its
-  basis, unknown prices, and a budget status (`GFLOW_MAX_CREDITS`, or `max_credits` on the MCP tool).
-  `--offline` skips the read-only catalog lookup.
 
 ### Changed
 
@@ -40,10 +40,13 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   loopback, so it isn't needed) and set `FASTMCP_HTTP_ALLOWED_HOSTS`. If you copied the old
   example, remove that variable: with auth configured it also turned off gflow's own Host
   guard (#55).
-- The SDK, `gflow batch` and preflight now share one request validator (`gflow._validate`),
-  so planning and submitting can't disagree. As a result, batch `count` must be an integer
-  1–4 (a decimal string such as `"2"` still works; `2.0` and `true` are rejected), and SDK
-  `count=True` is no longer treated as 1.
+
+### Fixed
+
+- CLI writes now honor profile risk pauses. Quota pauses block renders, including
+  scene exports and batch plans with generation steps. Read-only commands and
+  `batch --dry-run` stay available. Unreadable pause state blocks writes and
+  reports `PAUSE_STATE_UNREADABLE` separately from Google account flags (#63).
 
 ## [0.3.0] - 2026-12-11
 
@@ -51,8 +54,20 @@ Reliability release for agents: no silent input loss, no double submissions afte
 unknown outcome, and previews never reported as finished results. **Contains breaking
 changes to video inputs**; see *Changed*.
 
+### Added
+
+- **Preflight planning** (#40, P1): `gflow batch plan.json --dry-run` and the MCP tool
+  `flow_preflight(steps=[...])` check every step and price it from Flow's model catalog
+  without uploading, opening a browser, submitting or spending credits. Reports per-step
+  errors (with field and fix), the resolved mode and model key, `estimated_credits` with its
+  basis, unknown prices, and a budget status (`GFLOW_MAX_CREDITS`, or `max_credits` on the MCP tool).
+  `--offline` skips the read-only catalog lookup.
 ### Changed
 
+- The SDK, `gflow batch` and preflight now share one request validator (`gflow._validate`),
+  so planning and submitting can't disagree. As a result, batch `count` must be an integer
+  1–4 (a decimal string such as `"2"` still works; `2.0` and `true` are rejected), and SDK
+  `count=True` is no longer treated as 1.
 - **Breaking (video): unsupported inputs are now rejected instead of silently dropped** (#47).
   - Veo aliases (`fast`, `quality`, `lite`) only accept the default `duration_seconds=8`.
     A 4 or 6 s request used to be sent as 8 s without warning. *Migration:* omit the
@@ -178,7 +193,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/franksong2702/gflow-py/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/franksong2702/gflow-py/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/franksong2702/gflow-py/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/franksong2702/gflow-py/releases/tag/v0.2.0

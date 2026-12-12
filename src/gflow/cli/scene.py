@@ -95,6 +95,7 @@ def cmd_scene_create(
 ) -> None:
     """Create a new Scene Builder timeline."""
     async def _do() -> dict[str, Any]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             s = await client.create_scene(project, title, aspect_ratio=aspect, clip_ids=list(clips))
             return s.to_dict()
@@ -125,6 +126,7 @@ def cmd_scene_add(
 ) -> None:
     """Add one or more clips (by media_id or workflow_id) to a Scene."""
     async def _do() -> dict[str, Any]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             s = await client.add_scene_clips(
                 project,
@@ -152,6 +154,7 @@ def cmd_scene_add(
 def cmd_scene_reorder(state: CliState, scene_id: str, from_index: int, to_index: int, project: str | None) -> None:
     """Move a clip from one 0-based timeline position to another."""
     async def _do() -> dict[str, Any]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             s = await client.reorder_scene_clip(project, scene_id, from_index, to_index)
             return s.to_dict()
@@ -180,6 +183,7 @@ def cmd_scene_trim(
 ) -> None:
     """Trim start/end in-out points of a clip inside a Scene."""
     async def _do() -> dict[str, Any]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             s = await client.trim_scene_clip(
                 project,
@@ -205,6 +209,7 @@ def cmd_scene_trim(
 def cmd_scene_remove(state: CliState, scene_id: str, clip_index: int, project: str | None) -> None:
     """Remove a clip at 0-based index from a Scene."""
     async def _do() -> dict[str, Any]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             s = await client.remove_scene_clip(project, scene_id, clip_index)
             return s.to_dict()
@@ -227,6 +232,7 @@ def cmd_scene_export(state: CliState, scene_id: str, project: str | None, output
     target_out = output or str(get_default_output_dir() / f"gflow_scene_{scene_id[:8]}.mp4")
 
     async def _do() -> dict[str, Any]:
+        state.check_write(render=True)
         async with state.make_client() as client:
             url, saved = await client.export_scene_mp4(project, scene_id, output_path=target_out)
             return {"scene_id": scene_id, "mp4_url": url, "saved_path": str(saved) if saved else None}
