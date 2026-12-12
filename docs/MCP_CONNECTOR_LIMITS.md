@@ -38,6 +38,46 @@ Remote VM callers can upload keyframes, reference images, and own 3–15s video 
 
 ## 3. Parallel Generation & HTTP File-Transfer Concurrency (`P2-6`)
 
+### Caller-driven generation batches
+
+Use one server per home. Call `flow_preflight` before spending. Pass an explicit
+`project_id`, a stable `batch_key` and 1–100 named `steps` to `flow_batch_submit`.
+For example, these three steps animate a generated frame and create a separate poster.
+
+```json
+[
+  {"step_id":"frame","op":"generate_image","prompt":"A paper boat on a lake"},
+  {"step_id":"clip","op":"generate_video","start_frame":"$frame","prompt":"The boat drifts"},
+  {"step_id":"poster","op":"generate_image","prompt":"A folded paper boat at sunset"}
+]
+```
+
+- Submit advances only the first step. Repeating submit for the same plan reads
+  the checkpoint. No background worker runs. Use `flow_batch_status(project_id,
+  batch_key)` for local progress, including job and media IDs.
+- Keep the original manifest. The server stores fingerprints and IDs in the
+  profile's `batches/` directory, without prompts or signed URLs. Checkpoints
+  remain until removed by the operator. Keep them with the corresponding jobs.
+- Pass the same three arguments to `flow_batch_resume`. A running step gets one
+  poll. A pending step may spend credits on one generation. Wait between polls
+  and respect account pauses. Stop at completed, failed or uncertain. If a
+  submission lacks a durable job, check project media before taking further
+  action. A lost response never authorizes a new key. If the local job expires
+  (7 days or 2,000 records), resume polls the retained media IDs directly.
+- Until explicit step resolution is available, a blocked step cannot be reset.
+  Check project media first. If you must continue, build a separate plan for
+  only the remaining work with verified media UUIDs. Submitting the entire
+  original plan under a new key can generate and charge for every step again.
+- To revise a settled plan, supply edited steps and the current
+  `expected_revision` to resume. Only unchanged completed steps are reused.
+  A changed input invalidates its dependents. Use `flow_get_media` for fresh links.
+- Both ops accept `prompt`, `model`, `count`, `aspect_ratio` and `refs` (list).
+  Images also accept `base_image`, videos accept `start_frame`, `end_frame`,
+  `resolution` and `duration`. Video defaults match preflight (fast, 8 seconds).
+  References must be media UUIDs or earlier single-output images (`$step_id`
+  or `$prev`). Uploads, local paths, extensions and edits are outside this subset.
+  `GFLOW_MAX_CREDITS` applies per call. No cumulative budget or cancellation yet.
+
 ### Local MCP scheduler
 
 One server coordinates its active profile. `GFLOW_MCP_MAX_PENDING_OUTPUTS` defaults

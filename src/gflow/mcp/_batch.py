@@ -41,8 +41,11 @@ def _validate(step: Row) -> None:
 
 def _dependencies(step: Row, prior: dict[str, Row]) -> list[str]:
     names = set()
-    for value in [*step.get("refs", []), *(step.get(k, "") for k in ("base_image", "start_frame", "end_frame"))]:
+    for value in [*step.get("refs", []), *(step[k] for k in ("base_image", "start_frame", "end_frame") if k in step)]:
         if not value.startswith("$"):
+            # The SDK also accepts local paths. Batch manifests accept IDs only.
+            if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
+                raise ValidationError("Use a Flow media UUID or a named image reference.")
             continue
         token = _ref_token(value)
         name = next(reversed(prior)) if token == "prev" and prior else token
