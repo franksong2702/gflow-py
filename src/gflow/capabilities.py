@@ -64,6 +64,17 @@ def _variants(model: str, mode: str, keys: set[str] | None) -> dict[int | None, 
     return variants
 
 
+def catalog_status(evidence: set[bool | None] | None) -> str:
+    """Summarize flags for one exact key in a loaded catalog of the requested kind."""
+    if not evidence:
+        return "not_listed"
+    if evidence == {True}:
+        return "enabled"
+    if evidence == {False}:
+        return "disabled"
+    return "unknown"
+
+
 def _account(
     variants: dict[int | None, str], flags: dict[str, set[bool | None]] | None,
 ) -> dict[str, Any]:
@@ -73,15 +84,7 @@ def _account(
         return {"status": "unknown"}
     groups: dict[str, list[int]] = {}
     for seconds, key in variants.items():
-        evidence = flags.get(key)
-        if evidence is None:
-            status = "not_listed"
-        elif evidence == {True}:
-            status = "enabled"
-        elif evidence == {False}:
-            status = "disabled"
-        else:
-            status = "unknown"
+        status = catalog_status(flags.get(key))
         if seconds is None:
             return {"status": status}
         groups.setdefault(status, []).append(seconds)

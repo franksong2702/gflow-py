@@ -60,6 +60,10 @@ def register(ctx: ToolContext) -> None:
         `budget.status` (`not_set`, `within_budget`, `over_budget`, `unverifiable` when a budget
         is set but some price is unknown). `ok` is false if any step or the budget fails.
 
+        A loaded catalog with catalog_status=not_listed or disabled fails that step
+        even without a budget. Check flow_capabilities before changing models.
+        An unknown flag or offline plan cannot establish access.
+
         Uses Flow's read-only model catalog for exact model keys and prices unless
         `offline=true`. `max_credits` defaults to `GFLOW_MAX_CREDITS`. Local file paths are not
         checked here: the server may not share your filesystem. If live planning reports a stop,

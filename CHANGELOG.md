@@ -13,6 +13,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 - Stop or reopen batches locally and chain video frame saves, extensions and edits (#68).
 - Bind and look up verified image and video UUIDs by local name within one MCP profile and Flow project (#82).
 - Respect account stops in online planning and model discovery. Offline checks remain available (#90).
+- Reject unlisted and disabled model keys in online CLI and MCP preflight, separately from missing prices (#92).
 
 ## [0.5.0] - 2026-12-12
 

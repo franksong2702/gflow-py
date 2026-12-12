@@ -24,11 +24,12 @@ def _omni_5s_key() -> str:
 
 
 def _catalog() -> list[ModelVariant]:
-    # Only the Omni start+end key has a price; anything else is "price_unknown".
+    # Quality is listed without a quote. An absent key is a different error.
     return [
         ModelVariant(
             key=_omni_5s_key(), family_id="omni", family_title="Omni", kind="video", credits_by_tier={1: 15, 2: 10}
-        )
+        ),
+        ModelVariant("veo_3_1_t2v_portrait", "quality", "Quality", "video", enabled=True),
     ]
 
 
