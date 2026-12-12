@@ -59,5 +59,11 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Install
         run: uv sync --python ${{ matrix.python }} --extra mcp --extra browser --extra dev
+      - name: Install and verify media test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
+          ffprobe -version
       - name: Pytest
-        run: uv run --python ${{ matrix.python }} pytest -q
+        run: uv run --python ${{ matrix.python }} pytest -q -rs

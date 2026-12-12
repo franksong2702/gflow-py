@@ -8,6 +8,7 @@ breaking changes; they are always listed under **Changed** with a migration note
 Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
+- Run FFmpeg and FFprobe media tests in all CI Python jobs (#74, #80, #81).
 - Honor account stops in scene and media lookups. Keep the scene ID when a post-write refresh fails (#86).
 - Start a Scene Builder export once and recover it after restart with `flow_scene_export_step` (#80).
 - `flow_inspect_export(job_id)` verifies and checks retained Scene Builder MP4s offline, with profile ownership and black/still frame flags (#81).
