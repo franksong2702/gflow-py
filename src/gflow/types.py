@@ -125,7 +125,12 @@ class MediaItem:
 
     @property
     def download_url(self) -> str | None:
-        return self.video_url or self.image_url or self.thumbnail_url
+        """Only completed assets are downloadable. Preview metadata remains separate."""
+        if self.status != "completed":
+            return None
+        if self.media_type == "video":
+            return self.video_url
+        return self.video_url or self.image_url
 
     @property
     def created_at(self) -> str | None:
