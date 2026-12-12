@@ -14,6 +14,7 @@ from types import CoroutineType
 from typing import Any, ParamSpec, TypeVar
 
 from . import _stats
+from ._mcp_pause import check_profile, persist_risk
 from ._budget import estimate_credits_from_catalog
 from ._proto.models import IMAGE_MODEL_ALIASES, OMNI_VIDEO_ALIASES
 from .exceptions import (
@@ -160,8 +161,7 @@ def observe(fn: Callable[P, Awaitable[T]]) -> Callable[P, CoroutineType[Any, Any
     op = fn.__name__
     poll = op.startswith("poll_")
 
-    @wraps(fn)
-    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
+    async def observed(*args: P.args, **kwargs: P.kwargs) -> T:
         context = None
         with suppress(Exception):
             client = args[0]
@@ -189,6 +189,21 @@ def observe(fn: Callable[P, Awaitable[T]]) -> Callable[P, CoroutineType[Any, Any
         if context is None:
             return await fn(*args, **kwargs)
         return await _capture(fn(*args, **kwargs), *context)
+
+    @wraps(fn)
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
+        # Account safety must not depend on the best-effort stats path.
+        client = args[0] if args else kwargs.get("self")
+        profile = getattr(client, "_profile", None)
+        direct = getattr(client, "_stats_source", None) == "sdk"
+        if direct and isinstance(profile, str) and not poll:
+            check_profile(profile)
+        try:
+            return await observed(*args, **kwargs)
+        except RiskChallengedError as exc:
+            if direct and isinstance(profile, str):
+                persist_risk(profile, exc)
+            raise
 
     return wrapper
 

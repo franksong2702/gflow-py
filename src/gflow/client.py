@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from ._mcp_pause import check_profile
 from ._recaptcha import RecaptchaTokenProvider
 from ._rpc import FlowHttpRpc
 from .auth import (
@@ -69,6 +70,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
         self._recaptcha = RecaptchaTokenProvider(
             storage_state_path,
             headless=headless_recaptcha,
+            profile=profile,
             min_mutation_interval=min_mutation_interval,
             browser_profile_dir=browser_profile_dir,
             browser_engine=browser_engine,
@@ -82,6 +84,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
 
     async def _recover_session(self) -> httpx.Cookies:
         async with self._recovery_lock:
+            check_profile(self._profile)
             # Release our own warm browser (and its browser_profile lease) first so the
             # Rung-3 browser_profile re-mint is not silently skipped as a same-process conflict.
             await self._recaptcha.reset()
@@ -105,6 +108,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
         a circuit-breaker backoff so background keepalive stops hammering Google until re-login.
         """
         async with self._recovery_lock:
+            check_profile(self._profile)
             if get_auth_expired_cooldown_remaining(self._storage_state_path) > 0.0:
                 return False
             rotated = await rotate_google_cookies(
@@ -125,6 +129,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
                 except AuthError:
                     record_auth_expired_cooldown(self._storage_state_path)
                     return False
+                event(self._profile, "keepalive_recovered")
                 clear_rotation_cooldown(self._storage_state_path)
                 await self._rpc.replace_cookies(recovered)
                 await self._recaptcha.reset()

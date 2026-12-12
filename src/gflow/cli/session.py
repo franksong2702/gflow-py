@@ -18,6 +18,8 @@ from ..auth import (
 )
 from ..capabilities import capabilities, capabilities_with_client
 from ..client import FlowClient
+from .._mcp_pause import persist_risk
+from ..exceptions import GFlowError
 from ..paths import (
     get_active_profile,
     load_context,
@@ -66,6 +68,8 @@ def cmd_login(
 ) -> None:
     """Authenticate with Google Flow via browser or existing Google storage_state."""
     prof = get_active_profile(state.profile)
+    if state.headed is False:
+        raise click.UsageError("Login requires a visible browser. Remove --headless.")
     if from_notebooklm or import_storage:
         src = Path(import_storage) if import_storage else find_notebooklm_storage_state()
         saved = import_storage_state(src, profile=prof)
@@ -114,6 +118,8 @@ def _doctor_report(state: CliState, hosts: dict[str, Any]) -> dict[str, Any]:
         try:
             report.update(asyncio.run(_live()))
         except Exception as exc:
+            if isinstance(exc, GFlowError):
+                persist_risk(state.profile, exc)
             report["live_auth_ok"] = False
             report["live_error"] = str(exc)
 

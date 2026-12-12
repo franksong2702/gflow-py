@@ -9,6 +9,7 @@ import mimetypes
 from pathlib import Path
 from typing import Any
 
+from .._mcp_pause import check_profile
 from .._proto import (
     RPC_GET_MEDIA,
     RPC_SAVE_VIDEO_FRAME,
@@ -60,6 +61,7 @@ class _MediaMixin(ClientBase):
         build_fn: Any,
     ) -> Any:
         """Execute a reCAPTCHA-protected mutation via same-page Chrome fetch, with 1-shot auth recovery."""
+        check_profile(self._profile)
         if hasattr(self._recaptcha, "call_guarded_rpc"):
             try:
                 return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn)

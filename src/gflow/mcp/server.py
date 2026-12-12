@@ -20,6 +20,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 
+from .._mcp_pause import check_profile, persist_risk
 from .._stats import event
 from ..auth import (
     DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
@@ -124,7 +125,7 @@ SERVER_INSTRUCTIONS = (
     "On risk or quota stops, ask the operator for help. Never resubmit a job after a poll error. "
     "Generation soft-wait covers polling only (default 25s, max 35s). If the response was lost, poll by key "
     "and check project media or exports before resubmitting. Missing records can mean duplicate charges on retry.\n"
-    "4. Session Auto-Renewal & Errors: Background keepalive rotates Google cookies via `RotateCookies` every "
+    "4. Session Auto-Renewal & Errors: Outside risk pauses, background keepalive rotates Google cookies via `RotateCookies` every "
     "9 minutes (540s) with 3-rung reactive recovery; if unrecoverable, tools fail fast with `AUTH_EXPIRED` "
     "instructing the operator to run `gflow login` on the server host (verifiable via `flow_account_usage(profile='expired-test')`). "
     "All tool failures return structured JSON with `error_code` in "
@@ -284,7 +285,9 @@ class _ClientManager:
         factory: ClientFactory,
         *,
         keepalive_interval: float = 0.0,
+        profile: str | None = None,
     ) -> None:
+        self._profile = profile
         self._factory = factory
         self._keepalive_interval = keepalive_interval
         self._client: FlowClient | None = None
@@ -306,6 +309,12 @@ class _ClientManager:
             return self._client
 
     async def _run_single_rotation(self) -> None:
+        if self._profile:
+            try:
+                check_profile(self._profile)
+            except GFlowError:
+                self._last_status = "paused"
+                return
         self._attempt_count += 1
         self._last_attempt_ts = time.time()
         try:
@@ -334,6 +343,8 @@ class _ClientManager:
             raise
         except Exception as exc:
             self._last_status = f"error: {type(exc).__name__}"
+            if isinstance(exc, GFlowError):
+                persist_risk(self._profile, exc)
 
     def renewal_telemetry(self) -> dict[str, Any]:
         cooldown = 0.0
@@ -350,7 +361,7 @@ class _ClientManager:
             "mechanism": (
                 "Proactive POST https://accounts.google.com/RotateCookies every 540s (9m) "
                 "+ 3-rung reactive recovery (disk RotateCookies -> sibling ~/.notebooklm sync -> "
-                "headless browser_profile SSO re-mint); raises AUTH_EXPIRED if all fail."
+                "headed browser_profile recovery); raises AUTH_EXPIRED if all fail."
             ),
             "on_failure_error_code": "AUTH_EXPIRED",
             "on_failure_operator_action": "Run 'gflow login' on the server host",
@@ -453,7 +464,7 @@ def create_server(
         return client
 
     factory = client_factory or default_client
-    manager = _ClientManager(factory, keepalive_interval=effective_keepalive)
+    manager = _ClientManager(factory, keepalive_interval=effective_keepalive, profile=resolved_profile)
     jobs = job_store or JobStore()
 
     @asynccontextmanager

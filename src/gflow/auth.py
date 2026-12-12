@@ -16,7 +16,9 @@ from typing import Any
 import httpx
 
 from ._lease import ProfileLease
-from ._recaptcha import _allow_bundled_chromium, _resolve_headless, persistent_launch_extras
+from ._mcp_pause import check_profile
+from ._stats import event
+from ._recaptcha import _allow_bundled_chromium, _resolve_headless, persistent_launch_extras, require_display
 from ._rpc import FLOW_BASE_URL
 from .exceptions import AuthError, GFlowError, ProfileLockedError
 from .paths import (
@@ -348,73 +350,87 @@ def _is_unauthenticated_flow_url(url: str) -> bool:
     return path == "/about" or path.startswith("/about/")
 
 
-async def _headless_remint_from_browser_profile(
+async def _read_browser_session(context: Any, dest_storage: Path) -> httpx.Cookies | None:
+    page = context.pages[0] if context.pages else await context.new_page()
+    await page.goto(f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
+    if _is_unauthenticated_flow_url(page.url):
+        return None
+    for _ in range(15):
+        snlm0e = await page.evaluate(
+            "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
+        )
+        if snlm0e:
+            await asyncio.sleep(0.8)
+            dest_storage.parent.mkdir(parents=True, exist_ok=True)
+            await context.storage_state(path=str(dest_storage))
+            try:
+                os.chmod(dest_storage, 0o600)
+            except OSError:
+                pass
+            jar = load_cookies_from_storage(dest_storage)
+            # Do NOT RotateCookies here: an extra HTTP-side rotation immediately
+            # diverges storage_state.json from the browser_profile's native cookies.
+            return jar
+        await asyncio.sleep(0.4)
+    return None
+
+
+async def _open_recovery_context(p: Any, browser_dir: Path, profile: str) -> Any:
+    channels: tuple[str | None, ...] = ("chrome", None) if _allow_bundled_chromium() else ("chrome",)
+    context = None
+    for ch in channels:
+        try:
+            launch_kwargs: dict[str, Any] = {
+                "user_data_dir": str(browser_dir),
+                "headless": False,
+                "args": ["--disable-blink-features=AutomationControlled"],
+            }
+            if ch is not None:
+                launch_kwargs["channel"] = ch
+            launch_kwargs.update(persistent_launch_extras(ch))
+            context = await p.chromium.launch_persistent_context(**launch_kwargs)
+            event(profile, "recovery_browser_headed")
+            break
+        except Exception:
+            context = None
+    return context
+
+
+async def _remint_from_browser_profile(
     browser_dir: Path,
     dest_storage: Path,
+    profile: str,
 ) -> httpx.Cookies | None:
-    """Attempt silent headless cookie re-mint from a persistent Chromium profile directory."""
+    """Restore a session with a visible browser from a persistent Chromium profile directory."""
     if not browser_dir.is_dir():
         return None
     # Check if profile actually has Cookies sqlite DB (i.e. was logged into before)
     has_cookies_db = (browser_dir / "Default" / "Cookies").exists() or (browser_dir / "Cookies").exists()
     if not has_cookies_db:
         return None
+    check_profile(profile)
+    require_display()
+    _resolve_headless(None)
     try:
         from playwright.async_api import async_playwright
     except ImportError:
         return None
 
     try:
-        async with ProfileLease(browser_dir, purpose="headless-remint"):
+        async with ProfileLease(browser_dir, purpose="headed-remint"):
             async with async_playwright() as p:
-                channels: tuple[str | None, ...] = ("chrome", None) if _allow_bundled_chromium() else ("chrome",)
-                context = None
-                for ch in channels:
-                    try:
-                        launch_kwargs: dict[str, Any] = {
-                            "user_data_dir": str(browser_dir),
-                            "headless": _resolve_headless(None),
-                            "args": ["--disable-blink-features=AutomationControlled"],
-                        }
-                        if ch is not None:
-                            launch_kwargs["channel"] = ch
-                        launch_kwargs.update(persistent_launch_extras(ch))
-                        context = await p.chromium.launch_persistent_context(**launch_kwargs)
-                        break
-                    except Exception:
-                        context = None
+                context = await _open_recovery_context(p, browser_dir, profile)
                 if context is None:
                     return None
                 try:
-                    page = context.pages[0] if context.pages else await context.new_page()
-                    await page.goto(f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
-                    if _is_unauthenticated_flow_url(page.url):
-                        return None
-                    for _ in range(15):
-                        snlm0e = await page.evaluate(
-                            "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
-                        )
-                        if snlm0e:
-                            await asyncio.sleep(0.8)
-                            dest_storage.parent.mkdir(parents=True, exist_ok=True)
-                            await context.storage_state(path=str(dest_storage))
-                            try:
-                                os.chmod(dest_storage, 0o600)
-                            except OSError:
-                                pass
-                            jar = load_cookies_from_storage(dest_storage)
-                            # Do NOT RotateCookies here: an extra HTTP-side rotation immediately
-                            # diverges storage_state.json from the browser_profile's native cookies.
-                            return jar
-                        await asyncio.sleep(0.4)
-                    return None
+                    return await _read_browser_session(context, dest_storage)
                 finally:
                     await context.close()
     except ProfileLockedError as exc:
-        logger.debug("Headless browser_profile re-mint skipped (profile locked): %s", exc)
+        logger.debug("Headed browser_profile re-mint skipped (profile locked): %s", exc)
         return None
     except Exception as exc:
-        logger.debug("Headless browser_profile re-mint skipped/failed (%s): %s", browser_dir, exc)
+        logger.debug("Headed browser_profile re-mint skipped/failed (%s): %s", browser_dir, exc)
         return None
 
 
@@ -427,6 +443,7 @@ async def recover_google_session(
 
     Raises :class:`AuthError` (`error_code="AUTH_EXPIRED"`) immediately if all rungs fail.
     """
+    check_profile(profile)
     relogin_cmd = "gflow login" if profile == "default" else f"gflow --profile {profile} login"
     if os.environ.get("GFLOW_DISABLE_AUTO_RENEW") == "1":
         raise AuthError(
@@ -441,6 +458,7 @@ async def recover_google_session(
             disk_jar = load_cookies_from_storage(storage_path)
             if await _verify_jar_against_flow(disk_jar):
                 rotated = await rotate_google_cookies(storage_path, source_jar=disk_jar)
+                event(profile, "recovery_disk")
                 return rotated or disk_jar
         except AuthError:
             pass
@@ -448,6 +466,7 @@ async def recover_google_session(
         # Rung 1: Direct RotateCookies POST against storage_path
         rotated = await rotate_google_cookies(storage_path)
         if rotated is not None and await _verify_jar_against_flow(rotated):
+            event(profile, "recovery_rotation")
             logger.info("Recovered Google Flow session via RotateCookies (Rung 1).")
             return rotated
 
@@ -471,12 +490,13 @@ async def recover_google_session(
                         except OSError:
                             pass
                         rotated = await rotate_google_cookies(storage_path, source_jar=sib_jar)
+                        event(profile, "recovery_sibling")
                         logger.info("Recovered Google Flow session from active sibling profile %s (Rung 2).", candidate)
                         return rotated or sib_jar
                 except Exception:
                     continue
 
-    # Rung 3: Headless persistent browser_profile silent SSO re-mint
+    # Rung 3: Visible browser session recovery
     if os.environ.get("GFLOW_DISABLE_HEADLESS_REAUTH") != "1":
         candidate_dirs = [
             get_profile_dir(profile, create=False) / "browser_profile",
@@ -487,14 +507,15 @@ async def recover_google_session(
                 Path.home() / ".notebooklm" / "profiles" / "default" / "browser_profile"
             )
         for bdir in candidate_dirs:
-            reminted = await _headless_remint_from_browser_profile(bdir, storage_path)
+            reminted = await _remint_from_browser_profile(bdir, storage_path, profile)
             if reminted is not None and await _verify_jar_against_flow(reminted):
-                logger.info("Recovered Google Flow session via headless browser_profile %s (Rung 3).", bdir)
+                event(profile, "recovery_browser")
+                logger.info("Recovered Google Flow session via headed browser_profile %s (Rung 3).", bdir)
                 return reminted
 
     raise AuthError(
         f"AUTH_EXPIRED: Google Flow login session for profile '{profile}' has expired and "
-        "automatic renewal (RotateCookies + sibling sync + headless browser_profile re-mint) "
+        "automatic renewal (RotateCookies + sibling sync + headed browser_profile re-mint) "
         f"could not recover it. Please notify the operator to run '{relogin_cmd}' on the server host.",
         details={"profile": profile, "relogin_command": relogin_cmd},
     )
@@ -555,6 +576,8 @@ async def login_via_browser(
             retriable=False,
         ) from exc
 
+    require_display()
+    _resolve_headless(None)
     resolved_profile = get_active_profile(profile)
     browser_dir = get_browser_profile_dir(resolved_profile)
     dest = storage_override or get_storage_state_path(resolved_profile)
@@ -586,6 +609,7 @@ async def login_via_browser(
                     }
                     launch_kwargs.update(persistent_launch_extras(ch))
                     context = await p.chromium.launch_persistent_context(**launch_kwargs)
+                    event(resolved_profile, "login_browser_headed")
                     break
                 except Exception as exc:
                     if idx + 1 < len(channels_to_try):

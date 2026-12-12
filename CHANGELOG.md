@@ -9,6 +9,15 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Fixed
+
+- Persist CLI risk challenges across CLI and MCP, stop background renewal while risk-paused, and preserve the upstream error even if marker storage fails (#108).
+- Count rejected attempts in completion rates. Inspect local stops with `gflow mcp status`. Local history now distinguishes recovery paths, headed browser launches and public risk codes (#109).
+
+### Changed
+
+- Browser work now requires a visible desktop. Remove `--headless`, `GFLOW_HEADED=0` and SDK `headless_recaptcha=True`. There is no headless fallback. Offline preflight and reports remain available without a display (#109).
+
 ## [0.7.1] - 2026-12-12
 
 ### Fixed
