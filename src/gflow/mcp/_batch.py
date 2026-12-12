@@ -17,7 +17,7 @@ _FIELDS = {
     "generate_image": _COMMON | {"base_image"},
     "generate_video": _COMMON | {"start_frame", "end_frame", "duration", "resolution"},
 }
-_BLOCKING = {"submitting", "running", "uncertain"}
+_BLOCKING = {"submitting", "running", "uncertain", "failed"}
 
 
 def digest(value: Any) -> str:
@@ -73,7 +73,7 @@ def plan_steps(steps: list[Row]) -> list[Row]:
         prior[name] = {
             "step_id": name, "op": step["op"], "count": params["count"], "dependencies": deps,
             "fingerprint": digest([params, [(d, prior[d]["fingerprint"]) for d in deps]]),
-            "status": "pending", "media_ids": [],
+            "status": "pending", "attempt": 0, "media_ids": [],
         }
     return list(prior.values())
 
@@ -88,7 +88,7 @@ def revise(plan: list[Row], old: Row | None, expected_revision: int | None = Non
     if [r["fingerprint"] for r in previous] == [r["fingerprint"] for r in plan]:
         return old
     if expected_revision is None or any(r["status"] in _BLOCKING for r in previous):
-        raise ValidationError("Plan changed. Resolve active work and provide expected_revision to revise.")
+        raise ValidationError("Plan changed. Resolve active or blocked work and provide expected_revision to revise.")
     reusable = {r["fingerprint"]: r for r in previous if r["status"] == "completed"}
     return {"revision": old["revision"] + 1, "steps": [reusable.get(r["fingerprint"], r) for r in plan]}
 

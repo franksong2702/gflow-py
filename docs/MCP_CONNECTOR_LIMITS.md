@@ -64,10 +64,8 @@ For example, these three steps animate a generated frame and create a separate p
   submission lacks a durable job, check project media before taking further
   action. A lost response never authorizes a new key. If the local job expires
   (7 days or 2,000 records), resume polls the retained media IDs directly.
-- Until explicit step resolution is available, a blocked step cannot be reset.
-  Check project media first. If you must continue, build a separate plan for
-  only the remaining work with verified media UUIDs. Submitting the entire
-  original plan under a new key can generate and charge for every step again.
+- For a blocked step follow the recovery procedure below. Starting the entire
+  plan under another key can regenerate and charge for every completed step.
 - To revise a settled plan, supply edited steps and the current
   `expected_revision` to resume. Only unchanged completed steps are reused.
   A changed input invalidates its dependents. Use `flow_get_media` for fresh links.
@@ -77,6 +75,37 @@ For example, these three steps animate a generated frame and create a separate p
   References must be media UUIDs or earlier single-output images (`$step_id`
   or `$prev`). Uploads, local paths, extensions and edits are outside this subset.
   `GFLOW_MAX_CREDITS` applies per call. No cumulative budget or cancellation yet.
+
+### Resolve a blocked batch step
+
+Read `flow_batch_status` and inspect project media before deciding. For a step
+still marked `submitting`, try `flow_batch_resume` first to recover a recorded
+job. Resolution is refused while the original submission is still in flight or
+a durable job can be recovered. A missing record does not prove non-generation.
+
+Call `flow_batch_resolve` with the same `project_id`, `batch_key`, current
+`step_id`, `expected_revision` from status and one action.
+
+| Action | When to use it | Effect |
+| --- | --- | --- |
+| `found` | Uncertain, partial or orphaned submission | Provide distinct `media_ids`. Each must match the project, ID and expected kind and be finished and downloadable. The caller verifies creative intent. For fewer outputs explicitly set `accept_partial=true`. |
+| `missing` | Uncertain or orphaned submission, only after confirming nothing was produced | Return the step to pending with a fresh attempt. Never use this to replace an existing partial result without checking it. |
+| `retry` | Confirmed failure | Return the failed step to pending with a fresh attempt. |
+
+For example, after verifying that a missing response actually yielded the
+expected frame, pass the following arguments to `flow_batch_resolve`.
+
+```json
+{"project_id":"PROJECT","batch_key":"lake","step_id":"frame","expected_revision":1,
+ "action":"found","media_ids":["VERIFIED_FRAME_ID"]}
+```
+
+Resolution itself never submits. Use the returned revision and original
+manifest for the next `flow_batch_resume`. A new attempt uses a different
+idempotency key and may spend credits again. Dependent steps are invalidated,
+independent completed outputs are kept, and a stale decision is rejected.
+No action overrides the account pause or automatically clears an old job claim.
+If the outcome is still unclear, leave the step blocked.
 
 ### Local MCP scheduler
 

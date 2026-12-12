@@ -156,6 +156,13 @@ class GenerationScheduler:
         finally:
             self._reserved -= count
 
+    def release_resolved(self, job_id: str) -> None:
+        """Release only this job's slots. Its old idempotency claim stays intact."""
+        self._uncertain.pop(job_id, None)
+        for mid, (owner, _) in list(self._pending.items()):
+            if owner == job_id:
+                self._pending.pop(mid)
+
     def track(self, job_id: str, ids: list[str]) -> None:
         self._uncertain.pop(job_id, None)
         for mid in ids:

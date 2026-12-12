@@ -133,6 +133,10 @@ class JobStore:
                 "(idempotency_key 已用于不同参数，请换新 key)"
             )
 
+    def is_submitting(self, op: str, key: str) -> bool:
+        """A shielded submission can outlive the caller that started it."""
+        return self._idem_composite(op, key) in self._in_flight
+
     async def submit_or_reuse(
         self,
         *,

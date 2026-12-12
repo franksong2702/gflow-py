@@ -11,6 +11,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- `flow_batch_resolve` verifies recovered assets or explicitly reopens a blocked step without replaying the batch (#71).
 - Caller-driven `flow_batch_submit` and `flow_batch_resume` for image and video generation (#66).
 - Profile-scoped batch checkpoints and read-only MCP `flow_batch_status` (#65).
 
