@@ -177,6 +177,31 @@ for `GFLOW_MCP_MAX_PENDING_OUTPUTS` and account stop behavior.
 
 > **Automated Protocol & Changelog Monitoring**: `.github/workflows/flow-watch.yml` runs daily with zero cookies and zero credits (`scripts/ci/rpc_drift.py` verifies all Boq RPC IDs against `flow.google.com`'s public JS bundles, and `scripts/ci/flow_changelog_watch.py` opens one deduplicated issue per new Flow changelog entry).
 
+#### Inspect downloaded files offline
+
+```bash
+gflow inspect ./shot.jpg
+gflow inspect ./clip.mp4 --json --frames-dir ./clip-review
+```
+
+Install FFmpeg (5.1 or newer) and put both `ffmpeg` and `ffprobe` on your PATH.
+Pass a local file, such as the `saved_path` from a download. The command
+recognizes PNG, JPEG, WebP and common video containers (MP4, MOV, M4V, 3GP,
+WebM, Matroska and AVI) by content. It checks that the primary visual stream
+and any audio tracks decode, and reports rotation-adjusted pixel dimensions,
+video duration when available, and whether an audio track is present. An
+audio track can contain silence.
+
+The report lists the first, middle and last decoded frames (one for a still
+image). `--frames-dir` writes PNG previews up to 320 pixels along the longest
+edge into a new directory. `black_sample` means at least 98% of a sampled
+frame had luma at or below 16/255. `still_samples` means the mean absolute RGB
+difference between each pair of neighboring samples was at most 2/255.
+Review these flags in context. They cover the sampled frames and exit 0 on
+successful inspection. Unsupported, unreadable or undecodable media exits 2.
+Inspection limits the primary frame to 40 megapixels and each subprocess to
+30 seconds. It uses no Flow account and spends zero credits.
+
 ### 3. Single-Session Batching (`gflow batch`) & Safe Multi-Batch Pacing
 
 Batch `generate_image` and `generate_video` use the same numbering for a file output. With `--resume`, all requested files must be nonempty to skip the step. A partial set stops the batch before resubmission. Restore missing files or set `"skip_existing": false` on that step to regenerate the set (which can cost credits).
