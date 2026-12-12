@@ -15,6 +15,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 - Respect account stops in online planning and model discovery. Offline checks remain available (#90).
 - Reject unlisted and disabled model keys in online CLI and MCP preflight, separately from missing prices (#92).
 - Check direct generation against the account catalog, honor the edit tier before quoting and reject unsafe price estimates (#94).
+- Let cancelled batches collect in-flight results and checkpoint frame IDs before detail reads (#97).
 
 ## [0.5.0] - 2026-12-12
 

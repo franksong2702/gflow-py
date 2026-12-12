@@ -72,7 +72,7 @@ def _invalidate_dependents(rows: list[Row], step_id: str) -> None:
 
 
 def _reset(row: Row) -> None:
-    for field in ("job_id", "idempotency_key", "accepted_partial", "failed_media_ids", "completed_media_ids"):
+    for field in ("frame_checks", "job_id", "idempotency_key", "accepted_partial", "failed_media_ids", "completed_media_ids"):
         row.pop(field, None)
     row.update(status="pending", media_ids=[])
 
