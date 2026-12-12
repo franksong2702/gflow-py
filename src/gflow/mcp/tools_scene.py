@@ -37,16 +37,18 @@ def register(ctx: ToolContext) -> None:
     @structured_tool
     async def flow_scene_list(project_id: str | None = None) -> list[dict[str, Any]]:
         """List all Scene Builder multi-clip timelines in a Flow project."""
-        client = await manager.get()
-        scenes = await client.list_scenes(project_id)
+        with scheduler.mutation():
+            client = await manager.get()
+            scenes = await client.list_scenes(project_id)
         return [s.to_dict() for s in scenes]
 
     @mcp.tool()
     @structured_tool
     async def flow_scene_get(scene_id: str, project_id: str | None = None) -> dict[str, Any]:
         """Inspect ordered clips and trim timestamps inside a Scene Builder timeline."""
-        client = await manager.get()
-        scene = await client.get_scene(project_id, scene_id)
+        with scheduler.mutation():
+            client = await manager.get()
+            scene = await client.get_scene(project_id, scene_id)
         return scene.to_dict()
 
     @mcp.tool()
