@@ -1,0 +1,96 @@
+"""Image planning limits use synthetic data without accessing an account."""
+import json
+from unittest.mock import AsyncMock, MagicMock, Mock
+
+import pytest
+from click.testing import CliRunner
+from fastmcp.exceptions import ToolError
+
+from gflow.capabilities import capabilities
+from gflow.cli.main import CliState, cli
+from gflow.client import FlowClient
+from gflow.exceptions import ValidationError
+from gflow.mcp.server import create_server
+from gflow.preflight import preflight_steps
+from gflow.types import ModelVariant
+
+
+def image(model, count):
+    return dict(op="generate_image", prompt="lake", model=model, refs=[f"ref-{i}" for i in range(count)])
+
+
+@pytest.mark.parametrize("model", ["3", "Nano-Banana-3", "paper-volcano", "BELUGA_THINKING_MED"])
+def test_reference_ceiling_is_per_image_request(model):
+    assert preflight_steps([dict(image(model, 14), count=4)], check_local_files=False)["ok"]
+    report = preflight_steps([image(model, 15)], check_local_files=False)
+    assert not report["ok"]
+    assert "14" in report["steps"][0]["errors"][0]["message"]
+
+
+def test_documented_image_features_are_distinct_from_supported_fields():
+    report = capabilities("image")
+    by_model = {r["model"]: r for r in report["capabilities"]}
+    nb = by_model["3"]
+    assert nb["documented"]["native_resolutions"] == ["1K", "2K"]
+    assert nb["implemented"]["native_resolution_selector"] is False
+    assert nb["implemented"]["max_references"] == 14
+    assert by_model["pro"]["documented"]["retirement_date"] == "2026-12-22"
+    assert by_model["pro"]["account"]["status"] == "unknown"
+    assert by_model["lite"]["documented"]["quota_pool"] == by_model["2.1"]["documented"]["quota_pool"]
+    assert report["max_video_references"] == 3
+    assert preflight_steps([image("2.1", 15)], check_local_files=False)["ok"]
+
+
+def test_announce_catalog_and_documented_retirement_without_model_switching():
+    pro = image("pro", 0)
+    report = preflight_steps([pro])
+    row = report["steps"][0]
+    assert row["model_key"] == "GEM_PIX_2" and report["ok"]
+    assert any("2026-12-22" in w and "Ultra" in w for w in row["warnings"])
+    variant = ModelVariant("GEM_PIX_2", "pro", "Pro", "image", retirement_date="2026-12-24")
+    fresh = preflight_steps([pro], models=[variant])["steps"][0]
+    assert any("2026-12-24" in w and "catalog" in w for w in fresh["warnings"])
+    assert fresh["model_key"] == row["model_key"]
+
+
+async def test_mcp_and_sdk_reject_before_opening_client_or_upload(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    factory = Mock(side_effect=AssertionError("unexpected client"))
+    server = create_server(client_factory=factory, restricted=True)
+    refs = image("3", 15)["refs"]
+    with pytest.raises(ToolError, match="14"):
+        await server.call_tool("flow_generate_image", {"prompt": "lake", "reference_media_ids": refs})
+    factory.assert_not_called()
+    fake = MagicMock()
+    fake._get_valid_model_keys = AsyncMock(return_value=None)
+    with pytest.raises(ValidationError, match="14"):
+        await FlowClient.generate_image(fake, "p", "lake", references=refs)
+    fake._ensure_media_id.assert_not_called()
+    fake._call_guarded.assert_not_called()
+
+
+def test_cli_refuses_before_session(monkeypatch, tmp_path):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    factory = Mock(side_effect=AssertionError("unexpected client"))
+    monkeypatch.setattr(CliState, "make_client", factory)
+    result = CliRunner().invoke(cli, ["--json", "generate", "image", "lake"] + ["--ref", "sample.png"] * 15)
+    assert result.exit_code == 2
+    assert "14" in json.loads(result.output)["error"]["message"]
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("options,reason", [
+    ({"resolution": "2K"}, "resolution"),
+    ({"style_preset": "watercolor"}, "style_preset"),
+    ({"refs": "frame"}, "list"),
+    ({"refs": ["x"] * 15}, "14"),
+])
+def test_cli_rejects_unsupported_image_tail_before_creating_project(options, reason, tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    factory = Mock(side_effect=AssertionError("unexpected client"))
+    monkeypatch.setattr(CliState, "make_client", factory)
+    steps = [image("3", 0), {**image("3", 0), **options}]
+    assert not preflight_steps(steps)["ok"]
+    result = CliRunner().invoke(cli, ["--json", "batch", "-"], input=json.dumps({"create_project": "film", "steps": steps}))
+    assert result.exit_code == 2 and reason in json.loads(result.output)["error"]["message"]
+    factory.assert_not_called()

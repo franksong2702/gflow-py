@@ -55,6 +55,7 @@ class _ImageMixin(ClientBase):
             model,
             aspect_ratio=aspect_ratio,
             count=count,
+            n_references=len(references or []),
             valid_keys=await self._get_valid_model_keys("image"),
         )
         await self._enforce_credit_budget(model_key, kind="image", count=count, max_credits=max_credits)
