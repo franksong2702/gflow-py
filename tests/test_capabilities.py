@@ -107,3 +107,24 @@ async def test_catalog_refresh_and_stop_signal(tmp_path):
         await tool.fn(kind="image", offline=False)
     assert json.loads(str(exc.value))["error_code"] == "RATE_LIMITED"
     assert Client.list_models.await_count == 3
+
+
+def test_documentation_snapshot_does_not_overclaim():
+    report = capabilities("video")
+    omni_frames = row(report, "omni", "START_END_FRAMES")
+    assert omni_frames["documented"]["supported"] is None and "first-and-last" in omni_frames["documented"]["note"]
+    assert omni_frames["implemented"]["supported"] is True  # client support is reported separately
+    assert row(report, "lite", "START_END_FRAMES")["documented"]["supported"] is True
+    assert "not covered" in row(report, "fast", "TEXT")["documented"]["note"].lower()
+
+
+def test_unknown_image_alias_does_not_break_the_report(monkeypatch):
+    import gflow.capabilities as caps
+
+    def _reject(model, **kwargs):
+        raise caps.ValidationError(f"retired: {model}")
+
+    monkeypatch.setattr(caps, "check_image_request", _reject)
+    rows = [r for r in caps.capabilities("image")["capabilities"]]
+    assert rows and all(r["implemented"]["supported"] is False for r in rows)
+

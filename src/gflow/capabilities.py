@@ -26,16 +26,22 @@ def _documented(model: str, mode: str) -> dict[str, Any]:
             return {"supported": False}
         return {"supported": True, "seconds": [8] if mode == "REFERENCES" else [4, 6, 8]}
     if model == "omni":
+        if mode == "START_END_FRAMES":
+            # The page lists "Frames to Video" for Omni but, unlike Lite, not "First and last".
+            return {"supported": None, "note": "Frames to Video is listed; first-and-last frame control is not stated."}
         if mode == "EXTEND_VIDEO":
             return {"supported": True, "subscription_required": True, "seconds": list(range(3, 11))}
         return {"supported": True, "free_seconds": list(range(3, 11)), "paid_seconds": list(range(3, 16))}
-    return {"supported": None}
+    return {"supported": None, "note": "Not covered by this documentation snapshot."}
 
 
 def _variants(model: str, mode: str, keys: set[str] | None) -> dict[int | None, str]:
     """Probe local validators, using the same landscape 720p defaults as preflight."""
     if mode == "IMAGE":
-        return {None: check_image_request(model, aspect_ratio="16:9", valid_keys=keys)}
+        try:
+            return {None: check_image_request(model, aspect_ratio="16:9", valid_keys=keys)}
+        except ValidationError:
+            return {}  # e.g. an alias that was retired: report it as unsupported, don't fail the report
     if mode == "EDIT_VIDEO":
         try:
             key = check_edit_request(model, prompt="preview", resolution="720p", valid_keys=keys)
