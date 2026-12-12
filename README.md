@@ -167,6 +167,11 @@ For generation, editing, extension and upsampling, use `-d` to download. With `-
 
 Every command supports `--json` for deterministic agent parsing, `-p / --profile <name>` and `-P / --project <id>` for stateless scripting, `--headed / --headless` (or `GFLOW_HEADED=1/0`) to control visible vs. headless Chrome (**headed by default on desktop hosts** — macOS, Windows, and Linux with `DISPLAY`/`WAYLAND_DISPLAY` — so real-Keychain/DPAPI `browser_profile/` cookies decrypt cleanly and avoid headless `RISK_CHALLENGED`; falls back to headless on display-less Linux servers), `--max-credits <N>` (or `GFLOW_MAX_CREDITS=<N>`) to abort before submitting if estimated Flow credit cost exceeds budget, and `--browser-engine patchright` (or `GFLOW_BROWSER_ENGINE=patchright`, installable via `pip install 'gflow-py[patchright]'`) as an opt-in patched browser engine that avoids CDP `Runtime.enable` leaks on strict proxy lines. Mutations automatically reuse each profile's persistent `browser_profile/` directory under a cross-process advisory lease (`GFLOW_LEASE_WAIT_SECONDS` to wait on contention; fails fast by default; `GFLOW_BROWSER_IDLE_SECONDS=0` by default keeps the warm window open, or set `>0` to auto-close and release the lease after inactivity) and refuse silent downgrade to bundled Chromium unless `GFLOW_ALLOW_BUNDLED_CHROMIUM=1` is set (set `GFLOW_PERSISTENT_PROFILE=0` to force an ephemeral context). Mounted `gflow-mcp` generation tools also enforce a local token-bucket rate limiter (`GFLOW_MCP_RATE_LIMIT_CAPACITY=8`, `GFLOW_MCP_RATE_LIMIT_REFILL_SECONDS=20`; set capacity to `0` to disable) to prevent WAF burst triggers.
 
+Use `flow_scheduler_status` to check pending jobs, capacity and cooldown locally.
+MCP reserves up to four outstanding outputs by default across generation tools.
+See [scheduling and recovery](docs/MCP_CONNECTOR_LIMITS.md#local-mcp-scheduler)
+for `GFLOW_MCP_MAX_PENDING_OUTPUTS` and account stop behavior.
+
 > **Automated Protocol & Changelog Monitoring**: `.github/workflows/flow-watch.yml` runs daily with zero cookies and zero credits (`scripts/ci/rpc_drift.py` verifies all Boq RPC IDs against `flow.google.com`'s public JS bundles, and `scripts/ci/flow_changelog_watch.py` opens one deduplicated issue per new Flow changelog entry).
 
 ### 3. Single-Session Batching (`gflow batch`) & Safe Multi-Batch Pacing

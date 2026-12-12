@@ -30,13 +30,14 @@ from ..client import (
     MAX_VIDEO_UPLOAD_BYTES,
     FlowClient,
 )
-from ..exceptions import ValidationError
+from ..exceptions import GFlowError, ValidationError
 from ..media_probe import detect_video_mime
 from ..paths import get_active_profile, load_context
 from ..types import MediaItem
 from ._filelink import FileTransferConfig
 from ._jobs import JobStore
 from ._ratelimit import GenerationRateLimiter
+from ._scheduler import GenerationScheduler
 from ._toolctx import ToolContext
 from ._pathguard import resolve_confined_output
 
@@ -118,6 +119,8 @@ SERVER_INSTRUCTIONS = (
     "Scene export MP4s have a 7-day retention period.\n"
     "3. Use one MCP server per GFLOW_HOME. Reuse `idempotency_key` for the same operation and parameters "
     "while the job is in flight or retained (7 days, up to 2,000 jobs). Poll `flow_poll_media(job_id=...)`. "
+    "Check `flow_scheduler_status` locally before submitting more work. Respect retry_after_seconds. "
+    "On risk or quota stops, ask the operator for help. Never resubmit a job after a poll error. "
     "Generation soft-wait covers polling only (default 25s, max 35s). If the response was lost, poll by key "
     "and check project media or exports before resubmitting. Missing records can mean duplicate charges on retry.\n"
     "4. Session Auto-Renewal & Errors: Background keepalive rotates Google cookies via `RotateCookies` every "
@@ -454,6 +457,7 @@ def create_server(
         auth=auth,
     )
     rate_limiter = GenerationRateLimiter.from_env()
+    scheduler = GenerationScheduler(rate_limiter)
     mcp._gflow_rate_limiter = rate_limiter  # type: ignore[attr-defined]
 
     if file_transfer is not None:
@@ -474,7 +478,7 @@ def create_server(
         expected = {mid.strip() for mid in media_ids if mid.strip()}
         deadline = time.monotonic() + bounded_timeout
         while True:
-            items = await client.poll_media(media_ids, wait=False)
+            items = await scheduler.poll(client, media_ids)
             if any(it.status == "failed" for it in items):
                 return "failed", items
             ready = {it.id for it in items if it.download_url}
@@ -511,12 +515,14 @@ def create_server(
         client = await manager.get()
 
         async def _submit(_job_id: str) -> dict[str, Any]:
-            async with rate_limiter.guard(f"flow_{op}"):
+            async with scheduler.guard(f"flow_{op}", (params or {}).get("count", 1)):
                 submitted_items: list[MediaItem] = await submit_coro_fn(client)
-            mids = [it.id for it in submitted_items if it.id]
+                mids = [it.id for it in submitted_items if it.id]
+                scheduler.track(_job_id, mids)
             proj_id = submitted_items[0].project_id if submitted_items else None
             return {
                 "kind": "media",
+                "status": "running",
                 "project_id": proj_id,
                 "media_ids": mids,
             }
@@ -528,12 +534,18 @@ def create_server(
             params_fingerprint=_params_fingerprint(_with_effective_project(params)),
         )
         media_ids: list[str] = list(record.get("media_ids") or [])
-        status, items = await _poll_soft(
-            client,
-            media_ids,
-            wait=wait,
-            wait_timeout_seconds=wait_timeout_seconds,
-        )
+        try:
+            status, items = await _poll_soft(
+                client, media_ids, wait=wait, wait_timeout_seconds=wait_timeout_seconds,
+            )
+        except GFlowError as exc:
+            # The submission is durable. A failed read must never invite another charge.
+            raise GFlowError(
+                f"Job submitted. Resume with flow_poll_media after resolving: {exc}",
+                error_code=exc.error_code, retriable=False, charged="maybe",
+                next_action="wait" if exc.next_action == "wait" else "reconcile",
+                details={**exc.details, "job_id": record["job_id"], "media_ids": media_ids},
+            ) from exc
         await jobs.update_job(record["job_id"], {"status": status})
         return {
             "job_id": record["job_id"],
@@ -581,7 +593,7 @@ def create_server(
         mcp=mcp,
         manager=manager,
         jobs=jobs,
-        rate_limiter=rate_limiter,
+        scheduler=scheduler,
         file_transfer=file_transfer,
         restricted=restricted,
         resolved_profile=resolved_profile,

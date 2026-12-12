@@ -29,6 +29,12 @@ def register(ctx: ToolContext) -> None:
     _run_media_generation_job = ctx.run_media_generation_job
     _confine_output_path = ctx.confine_output_path
 
+    @mcp.tool()
+    @structured_tool
+    async def flow_scheduler_status() -> dict[str, Any]:
+        """Inspect local generation capacity, cooldown and pending job IDs without contacting Flow."""
+        return ctx.scheduler.status()
+
     # ── 1. Account & Catalog Tools ───────────────────────────────────────────
 
     @mcp.tool()

@@ -19,7 +19,7 @@ from .._proto import (
 )
 
 from ..exceptions import (
-    GenerationError,
+    GenerationError, QuotaExceededError, RateLimitedError, RiskChallengedError,
 )
 from .._validate import check_image_request
 from ..types import (
@@ -217,6 +217,12 @@ class _ImageMixin(ClientBase):
                 item = await self.get_media(layer.media_id)
                 if item and item.download_url:
                     dl_url = item.download_url
+            except (QuotaExceededError, RateLimitedError, RiskChallengedError) as exc:
+                # Layers already exist. Preserve their IDs instead of inviting another submission.
+                exc.details["layer_media_ids"] = [row.media_id for row in layers]
+                exc.retriable = False
+                exc.next_action = "wait"
+                raise
             except Exception:
                 pass
             enriched.append(

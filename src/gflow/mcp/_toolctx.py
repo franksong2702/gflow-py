@@ -9,7 +9,7 @@ from typing import Any
 from fastmcp import FastMCP
 
 from ._jobs import JobStore
-from ._ratelimit import GenerationRateLimiter
+from ._scheduler import GenerationScheduler
 
 
 @dataclass(frozen=True)
@@ -19,7 +19,7 @@ class ToolContext:
     mcp: FastMCP
     manager: Any  # server._ClientManager (Any avoids an import cycle)
     jobs: JobStore
-    rate_limiter: GenerationRateLimiter
+    scheduler: GenerationScheduler
     file_transfer: Any  # FileTransferConfig | None
     restricted: bool
     resolved_profile: str

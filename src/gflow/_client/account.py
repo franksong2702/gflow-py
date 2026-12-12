@@ -18,7 +18,7 @@ from .._proto import (
 )
 
 from ..exceptions import (
-    AuthError,
+    AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError,
 )
 from ..types import (
     AccountCredits,
@@ -62,7 +62,7 @@ class _AccountMixin(ClientBase):
         if self._cached_model_keys is None:
             try:
                 await self.list_models()
-            except AuthError:
+            except (AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError):
                 raise
             except Exception:
                 return None
@@ -94,14 +94,14 @@ class _AccountMixin(ClientBase):
         if self._cached_models is None:
             try:
                 await self.list_models()
-            except AuthError:
+            except (AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError):
                 raise
             except Exception:
                 pass  # fall through: enforce_credit_cap fails closed on an unknown price
         if self._cached_service_tier is None:
             try:
                 await self.get_credits()
-            except AuthError:
+            except (AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError):
                 raise
             except Exception:
                 pass

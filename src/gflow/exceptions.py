@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+import time
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 # Canonical machine-readable error codes (aligned with remote MCP connector spec)
@@ -131,6 +134,22 @@ class RateLimitedError(GFlowError):
     retriable = True
     charged = "no"
     next_action = "retry_after"
+
+    @classmethod
+    def from_http(cls, rpc_id: str, retry_after: str | None) -> RateLimitedError:
+        """Preserve both HTTP delay-seconds and HTTP-date forms of Retry-After."""
+        details = {}
+        if retry_after:
+            try:
+                value = retry_after.strip()
+                if value.isdecimal() and len(value) <= 15:
+                    seconds = int(value)
+                else:
+                    seconds = math.ceil(parsedate_to_datetime(value).timestamp() - time.time())
+                details["retry_after_seconds"] = max(1, seconds)
+            except (TypeError, ValueError, OverflowError, OSError):
+                pass
+        return cls(f"Google Flow rate-limited RPC {rpc_id} (HTTP 429).", details=details)
 
 
 class ProfileLockedError(RateLimitedError):

@@ -38,6 +38,33 @@ Remote VM callers can upload keyframes, reference images, and own 3–15s video 
 
 ## 3. Parallel Generation & HTTP File-Transfer Concurrency (`P2-6`)
 
+### Local MCP scheduler
+
+One server coordinates its active profile. `GFLOW_MCP_MAX_PENDING_OUTPUTS` defaults
+to **4** (positive integer). This local policy is independent of the request token
+bucket and remains active when that bucket is disabled.
+
+- Generation, edit, extend and video upscale reserve the requested count before
+  submission. Returned media IDs occupy slots until a poll observes a download or
+  failure, or two hours pass without an observation. Image upscale and layer
+  decomposition each occupy one slot during the call.
+- If full, check `flow_scheduler_status` for reserved and pending outputs and
+  `pending_job_ids`. Poll those jobs with `flow_poll_media` after the suggested wait.
+  Concurrent polls with the same ordered IDs share one read. Missing rows and
+  previews do not release slots. There is no background polling, queue or automatic
+  retry. Replays of an existing job never consume another slot.
+- Upstream rate limits pause both new generation and media polling for the
+  HTTP `Retry-After` interval (30 seconds if unavailable). Quota exhaustion blocks
+  new generation. Risk challenges also block media polling. Local scheduler
+  status stays available. For either account stop, have the operator resolve
+  the cause before restarting MCP. Never switch accounts to retry.
+- These controls apply to new admissions in this process. They do not cancel
+  calls already admitted, govern CLI, uploads, exports or unrelated reads, or
+  survive restart. Reconcile retained jobs after restart before submitting work.
+  Expired reservations do not establish that a job failed.
+
+### Transport and upstream limits
+
 | Layer | Concurrency Limit | Behavior When Exceeded |
 | --- | --- | --- |
 | **Signed HTTP Uploads (`/files/ul/{token}`)** | **`4` concurrent streams** (`_MAX_CONCURRENT_UPLOADS = 4`) | 5th simultaneous upload immediately receives **HTTP `429 Too Many Requests`** (JTI is rolled back so retrying the same upload link succeeds). |
