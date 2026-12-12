@@ -97,8 +97,11 @@ def _dry_run(state: CliState, manifest_path: str, offline: bool) -> None:
     async def _plan() -> dict[str, Any]:
         if offline:
             return preflight_steps(manifest["steps"], max_credits=max_credits, base_dir=base_dir)
+        state.check_write(render=False)  # Honor profile risk stops before online planning.
         async with state.make_client() as client:
-            return await preflight_with_client(client, manifest["steps"], max_credits=max_credits, base_dir=base_dir)
+            return await preflight_with_client(
+                client, manifest["steps"], max_credits=max_credits, base_dir=base_dir, require_session=True,
+            )
 
     report = _run(_plan())
     if state.as_json:

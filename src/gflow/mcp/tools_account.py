@@ -103,8 +103,9 @@ def register(ctx: ToolContext) -> None:
         kind: Literal["video", "image", "audio"] | None = None,
     ) -> list[dict[str, Any]]:
         """List available Google Flow video (Veo 3.1 / Omni 1.2) and image (Nano Banana) models."""
-        client = await manager.get()
-        models = await client.list_models(kind=kind)
+        with scheduler.mutation():
+            client = await manager.get()
+            models = await client.list_models(kind=kind)
         return [m.to_dict() for m in models]
 
     # ── 2. Project Management Tools ──────────────────────────────────────────

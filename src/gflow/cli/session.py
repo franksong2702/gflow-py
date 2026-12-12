@@ -224,6 +224,7 @@ def cmd_usage(state: CliState) -> None:
 def cmd_capabilities(state: CliState, kind: Literal["image", "video"] | None, account: bool) -> None:
     """Compare documented modes and client support without generating media."""
     async def _online() -> dict[str, Any]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             return await capabilities_with_client(client, kind)
 
@@ -249,6 +250,7 @@ def cmd_capabilities(state: CliState, kind: Literal["image", "video"] | None, ac
 def cmd_models(state: CliState, kind: str | None) -> None:
     """List live video, image, and audio models available to your account."""
     async def _do() -> list[dict[str, Any]]:
+        state.check_write(render=False)
         async with state.make_client() as client:
             items = await client.list_models(kind=kind)
             return [m.to_dict() for m in items]

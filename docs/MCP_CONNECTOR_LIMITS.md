@@ -38,6 +38,15 @@ Remote VM callers can upload keyframes, reference images, and own 3–15s video 
 
 ## 3. Parallel Generation & HTTP File-Transfer Concurrency (`P2-6`)
 
+### Catalog reads and account stops
+
+Live `flow_preflight`, `flow_capabilities` and `flow_list_models` honor the same
+profile risk pause and server cooldown as other scheduled requests. Risk and
+quota signals from these lookups also stop subsequent generation. Check
+`flow_scheduler_status` and follow the indicated wait or recovery action.
+Use `offline=true` on the first two tools to review inputs locally. A valid
+offline plan provides no account authorization and does not clear a pause.
+
 ### Caller-driven generation batches
 
 Use one server per home. Call `flow_preflight` before spending. Pass an explicit
