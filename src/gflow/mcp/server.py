@@ -20,6 +20,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 
+from .._stats import event
 from ..auth import (
     DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
     get_auth_expired_cooldown_remaining,
@@ -445,7 +446,13 @@ def create_server(
     effective_keepalive = (
         default_keepalive if keepalive_interval is None else keepalive_interval
     )
-    factory = client_factory or (lambda: FlowClient.from_storage(profile=resolved_profile))
+
+    def default_client() -> FlowClient:
+        client = FlowClient.from_storage(profile=resolved_profile)
+        client._stats_source = "mcp"
+        return client
+
+    factory = client_factory or default_client
     manager = _ClientManager(factory, keepalive_interval=effective_keepalive)
     jobs = job_store or JobStore()
 
@@ -540,6 +547,8 @@ def create_server(
             submit_fn=_submit,
             params_fingerprint=_params_fingerprint(_with_effective_project(params)),
         )
+        if replayed:
+            event(resolved_profile, "job_reused")
         media_ids: list[str] = list(record.get("media_ids") or [])
         try:
             status, items = await _poll_soft(

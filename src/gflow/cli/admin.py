@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import click
 
+from .._stats import event, report
 from .._mcp_pause import PAUSES, PauseStore
 from ..paths import (
     get_active_profile,
@@ -150,6 +151,8 @@ def cmd_mcp_resume(state: CliState, reason: str, confirm: bool) -> None:
         store = PauseStore(profile)
         cleared = store.clear(reason)
         remaining = store.active()
+        if cleared:
+            event(profile, "resumed_" + reason)
     except OSError as exc:
         raise click.ClickException("Cannot access the profile's MCP pause markers.") from exc
     if state.as_json:
@@ -157,3 +160,26 @@ def cmd_mcp_resume(state: CliState, reason: str, confirm: bool) -> None:
     else:
         outcome = "cleared" if cleared else "not present"
         click.echo(f"{profile} {reason} marker {outcome}. Remaining pause: {remaining or 'none'}.")
+
+
+@cli.command("stats")
+@click.option("--period", type=click.Choice(["day", "week"]), default="day", show_default=True)
+@click.option("--offset", type=click.IntRange(0, 11), default=0, help="0 for current period, 1 for previous.")
+@click.pass_obj
+def cmd_stats(state: CliState, period: str, offset: int) -> None:
+    """Report local usage without opening a session or querying Flow."""
+    data = report(get_active_profile(state.profile), period, offset)
+    if state.as_json:
+        _emit_json(data)
+        return
+    click.echo(f"{period} starting {data['start']} (local) — {data['status']}")
+    if "attempts" in data:
+        click.echo(f"Attempts: {data['attempts']}  Outcomes: {data['outcomes']}  Models: {data['by_model']}")
+        click.echo(f"Reasons: {data['reasons']}  Events: {data['events']}")
+        c = data["credits"]
+        click.echo(f"Known estimates: {c['estimated_known']}  Unpriced: {c['unknown_estimates']}")
+        for key in ("observed_net_decrease", "estimated_in_interval", "difference"):
+            click.echo(f"{key}: {c[key] if c[key] is not None else 'unknown'}")
+        click.echo(c["note"])
+    for hint in data.get("advice", []):
+        click.echo(hint)

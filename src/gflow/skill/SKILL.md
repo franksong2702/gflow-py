@@ -13,6 +13,13 @@ description: >-
 
 Use `gflow` (or the `gflow-mcp` MCP tools when mounted) whenever the user wants to create images, cinematic video shots, multi-shot storyboards, character-consistent clips, or Scene Builder timelines using their Google Flow subscription (`flow.google.com`).
 
+For usage or troubleshooting, start with `gflow --json stats --period day` or
+`flow_stats(period="week", offset=0)`. This profile-local read needs no session.
+Offset 1 selects the previous period. Check status and advice, then consult
+`flow_scheduler_status` for current stops. History is best effort. Missing records
+never authorize a retry. A null credit difference is unknown. Never attribute
+net balance movement to one job or make a paid call to fill missing data.
+
 ## 1. Session, Profiles & Project Context
 
 Always verify authentication and set or pass a project before generating assets:

@@ -28,6 +28,7 @@ from .auth import (
 from .exceptions import (
     AuthError,
 )
+from ._stats import event
 from .paths import get_active_profile, get_storage_state_path
 from .types import (
     ModelVariant,
@@ -63,6 +64,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
     ) -> None:
         self._rpc = rpc
         self._storage_state_path = storage_state_path
+        self._stats_source = "sdk"
         self._profile = profile
         self._recaptcha = RecaptchaTokenProvider(
             storage_state_path,
@@ -88,6 +90,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
                 storage_path=self._storage_state_path,
             )
             await self._recaptcha.reset()
+            event(self._profile, "session_recovered")
             return jar
 
     async def keepalive_rotate(

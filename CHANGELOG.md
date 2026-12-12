@@ -9,6 +9,14 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Added
+
+- Inspect local generation outcomes, failure and recovery events, observed latency and credit estimates with `gflow --json stats --period week` or `flow_stats`. Reports use existing balance samples and never contact Google (#100, #101, #102).
+
+### Changed
+
+- CLI, MCP and SDK now keep best-effort SQLite usage history per profile by default. Set `GFLOW_STATS=0` in each process to opt out. No migration or backfill is required. Net balance movement can include unrelated activity and is never assigned to a single job.
+
 ## [0.6.0] - 2026-12-12
 
 Plan a multi-shot batch with a credit ceiling, reuse named assets across shots,

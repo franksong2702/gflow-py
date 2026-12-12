@@ -40,12 +40,14 @@ class CliState:
         check_pause(reason, render=render, details={}, profile=self.profile)
 
     def make_client(self) -> FlowClient:
-        return FlowClient.from_storage(
+        client = FlowClient.from_storage(
             profile=self.profile,
             storage_path=self.storage,
             headless_recaptcha=(not self.headed) if self.headed is not None else None,
             browser_engine=self.browser_engine,
         )
+        client._stats_source = "cli"
+        return client
 
 
 def _emit_json(payload: Any) -> None:

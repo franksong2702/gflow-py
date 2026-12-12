@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
+from .._stats import event
 from .._mcp_pause import PauseStore, check_pause, pause_state
 from ..client import FlowClient
 from ..exceptions import (
@@ -52,6 +53,7 @@ class GenerationScheduler:
                         self._pending["export:" + jid] = (jid, clock() - age)
 
     def _pause(self, reason: str, exc: GFlowError) -> None:
+        event(self._profile, "paused_" + reason)
         if self._pauses:
             try:
                 self._pauses.record(reason)
@@ -121,6 +123,7 @@ class GenerationScheduler:
         elif isinstance(exc, QuotaExceededError):
             self._pause("quota", exc)
         elif isinstance(exc, RateLimitedError) and not isinstance(exc, ProfileLockedError):
+            event(self._profile, "cooldown")
             delay = exc.details.get("retry_after_seconds")
             raw = delay if isinstance(delay, int) and delay > 0 else None
             delay = raw if raw and raw <= MAX_RETRY_AFTER_SECONDS else DEFAULT_COOLDOWN_SECONDS

@@ -395,3 +395,35 @@ Every structured error includes `charged` (`"no" | "maybe" | "yes"`) and `next_a
 | `RATE_LIMITED` | `true` | HTTP `429`, Boq gRPC `8` (rate/concurrency), or `PublicAitkError` codes `{3, 4, 5, 9, 28, 51}` (`USER_REQUESTS_THROTTLED`, `HIGH_TRAFFIC`, `MODEL_OVERLOADED`, `CONCURRENT_LIMIT_REACHED` when `> 4` parallel video renders run) | Back off (`10–30s`) and retry (reuse the same `idempotency_key`) |
 | `UPSTREAM_ERROR` | `true` | Network error, HTTP `5xx`, Boq gRPC `4`/`13`/`14`, or `PublicAitkError` codes `{0, 27, 35, 42, 54, 58, 72}` (`VIDEO_GENERATION_TIMED_OUT`, `SOMETHING_WENT_WRONG`, `APP_UNAVAILABLE`, `VERTEX_SERVICE_UNAVAILABLE`) | Retry after a short delay (reuse `idempotency_key` if generating) |
 | `NOT_FOUND` | `false` | Nonexistent `project_id`, `scene_id`, `media_id`, `job_id`, `upload_id`, missing local `file_path`, HTTP `404`, or Boq gRPC `5` (`NOT_FOUND`) on entity lookup | **Stop** and verify identifier |
+
+## Local usage reports
+
+Use `flow_stats(period="day", offset=0)` or `gflow --json stats --period day`.
+Reports are on demand, using the host's local calendar. Weeks start Monday.
+Offsets 0–11 select the current or previous periods. Times in records are Unix
+seconds. An authenticated connector can see its active profile's aggregates
+and the latest 20 attempt summaries and 20 non-balance events.
+
+- Each image/video generation, extension, edit, upscale or layer split entering
+  the SDK counts once. Export, upload, offline planning and scheduler refusals
+  are outside the generation count. Model names are allowlisted aliases or
+  `custom`. Polls update the same attempt via hashed output IDs. Attempts are
+  grouped by start time. Latency includes time until completion is observed.
+  Completion rate counts completed / (completed + partial + failed).
+- Events track retries, explicit resolutions, reuse, session recovery, cooldowns
+  and pauses separately from attempt reasons. They can describe the same incident.
+  Advice is historical. Consult current scheduler and job state before acting.
+- Known estimates use dispatch-time catalog prices (highest tier quote when the
+  tier is unknown), excluding rejected calls. Unknown estimates are counted
+  separately. The net decrease is first minus last valid observed balance within
+  the report. Difference subtracts estimates dispatched in that interval only.
+  Missing samples or missing interval prices leave the difference null. Delayed
+  charges, top-ups, account switches and other clients can all affect the result.
+- Storage is `profiles/<profile>/stats.sqlite3` under the gflow home. Writes prune
+  entries older than 90 days. No prompts, filenames, signed links, raw media
+  IDs, exception text or credentials are recorded here. Set `GFLOW_STATS=0`
+  in each process to disable collection and reporting without erasing history.
+  Status is `empty` without a database, `disabled` when opted out, `unavailable`
+  on a failed read, otherwise `ok`. No automatic backfill or added Google calls.
+  Interrupted processes or storage contention may leave gaps. Never use a report
+  as permission to resubmit or as an invoice.

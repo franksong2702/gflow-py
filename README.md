@@ -268,6 +268,16 @@ gflow --profile work --headed --json batch --resume -P <project_uuid> ./storyboa
 
 ---
 
+## Offline usage reports
+
+```bash
+gflow stats                             # today
+gflow --json stats --period week        # this week, starting Monday
+gflow --json stats --period day --offset 1   # yesterday
+```
+
+The equivalent MCP call is `flow_stats(period="week", offset=0)`. No session or extra balance check is needed. The local profile database stores sanitized metadata by default. Set `GFLOW_STATS=0` in each process to disable it. See [report semantics and privacy](docs/MCP_CONNECTOR_LIMITS.md#local-usage-reports) before interpreting credits.
+
 ## Python SDK Usage
 
 ```python
