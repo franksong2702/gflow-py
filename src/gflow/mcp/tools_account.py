@@ -13,6 +13,7 @@ from ..exceptions import ValidationError
 from ..paths import load_context, save_context
 from ._errors import structured_tool
 from ._filelink import DEFAULT_UPLOAD_TTL_SECONDS
+from ._named_assets import register as register_named_assets
 from ._toolctx import ToolContext
 from .server import (MAX_INLINE_IMAGE_BYTES, MAX_URL_FETCH_IMAGE_BYTES, MAX_INLINE_VIDEO_BYTES, MAX_URL_FETCH_VIDEO_BYTES, _PROFILE_SWITCH_DISABLED, _serialize_media)
 
@@ -29,6 +30,8 @@ def register(ctx: ToolContext) -> None:
     _with_effective_project = ctx.with_effective_project
     _run_media_generation_job = ctx.run_media_generation_job
     _confine_output_path = ctx.confine_output_path
+
+    register_named_assets(ctx)
 
     # ── 1. Account & Catalog Tools ───────────────────────────────────────────
 

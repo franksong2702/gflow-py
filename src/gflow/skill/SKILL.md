@@ -143,6 +143,12 @@ gflow upsample <video_media_id> --target 1080p --download
 
 ## 4. Scene Builder (Multi-Shot Timeline & Stitched MP4 Export)
 
+For recurring characters or settings, bind a verified image or video with
+`flow_asset_bind(project_id, name, media_id, kind)` once. Resolve it later with
+`flow_asset_lookup(project_id, name)` in the same profile. Keep the returned
+UUID in the manifest across restarts. Replacing a binding requires its latest
+revision and does not edit existing manifests.
+
 Assemble multiple generated clips into a storyboard timeline, trim/reorder them, and render a single stitched MP4:
 
 ```bash
