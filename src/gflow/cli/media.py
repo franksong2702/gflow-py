@@ -14,6 +14,7 @@ from ..paths import (
 
 
 from ._common import CliState, _emit_json, _run, cli, console
+from ._downloads import serialize_results
 
 
 @cli.command("upscale-image")
@@ -265,14 +266,7 @@ def cmd_generate_image(
                 max_credits=max_credits,
                 wait=wait,
             )
-            out_list: list[dict[str, Any]] = []
-            for it in items:
-                d = it.to_dict()
-                if download and it.download_url:
-                    saved = await client.download_media(it, output_path=output)
-                    d["saved_path"] = str(saved)
-                out_list.append(d)
-            return out_list
+            return await serialize_results(client, items, download=download, output=output)
 
     results = _run(_do())
     if state.as_json:
@@ -339,14 +333,7 @@ def cmd_generate_video(
                 max_credits=max_credits,
                 wait=wait,
             )
-            out_list: list[dict[str, Any]] = []
-            for it in items:
-                d = it.to_dict()
-                if download and it.download_url:
-                    saved = await client.download_media(it, output_path=output)
-                    d["saved_path"] = str(saved)
-                out_list.append(d)
-            return out_list
+            return await serialize_results(client, items, download=download, output=output)
 
     results = _run(_do())
     if state.as_json:
@@ -404,14 +391,7 @@ def cmd_extend(
                 max_credits=max_credits,
                 wait=wait,
             )
-            out_list = []
-            for it in items:
-                d = it.to_dict()
-                if download and it.download_url:
-                    saved = await client.download_media(it, output_path=output)
-                    d["saved_path"] = str(saved)
-                out_list.append(d)
-            return out_list
+            return await serialize_results(client, items, download=download, output=output)
 
     results = _run(_do())
     if state.as_json:
@@ -478,14 +458,7 @@ def cmd_edit(
                 max_credits=max_credits,
                 wait=wait,
             )
-            out_list = []
-            for it in items:
-                d = it.to_dict()
-                if download and it.download_url:
-                    saved = await client.download_media(it, output_path=output)
-                    d["saved_path"] = str(saved)
-                out_list.append(d)
-            return out_list
+            return await serialize_results(client, items, download=download, output=output)
 
     results = _run(_do())
     if state.as_json:
@@ -531,14 +504,7 @@ def cmd_upsample(
                 max_credits=max_credits,
                 wait=wait,
             )
-            out_list = []
-            for it in items:
-                d = it.to_dict()
-                if download and it.download_url:
-                    saved = await client.download_media(it, output_path=output)
-                    d["saved_path"] = str(saved)
-                out_list.append(d)
-            return out_list
+            return await serialize_results(client, items, download=download, output=output)
 
     results = _run(_do())
     if state.as_json:
