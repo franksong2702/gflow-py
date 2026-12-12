@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-12
+
 ### Fixed
 
 - Concurrent CLI and MCP stats writes now queue per profile and use SQLite WAL to reduce missing attempts and stale running results. Reports warn about pending or dropped writes known to this process. A locked database does not hold generation open for the SQLite retry window (#105).
@@ -256,7 +258,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/franksong2702/gflow-py/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/franksong2702/gflow-py/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/franksong2702/gflow-py/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/franksong2702/gflow-py/compare/v0.4.0...v0.5.0
