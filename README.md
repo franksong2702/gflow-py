@@ -8,9 +8,11 @@ Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano 
 
 ## Features
 
+See [automation options and reliability targets](docs/AUTOMATION.md) for project continuity, billing and verification limits.
+
 - **Hybrid Zero-API-Key Architecture**:
   - **Pure `httpx` (`batchexecute` JSPB RPCs)** for instant (~50ms) project management, live credit checks, model discovery, status polling, media downloads, frame capture, and Scene Builder timeline editing/stitching.
-  - **Lazy Headless Playwright Enterprise reCAPTCHA** invoked *only* on mutations that require `grecaptcha.enterprise.execute` (`UPLOAD_IMAGE`, `IMAGE_GENERATION`, `VIDEO_GENERATION`), with built-in polite mutation pacing (`GFLOW_MIN_MUTATION_INTERVAL`) and single-session `gflow upload <img1> <img2> ...` / `gflow batch <manifest.json>` execution to avoid cold-browser storms. *(Note: intended for interactive and low-frequency agent workflows, not 24×7 high-frequency unattended batch pipelines.)*
+  - **On-demand headed Playwright Enterprise reCAPTCHA** invoked *only* on mutations that require `grecaptcha.enterprise.execute` (`UPLOAD_IMAGE`, `IMAGE_GENERATION`, `VIDEO_GENERATION`), with built-in polite mutation pacing (`GFLOW_MIN_MUTATION_INTERVAL`) and single-session `gflow upload <img1> <img2> ...` / `gflow batch <manifest.json>` execution to avoid cold-browser storms. *(Note: intended for interactive and low-frequency agent workflows, not 24×7 high-frequency unattended batch pipelines.)*
 - **Full Google Flow Studio Coverage**:
   - **Account & Models**: Live AI credits & renewal timestamp (`gflow usage`), full video/image model catalog (`gflow models`).
   - **Projects**: `list`, `create`, `rename`, `delete`, `use` (active project context), and `media` inspection.

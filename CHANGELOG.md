@@ -11,6 +11,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- Compare Flow Agent and Gemini API project continuity, billing and reliability evidence (#114).
+
 - Separate CLI batch executions and MCP plan completion, including explicit resolutions and incomplete observations, in local usage reports (#113).
 
 ### Fixed
