@@ -22,6 +22,7 @@ from ._budget import estimate_credits_from_catalog
 from ._validate import check_count, check_edit_request, check_image_request, check_video_request
 from .exceptions import GFlowError, ValidationError
 from .exceptions import AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError
+from .capabilities import catalog_status
 from .types import ModelVariant
 
 GENERATION_OPS = {
@@ -49,6 +50,7 @@ class StepReport:
     ok: bool = True
     mode: str | None = None
     model_key: str | None = None
+    catalog_status: str = "unknown"
     count: int = 1
     estimated_credits: int | None = None
     cost_basis: str = "unknown"  # "catalog" | "no_generation" | "price_unknown" | "unknown"
@@ -120,6 +122,24 @@ def _check_local_paths(rep: StepReport, step: Mapping[str, Any], base_dir: Path)
             full = full if full.is_absolute() else base_dir / full
             if not full.is_file():
                 rep.fail(f"local file not found: {p}", field_name="path")
+
+
+def _check_catalog(rep: StepReport, models: Sequence[ModelVariant] | None) -> Sequence[ModelVariant] | None:
+    if models is None or rep.model_key is None:
+        return models
+    kind = GENERATION_OPS[rep.op or ""]
+    matches = [m for m in models if m.kind == kind and m.key == rep.model_key]
+    rep.catalog_status = catalog_status({m.enabled for m in matches})
+    if rep.catalog_status in ("not_listed", "disabled"):
+        reason = "does not list" if not matches else "disables"
+        rep.fail(
+            f"Flow's catalog {reason} {kind} model {rep.model_key!r}. "
+            "Check account capabilities for this mode and duration before submitting.",
+            field_name="model",
+        )
+    elif rep.catalog_status == "unknown":
+        rep.warnings.append("The model is listed but its enabled status is unclear. Verify access before submitting.")
+    return matches
 
 
 def _price(
@@ -239,6 +259,7 @@ def _check_step(
     if op == "frame_save" and not step.get("video_media_id"):
         rep.fail("missing 'video_media_id'.", field_name="video_media_id")
     if op in NON_GENERATION_OPS:
+        rep.catalog_status = "not_applicable"
         rep.estimated_credits, rep.cost_basis = 0, "no_generation"
         return rep
     try:
@@ -278,7 +299,9 @@ def preflight_steps(
             service_tier=service_tier, base_dir=root if check_local_files else None
         )
         if rep.ok:
-            _price(rep, models, service_tier)
+            matches = _check_catalog(rep, models)
+            if rep.ok:
+                _price(rep, matches, service_tier)
         if rep.step_id:
             seen_ids.add(rep.step_id)
         has_prev = has_prev or (rep.op in _PRODUCING_OPS)
@@ -288,7 +311,11 @@ def preflight_steps(
 
 def _summarize(reports: list[StepReport], *, models_loaded: bool, max_credits: int | None) -> dict[str, Any]:
     known = sum(r.estimated_credits or 0 for r in reports if r.ok)
-    unknown = [r.index for r in reports if r.ok and r.estimated_credits is None]
+    # An unavailable model must never turn an unverifiable budget into a zero-cost pass.
+    unknown = [
+        r.index for r in reports
+        if r.estimated_credits is None and (r.ok or r.catalog_status in ("not_listed", "disabled"))
+    ]
     ok = all(r.ok for r in reports)
     budget: dict[str, Any] = {"max_credits": max_credits, "status": "not_set"}
     if max_credits is not None:

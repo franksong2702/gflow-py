@@ -47,6 +47,14 @@ quota signals from these lookups also stop subsequent generation. Check
 Use `offline=true` on the first two tools to review inputs locally. A valid
 offline plan provides no account authorization and does not clear a pause.
 
+For each resolved generation step, inspect `catalog_status` separately from
+`cost_basis`. A loaded catalog must list the exact model key for the requested
+media kind. Both `not_listed` and `disabled` fail preflight even without a budget.
+`enabled` reflects a catalog flag only. Missing or conflicting flags give
+`unknown`, as does offline planning. Non-generation steps use `not_applicable`.
+A listed model without a quote gives `price_unknown` and fails a capped plan.
+Direct generation calls do not implicitly run this preflight.
+
 ### Caller-driven generation batches
 
 Use one server per home. Call `flow_preflight` before spending. Pass an explicit
