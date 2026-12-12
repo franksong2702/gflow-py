@@ -418,3 +418,97 @@ async def test_found_rejects_another_steps_media_before_network(batch):
     with pytest.raises(ToolError, match="another step"):
         await call("resolve", step_id="third", expected_revision=1, action="found", media_ids=["a"])
     client.get_media.assert_not_called()
+
+
+def quotes(client, *prices):
+    from gflow.types import ModelVariant
+
+    client.list_models = AsyncMock(side_effect=[
+        [ModelVariant(key="BELUGA_THINKING_MED", family_id="x", family_title="x",
+                      kind="image", credits_by_tier={1: price} if price is not None else {})]
+        for price in prices
+    ])
+    client.get_credits = AsyncMock(return_value=MagicMock(service_tier=1))
+
+
+async def test_budget_survives_restarts_repricing_and_revisions(batch):
+    client, steps = batch
+    steps = steps[::2]
+    quotes(client, 3, 6, 4, 1)
+    call = endpoint(client)
+    first = await call("submit", steps, max_credits=7)
+    assert first["budget"]["estimated_committed"] == 3
+    assert client.generate_image.await_args.kwargs["max_credits"] == 3
+    assert await call("submit", steps) == first
+    call = endpoint(client)
+    with pytest.raises(ToolError, match="budget"):
+        await call("resume", steps)
+    assert await call("status") == first
+    done = await call("resume", steps)
+    assert done["budget"]["estimated_committed"] == 7
+    assert await call("resume", steps) == done
+    steps[0]["prompt"] = "revised"
+    with pytest.raises(ToolError, match="budget"):
+        await call("resume", steps, expected_revision=1)
+    assert len((await call("status"))["budget"]["entries"]) == 2
+    assert client.generate_image.await_count == 2
+    assert client.list_models.await_count == 4
+
+
+async def test_budget_unknown_and_uncertain(batch):
+    client, steps = batch
+    quotes(client, None, 4, 4)
+    call = endpoint(client)
+    with pytest.raises(ToolError, match="price"):
+        await call("submit", steps, max_credits=6)
+    client.generate_image.assert_not_called()
+    client.generate_image.side_effect = GenerationError("response lost")
+    with pytest.raises(ToolError, match="reconcile"):
+        await call("resume", steps)
+    await call("resolve", **decision("missing"))
+    with pytest.raises(ToolError, match="budget"):
+        await endpoint(client)("resume", steps)
+    client.generate_image.assert_awaited_once()
+
+
+async def test_partial_does_not_refund_estimate(batch):
+    client, steps = batch
+    quotes(client, 3)
+    call = endpoint(client)
+    await call("submit", [dict(steps[0], count=2)], max_credits=6)
+    client.get_media = AsyncMock(return_value=MediaItem("a", "proj", media_type="image", image_url="ready"))
+    final = await call("resolve", **decision("found", media_ids=["a"], accept_partial=True))
+    assert final["budget"]["estimated_committed"] == 6
+
+
+async def test_budget_respects_per_call_cap_and_pause(batch, monkeypatch):
+    client, steps = batch
+    quotes(client, 2)
+    monkeypatch.setenv("GFLOW_MAX_CREDITS", "1")
+    call = endpoint(client)
+    with pytest.raises(ToolError, match="budget"):
+        await call("submit", steps, max_credits=9)
+    with pytest.raises(ToolError, match="immutable"):
+        await call("submit", steps, max_credits=10)
+    PauseStore("work").record("risk")
+    with pytest.raises(ToolError, match="RISK_CHALLENGED"):
+        await call("resume", steps)
+    client.list_models.assert_awaited_once()
+    client.generate_image.assert_not_called()
+
+
+async def test_budget_no_charge_rejection_and_free_recovery(batch):
+    from gflow.exceptions import CreditCapExceededError
+
+    client, steps = batch
+    quotes(client, 3, 0)
+    client.generate_image.side_effect = [
+        CreditCapExceededError("quote changed"), [MediaItem("a", "proj", status="running")]
+    ]
+    call = endpoint(client)
+    with pytest.raises(ToolError, match="quote changed"):
+        await call("submit", steps, max_credits=3)
+    assert (await call("status"))["budget"]["entries"] == []
+    result = await call("resume", steps)
+    assert result["budget"]["estimated_committed"] == 0
+    assert client.generate_image.await_args.kwargs["max_credits"] == 0

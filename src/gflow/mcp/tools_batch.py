@@ -8,8 +8,9 @@ from typing import Any, Literal
 from fastmcp.exceptions import ToolError
 
 from ..exceptions import GFlowError, NotFoundError, ValidationError
-from ..preflight import _ref_token, _video_duration
+from ..preflight import _ref_token, _video_duration, preflight_steps
 from ._batch import BatchStore, Row, digest, plan_steps, revise
+from ._batch_budget import configure, release_unsubmitted, reserve
 from ._batch_resolve import resolve
 from ._errors import structured_tool
 from ._toolctx import ToolContext
@@ -74,6 +75,8 @@ async def _submit(ctx: ToolContext, store: BatchStore, record: Row, row: Row, ar
         else:
             error = json.loads(str(exc))["error"]
             row["status"] = "pending" if error.get("charged") == "no" else "uncertain"
+            if row["status"] == "pending":
+                release_unsubmitted(record)
         store.save(record)
         raise
     _capture(row, result)
@@ -144,6 +147,9 @@ async def _advance(ctx: ToolContext, store: BatchStore, project: str, record: Ro
             row["idempotency_key"] = "batch_" + digest(
                 [store.identity, record["revision"], row["fingerprint"], row.get("attempt", 0)]
             )
+            if "budget" in record:
+                model = preflight_steps(steps, check_local_files=False)["steps"][i]["model_key"]
+                args["max_credits"] = await reserve(ctx, record, row, model)
             await _submit(ctx, store, record, row, args)
         elif row["status"] in {"submitting", "running"}:
             await _recover(ctx, store, record, row)
@@ -154,7 +160,8 @@ async def _advance(ctx: ToolContext, store: BatchStore, project: str, record: Ro
 def register(ctx: ToolContext) -> None:
     active: set[str] = set()
 
-    async def run(project: str, key: str, steps: list[Row], resume: bool, revision: int | None) -> Row:
+    async def run(project: str, key: str, steps: list[Row], resume: bool, revision: int | None,
+                  cap: int | None = None) -> Row:
         store = BatchStore(ctx.resolved_profile, project, key)
         if store.identity in active:
             raise GFlowError("Batch is advancing. Read flow_batch_status first.",
@@ -165,6 +172,7 @@ def register(ctx: ToolContext) -> None:
             if resume and old is None:
                 raise NotFoundError("Cannot resume a missing batch. Check project_id and batch_key.")
             record = revise(plan_steps(steps), old, revision)
+            configure(record, cap, new=old is None)
             if old and not resume:
                 return store.status()
             if record is not old:
@@ -175,14 +183,17 @@ def register(ctx: ToolContext) -> None:
 
     @ctx.mcp.tool()
     @structured_tool
-    async def flow_batch_submit(project_id: str, batch_key: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
+    async def flow_batch_submit(
+        project_id: str, batch_key: str, steps: list[dict[str, Any]], max_credits: int | None = None,
+    ) -> dict[str, Any]:
         """Start named generate_image / generate_video steps. Advances only the first step.
         Use an explicit project ID and stable key. A duplicate submit only returns local status.
         Supply step_id, op, prompt, optional model, count, aspect_ratio, refs, image base_image
         or video duration, resolution, start_frame and end_frame. Use media UUIDs or $step_id.
-        Run flow_preflight first. Existing per-call credit limits apply, no cumulative budget.
+        Run flow_preflight first. Optional max_credits sets an immutable cumulative estimate cap,
+        including retries and revisions. Per-call limits still apply. Estimates are not billing.
         """
-        return await run(project_id, batch_key, steps, False, None)
+        return await run(project_id, batch_key, steps, False, None, max_credits)
 
     @ctx.mcp.tool()
     @structured_tool

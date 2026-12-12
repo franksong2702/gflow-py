@@ -74,7 +74,15 @@ For example, these three steps animate a generated frame and create a separate p
   `resolution` and `duration`. Video defaults match preflight (fast, 8 seconds).
   References must be media UUIDs or earlier single-output images (`$step_id`
   or `$prev`). Uploads, local paths, extensions and edits are outside this subset.
-  `GFLOW_MAX_CREDITS` applies per call. No cumulative budget or cancellation yet.
+  `GFLOW_MAX_CREDITS` applies per call. Optionally set `max_credits` on the first
+  `flow_batch_submit` for an immutable cumulative ceiling. The server refreshes
+  catalog and tier before each new generation and refuses unknown or excessive
+  estimates. Status reports `budget.estimated_committed` and per-attempt entries.
+  These are conservative estimates, not observed charges. Failed, ambiguous
+  and partially accepted attempts retain their full estimates across revisions.
+  A confirmed pre-submit rejection releases its reservation. Uncapped or older
+  batches stay uncapped. If blocked, inspect status before revising a pending
+  step. Changing keys loses reuse and can duplicate charges.
 
 ### Resolve a blocked batch step
 

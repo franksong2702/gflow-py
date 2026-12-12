@@ -127,9 +127,9 @@ class GenerationScheduler:
         self._check()
 
     @contextmanager
-    def mutation(self) -> Iterator[None]:
+    def mutation(self, *, render_count: int = 0) -> Iterator[None]:
         """Gate writes without consuming render capacity, including signed uploads."""
-        self._check()
+        self._check(render_count)
         try:
             yield
         except GFlowError as exc:

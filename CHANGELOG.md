@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Optional cumulative estimated credit cap for MCP batches, including retries and revisions (#67).
+
 ## [0.5.0] - 2026-12-12
 
 Run named image and video steps under one stable batch key. Check progress
