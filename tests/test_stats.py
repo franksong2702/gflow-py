@@ -255,3 +255,30 @@ async def test_cli_video_poll_failure_and_recovery(monkeypatch):
     assert r["by_source"] == {"cli": 1} and r["by_model"] == {"fast": 1}
     assert r["completion_rate"] == 1 and r["events"] == {"rate_limit": 1}
     assert r["recent"][0]["seconds"] == 8 and r["recent"][0]["estimate"] == 7
+
+
+async def test_locked_stats_does_not_wait_for_worker_or_replay(monkeypatch):
+    import time
+
+    c = client()
+    response(monkeypatch, [media("a")])
+    _stats.event("work", "balance", 20)
+    assert _stats.report("work")["credits"]["balance_samples"] == 1
+    db = sqlite3.connect(get_profile_dir("work") / "stats.sqlite3")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        before = time.monotonic()
+        assert await c.generate_image(None, "test", wait=False) == [media("a")]
+        elapsed = time.monotonic() - before
+        print(f"locked generation returned in {elapsed:.3f}s")
+        assert elapsed < 0.3
+        assert _stats.report("work")["pending_writes"] == 1
+    finally:
+        db.close()
+    for _ in range(20):
+        report = _stats.report("work")
+        if not report["pending_writes"]:
+            break
+        await asyncio.sleep(0.01)
+    assert report["outcomes"] == {"completed": 1}
+    c._call_guarded.assert_awaited_once()
