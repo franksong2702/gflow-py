@@ -53,7 +53,13 @@ media kind. Both `not_listed` and `disabled` fail preflight even without a budge
 `enabled` reflects a catalog flag only. Missing or conflicting flags give
 `unknown`, as does offline planning. Non-generation steps use `not_applicable`.
 A listed model without a quote gives `price_unknown` and fails a capped plan.
-Direct generation calls do not implicitly run this preflight.
+Direct image generation and video generation, extension, editing and upsampling
+also check the resolved model before dispatch. The SDK caches the catalog for
+up to five minutes. Explicit model listing refreshes it. A failed refresh
+blocks dispatch until a successful read. A listed model with unclear flags
+remains unverified. Use preflight for the complete plan and pass a credit cap
+to the actual call to enforce a budget. A standalone video defaults to Omni
+4s in MCP while a batch defaults to Fast 8s. Supply both fields explicitly.
 
 ### Caller-driven generation batches
 

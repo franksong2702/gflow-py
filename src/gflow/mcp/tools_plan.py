@@ -52,6 +52,8 @@ def register(ctx: ToolContext) -> None:
         `steps` uses the `gflow batch` manifest step schema, e.g.
         `{"op": "generate_video", "step_id": "shot1", "model": "omni", "duration": 5,
         "start_frame": "$kf1", "end_frame": "$kf2", "prompt": "..."}`. Supported ops: create_project, edit, edit_video, extend, extend_video, frame_save, generate_image, generate_video, upload, upload_image, upload_video.
+        Video generation here defaults to fast and 8s. Set model and duration explicitly to match
+        flow_generate_video, which defaults to omni and 4s.
         Later steps may reference earlier outputs as `$step_id` or `$prev`.
 
         Returns per step: `ok`, resolved `mode` and `model_key`, `estimated_credits` with its

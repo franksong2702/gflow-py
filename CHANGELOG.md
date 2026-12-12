@@ -14,6 +14,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 - Bind and look up verified image and video UUIDs by local name within one MCP profile and Flow project (#82).
 - Respect account stops in online planning and model discovery. Offline checks remain available (#90).
 - Reject unlisted and disabled model keys in online CLI and MCP preflight, separately from missing prices (#92).
+- Check direct generation against the account catalog, honor the edit tier before quoting and reject unsafe price estimates (#94).
 
 ## [0.5.0] - 2026-12-12
 

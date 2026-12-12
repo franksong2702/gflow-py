@@ -114,6 +114,9 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Generate video clips in Google Flow using Omni 1.2 Flash (`omni`, default, 3..15s) or Veo 3.1 (`fast`, `quality`, `lite`).
 
+        For matching estimates set model and duration explicitly in both calls. Use duration in
+        flow_preflight and duration_seconds here. Batch defaults differ. On not_listed or disabled,
+        check flow_capabilities(offline=false) before proposing a different model.
         Omit duration_seconds for the default (4s on Omni, 8 on Veo). Only Omni accepts
         a duration override in this client. Frames and references are mutually exclusive.
         Modes automatically selected from supplied inputs:
@@ -268,7 +271,7 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Conversationally edit an uploaded or generated 3-15s video clip (`video_media_id`) by prompt using Omni 1.2 Flash (`jIps6`).
 
-        Preserves motion & audio continuity while changing lighting, camera path, background, or details.
+        Check the account tier and price with flow_preflight. Entry edits are limited to 10 seconds.
         Upload your own 3-15s clip first via `flow_upload_video` or `flow_create_upload_link(kind='video')`.
         When `aspect_ratio` is omitted, the source clip's orientation (`16:9` / `9:16` / `1:1`) is preserved automatically.
         Optionally narrow the edited segment with `start_time_seconds` / `end_time_seconds` (3..15s span)

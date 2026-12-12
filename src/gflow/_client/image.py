@@ -57,7 +57,7 @@ class _ImageMixin(ClientBase):
             count=count,
             valid_keys=await self._get_valid_model_keys("image"),
         )
-        await self._enforce_credit_budget(model_key, count=count, max_credits=max_credits)
+        await self._enforce_credit_budget(model_key, kind="image", count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         ref_ids = [await self._ensure_media_id(pid, r) for r in (references or [])]
