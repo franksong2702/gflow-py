@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from typing import Any
 
@@ -14,6 +15,9 @@ from ..preflight import _generation_count, _ref_token, _video_duration, prefligh
 Row = dict[str, Any]
 _COMMON = {"op", "step_id", "prompt", "model", "aspect_ratio", "count", "refs"}
 _FIELDS = {
+    "frame_save": {"step_id", "op", "video_media_id", "at"},
+    "extend_video": (_COMMON - {"count"}) | {"video_media_id", "duration", "resolution"},
+    "edit_video": (_COMMON - {"count"}) | {"video_media_id", "resolution", "start_time_seconds", "end_time_seconds"},
     "generate_image": _COMMON | {"base_image"},
     "generate_video": _COMMON | {"start_frame", "end_frame", "duration", "resolution"},
 }
@@ -27,11 +31,17 @@ def digest(value: Any) -> str:
 def _validate(step: Row) -> None:
     op = step.get("op")
     if not isinstance(op, str) or op not in _FIELDS or set(step) - _FIELDS[op]:
-        raise ValidationError("Unsupported batch operation or field. Use named image/video steps only.")
+        raise ValidationError("Unsupported batch operation or field. Check the supported fields for this operation.")
     name = step.get("step_id")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) or name == "prev":
         raise ValidationError("Provide a stable step_id (1–64 letters, digits, _ or -, excluding prev).")
-    for field in (set(step) - {"count", "refs", "duration"}) | {"prompt"}:
+    times = {"at", "start_time_seconds", "end_time_seconds"}
+    for key in times.intersection(step):
+        value = step[key]
+        if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+            raise ValidationError(f"Step {name}: {key} must be a finite nonnegative number.")
+    required = set() if op == "frame_save" else {"prompt"}
+    for field in (set(step) - {"count", "refs", "duration"} - times) | required:
         if not isinstance(step.get(field), str) or not step[field].strip():
             raise ValidationError(f"Step {name}: {field} must be a nonempty string.")
     refs = step.get("refs", [])
@@ -39,18 +49,26 @@ def _validate(step: Row) -> None:
         raise ValidationError(f"Step {name}: refs must be a list of media IDs.")
 
 
+def output_kind(op: str) -> str:
+    return "image" if op in {"generate_image", "frame_save"} else "video"
+
+
 def _dependencies(step: Row, prior: dict[str, Row]) -> list[str]:
     names = set()
-    for value in [*step.get("refs", []), *(step[k] for k in ("base_image", "start_frame", "end_frame") if k in step)]:
+    sources = [(v, "image") for v in step.get("refs", [])]
+    sources.extend((step[k], "image") for k in ("base_image", "start_frame", "end_frame") if k in step)
+    if "video_media_id" in step:
+        sources.append((step["video_media_id"], "video"))
+    for value, kind in sources:
         if not value.startswith("$"):
             # The SDK also accepts local paths. Batch manifests accept IDs only.
             if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
-                raise ValidationError("Use a Flow media UUID or a named image reference.")
+                raise ValidationError("Use a Flow media UUID or a named media reference.")
             continue
         token = _ref_token(value)
         name = next(reversed(prior)) if token == "prev" and prior else token
-        if name not in prior or prior[name]["op"] != "generate_image" or prior[name]["count"] != 1:
-            raise ValidationError("Batch references must identify one earlier single-output image step.")
+        if name not in prior or output_kind(prior[name]["op"]) != kind or prior[name]["count"] != 1:
+            raise ValidationError(f"Batch references must identify one earlier single-output {kind} step.")
         names.add(name)
     return sorted(names)
 
@@ -68,7 +86,7 @@ def plan_steps(steps: list[Row]) -> list[Row]:
         name = step["step_id"]
         deps = _dependencies(step, prior)
         params = dict(step, count=_generation_count(step))
-        if step["op"] == "generate_video":
+        if step["op"] in {"generate_video", "extend_video"}:
             params["duration"] = _video_duration(step)
         prior[name] = {
             "step_id": name, "op": step["op"], "count": params["count"], "dependencies": deps,
@@ -116,12 +134,27 @@ class BatchStore:
     def save(self, record: Row) -> None:
         _atomic_write_json(self.path, {"record": record, "checksum": digest([self.identity, record])})
 
+    def cancel(self, expected_revision: int, reopen: bool) -> Row:
+        record = self.load()
+        if not record:
+            raise NotFoundError("No batch for this profile, project and key.")
+        if expected_revision != record["revision"]:
+            raise ValidationError("Stale revision. Read flow_batch_status first.")
+        if all(r["status"] == "completed" for r in record["steps"]):
+            raise ValidationError("The batch has already completed.")
+        if bool(record.get("cancelled")) == reopen:
+            record["cancelled"] = not reopen
+            record["revision"] += 1
+            self.save(record)
+        return self.status()
+
     def status(self) -> Row:
         record = self.load()
         if record is None:
             raise NotFoundError("No batch for this profile, project and key.")
         current = next((r for r in record["steps"] if r["status"] != "completed"), None)
+        state = current["status"] if current else "completed"
         return {
-            **record, "status": current["status"] if current else "completed",
+            **record, "status": "cancelled" if record.get("cancelled") else state,
             "current_step": current["step_id"] if current else None,
         }

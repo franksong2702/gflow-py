@@ -36,6 +36,10 @@ from ..types import (
 from ._base import MAX_VIDEO_UPLOAD_BYTES, ALLOWED_VIDEO_MIMES, ClientBase
 
 
+class RemoteMediaId(str):
+    """An explicit Flow reference. Never interpret it as a local upload path."""
+
+
 class _MediaMixin(ClientBase):
     # ── Media Inspection, Upload, Frame Capture & Download ───────────────────
 
@@ -237,6 +241,8 @@ class _MediaMixin(ClientBase):
 
     async def _ensure_media_id(self, project_id: str, ref_or_path: str | Path) -> str:
         """Accept either an existing Flow `media_id` UUID or a local image file path."""
+        if isinstance(ref_or_path, RemoteMediaId):
+            return str(ref_or_path)
         s = str(ref_or_path).strip()
         candidate_path = Path(s).expanduser()
         if candidate_path.is_file():
@@ -246,6 +252,8 @@ class _MediaMixin(ClientBase):
 
     async def _ensure_video_media_id(self, project_id: str, ref_or_path: str | Path) -> str:
         """Accept either an existing Flow video `media_id` UUID or a local video file path."""
+        if isinstance(ref_or_path, RemoteMediaId):
+            return str(ref_or_path)
         s = str(ref_or_path).strip()
         candidate_path = Path(s).expanduser()
         if candidate_path.is_file():

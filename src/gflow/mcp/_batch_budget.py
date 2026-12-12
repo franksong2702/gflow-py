@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from .._budget import estimate_credits_from_catalog, resolve_max_credits
+from .._budget import resolve_max_credits
+from ..preflight import preflight_steps
 from ..exceptions import CreditCapExceededError, ValidationError
 from ._batch import Row
 from ._toolctx import ToolContext
@@ -20,7 +21,7 @@ def configure(record: Row, cap: int | None, *, new: bool) -> None:
     record["budget"] = {"max_credits": cap, "estimated_committed": 0, "entries": []}
 
 
-async def reserve(ctx: ToolContext, record: Row, row: Row, model_key: str) -> int:
+async def reserve(ctx: ToolContext, record: Row, row: Row, steps: list[Row], index: int) -> int:
     """Quote only the next dispatch. Save with 'submitting' before any mutation."""
     budget = record["budget"]
     per_call = resolve_max_credits()
@@ -30,7 +31,14 @@ async def reserve(ctx: ToolContext, record: Row, row: Row, model_key: str) -> in
         client = await ctx.manager.get()
         models = await client.list_models()
         tier = (await client.get_credits()).service_tier
-    estimate = estimate_credits_from_catalog(models, model_key, service_tier=tier, count=row["count"])
+    keys: dict[str, set[str]] = {}
+    for model in models:
+        keys.setdefault(model.kind, set()).add(model.key)
+    quote = preflight_steps(steps, models=models, valid_keys=keys, service_tier=tier,
+                            check_local_files=False)["steps"][index]
+    if not quote["ok"]:
+        raise ValidationError("Invalid operation for current catalog.", details={"step": quote})
+    model_key, estimate = quote["model_key"], quote["estimated_credits"]
     details = dict(remaining=remaining, per_call=per_call, model_key=model_key, estimated_credits=estimate)
     if estimate is None or estimate < 0:
         raise CreditCapExceededError("Unknown price under batch budget. Check the catalog.", details=details)

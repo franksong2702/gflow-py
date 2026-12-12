@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Literal
 
 from fastmcp.exceptions import ToolError
 
+from .._client.media import RemoteMediaId
 from ..exceptions import GFlowError, NotFoundError, ValidationError
-from ..preflight import _ref_token, _video_duration, preflight_steps
+from ..preflight import _ref_token, _video_duration
 from ._batch import BatchStore, Row, digest, plan_steps, revise
 from ._batch_budget import configure, release_unsubmitted, reserve
-from ._batch_resolve import resolve
+from ._batch_resolve import resolve, verify_ready
 from ._errors import structured_tool
 from ._toolctx import ToolContext
 
@@ -22,10 +25,17 @@ def _arguments(step: Row, previous: list[Row]) -> Row:
         ids["prev"] = previous[-1]["media_ids"][0]
 
     def resolve(value: str) -> str:
-        return ids[_ref_token(value)] if value.startswith("$") else value
+        return RemoteMediaId(ids[_ref_token(value)] if value.startswith("$") else value)
 
     args = {k: step[k] for k in ("prompt", "model", "aspect_ratio", "resolution") if k in step}
-    if step["op"] == "generate_video":
+    if "video_media_id" in step:
+        args["video_media_id"] = resolve(step["video_media_id"])
+    if step["op"] == "frame_save":
+        return dict(args, timestamp_seconds=step.get("at", 0))
+    for key in ("start_time_seconds", "end_time_seconds"):
+        if key in step:
+            args[key] = step[key]
+    if step["op"] in {"generate_video", "extend_video"}:
         args.setdefault("model", "fast")  # Match preflight, including the 8 s default.
         args["duration_seconds"] = _video_duration(step)
     for field in ("base_image", "start_frame", "end_frame"):
@@ -58,6 +68,22 @@ def _capture(row: Row, result: Row) -> None:
         })
 
 
+async def _frame(ctx: ToolContext, store: BatchStore, record: Row, row: Row, args: Row) -> None:
+    # Frame saving is a synchronous mutation without a JobStore handle. A lost
+    # response must remain blocked even if a subsequent detail read failed.
+    with ctx.scheduler.mutation():
+        client = await ctx.manager.get()
+        row["status"] = "uncertain"
+        store.save(record)
+        item = await client.save_video_frame(
+            args["project_id"], args["video_media_id"], timestamp_seconds=args["timestamp_seconds"]
+        )
+        row["media_ids"] = [item.id] if item.id else []
+        if item.id and item.project_id == args["project_id"] and item.media_type == "image" and item.download_url:
+            row["status"] = "completed"
+        store.save(record)
+
+
 async def _submit(ctx: ToolContext, store: BatchStore, record: Row, row: Row, args: Row) -> None:
     tool = await ctx.mcp.get_tool("flow_" + row["op"])
     if tool is None:
@@ -66,7 +92,9 @@ async def _submit(ctx: ToolContext, store: BatchStore, record: Row, row: Row, ar
     store.save(record)  # Crash boundary. Never dispatch again based solely on a missing job.
     key = row["idempotency_key"]
     try:
-        result = await getattr(tool, "fn")(**args, count=row["count"], idempotency_key=key, wait=False)
+        if row["op"] != "extend_video":
+            args["count"] = row["count"]
+        result = await getattr(tool, "fn")(**args, idempotency_key=key, wait=False)
     except ToolError as exc:
         job = _lookup(ctx, key)
         if job:
@@ -144,12 +172,16 @@ async def _advance(ctx: ToolContext, store: BatchStore, project: str, record: Ro
         if row["status"] == "pending":
             args = _arguments(steps[i], rows[:i])
             args["project_id"] = project
+            if "video_media_id" in args:
+                await verify_ready(ctx, project, "video", [args["video_media_id"]])
+            if row["op"] == "frame_save":
+                await _frame(ctx, store, record, row, args)
+                break
             row["idempotency_key"] = "batch_" + digest(
                 [store.identity, record["revision"], row["fingerprint"], row.get("attempt", 0)]
             )
             if "budget" in record:
-                model = preflight_steps(steps, check_local_files=False)["steps"][i]["model_key"]
-                args["max_credits"] = await reserve(ctx, record, row, model)
+                args["max_credits"] = await reserve(ctx, record, row, steps, i)
             await _submit(ctx, store, record, row, args)
         elif row["status"] in {"submitting", "running"}:
             await _recover(ctx, store, record, row)
@@ -157,39 +189,53 @@ async def _advance(ctx: ToolContext, store: BatchStore, project: str, record: Ro
     return store.status()
 
 
+async def _run(ctx: ToolContext, store: BatchStore, project: str, steps: list[Row],
+               resume: bool, revision: int | None, cap: int | None) -> Row:
+    old = store.load()
+    if resume and old is None:
+        raise NotFoundError("Cannot resume a missing batch. Check project_id and batch_key.")
+    if old and old.get("cancelled"):
+        return store.status()
+    record = revise(plan_steps(steps), old, revision)
+    configure(record, cap, new=old is None)
+    if old and not resume:
+        return store.status()
+    if record is not old:
+        store.save(record)
+    return await _advance(ctx, store, project, record, steps)
+
+
 def register(ctx: ToolContext) -> None:
     active: set[str] = set()
 
-    async def run(project: str, key: str, steps: list[Row], resume: bool, revision: int | None,
-                  cap: int | None = None) -> Row:
-        store = BatchStore(ctx.resolved_profile, project, key)
+    @contextmanager
+    def exclusive(store: BatchStore) -> Iterator[None]:
         if store.identity in active:
             raise GFlowError("Batch is advancing. Read flow_batch_status first.",
                              retriable=False, charged="no", next_action="wait")
         active.add(store.identity)
         try:
-            old = store.load()
-            if resume and old is None:
-                raise NotFoundError("Cannot resume a missing batch. Check project_id and batch_key.")
-            record = revise(plan_steps(steps), old, revision)
-            configure(record, cap, new=old is None)
-            if old and not resume:
-                return store.status()
-            if record is not old:
-                store.save(record)
-            return await _advance(ctx, store, project, record, steps)
+            yield
         finally:
             active.remove(store.identity)
+
+    async def run(project: str, key: str, steps: list[Row], resume: bool, revision: int | None,
+                  cap: int | None = None) -> Row:
+        store = BatchStore(ctx.resolved_profile, project, key)
+        with exclusive(store):
+            return await _run(ctx, store, project, steps, resume, revision, cap)
 
     @ctx.mcp.tool()
     @structured_tool
     async def flow_batch_submit(
         project_id: str, batch_key: str, steps: list[dict[str, Any]], max_credits: int | None = None,
     ) -> dict[str, Any]:
-        """Start named generate_image / generate_video steps. Advances only the first step.
+        """Start named generate_image, generate_video, frame_save, extend_video or edit_video steps. Advances only the first step.
         Use an explicit project ID and stable key. A duplicate submit only returns local status.
         Supply step_id, op, prompt, optional model, count, aspect_ratio, refs, image base_image
         or video duration, resolution, start_frame and end_frame. Use media UUIDs or $step_id.
+        Frame, extend and edit require video_media_id (UUID or earlier single video).
+        Frame uses at in seconds without prompt. Extend and edit return one video. Omit count.
         Run flow_preflight first. Optional max_credits sets an immutable cumulative estimate cap,
         including retries and revisions. Per-call limits still apply. Estimates are not billing.
         """
@@ -208,6 +254,18 @@ def register(ctx: ToolContext) -> None:
 
     @ctx.mcp.tool()
     @structured_tool
+    async def flow_batch_cancel(
+        project_id: str, batch_key: str, expected_revision: int, reopen: bool = False,
+    ) -> dict[str, Any]:
+        """Stop future advances locally. Already submitted work may finish and incur charges.
+        Use reopen=true with the latest revision to allow a separate resume. Never clears profile pauses.
+        """
+        store = BatchStore(ctx.resolved_profile, project_id, batch_key)
+        with exclusive(store):
+            return store.cancel(expected_revision, reopen)
+
+    @ctx.mcp.tool()
+    @structured_tool
     async def flow_batch_resolve(
         project_id: str, batch_key: str, step_id: str, expected_revision: int,
         action: Literal["found", "missing", "retry"], media_ids: list[str] | None = None,
@@ -220,10 +278,5 @@ def register(ctx: ToolContext) -> None:
         flow_batch_resume to spend credits. Always use the latest revision.
         """
         store = BatchStore(ctx.resolved_profile, project_id, batch_key)
-        if store.identity in active:
-            raise ValidationError("Batch is advancing. Read flow_batch_status first.")
-        active.add(store.identity)
-        try:
+        with exclusive(store):
             return await resolve(ctx, store, project_id, step_id, expected_revision, action, media_ids, accept_partial)
-        finally:
-            active.remove(store.identity)
