@@ -211,6 +211,14 @@ before restarting in that case.
   - `"file_transfer_active": true`
   - `"download_link_ttl_seconds": 86400`
 
+### Scene changes and read failures
+
+A scene write can succeed before refreshing the resulting timeline fails.
+When the error includes `resubmit=false`, keep `project_id` and `scene_id`
+from its details. Resolve any authentication, account pause or cooldown first.
+Then call `flow_scene_get` to check the result. Repeating a create or add
+operation can duplicate scenes or clips.
+
 ### Resumable Scene Builder export
 
 Use one MCP writer per home. Inspect clip order and trims with `flow_scene_get`.
