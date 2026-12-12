@@ -14,6 +14,7 @@ from gflow.types import MediaItem
 
 @pytest.fixture
 def batch(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_MCP_MAX_PENDING_OUTPUTS", "2")  # Exercise multi-output recovery.
     monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
     client = MagicMock()
     client.__aenter__.return_value = client

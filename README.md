@@ -174,6 +174,15 @@ Images and videos share a conservative local pool of four outputs by default.
 Risk and quota pauses survive restart and require operator recovery. CLI writes
 also honor these pauses, including `batch --resume`. Use `batch --dry-run --offline` for planning during a risk stop.
 Online planning and automatic session recovery are paused.
+
+**Pacing from v0.8.1.** MCP defaults to one pending output across images and videos
+(`GFLOW_MCP_MAX_PENDING_OUTPUTS=1`). Requests for multiple outputs need an explicit
+higher limit. Within a browser session, consecutive guarded writes have a 30 s minimum
+gap plus 0–5 s jitter (`GFLOW_MIN_MUTATION_INTERVAL=30`). The first write has no added delay.
+Automatic polling waits 10 s between the first checks, then 15 s, 22.5 s and at most
+30 s by default, shortened by the remaining wait budget. One-shot status checks stay
+immediate. Increasing concurrency or shortening delays increases throttling and
+challenge risk. These limits do not coordinate separate CLI processes.
 See [scheduling and recovery](docs/MCP_CONNECTOR_LIMITS.md#local-mcp-scheduler)
 for `GFLOW_MCP_MAX_PENDING_OUTPUTS` and account stop behavior.
 

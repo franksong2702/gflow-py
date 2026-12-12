@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .._polling import DEFAULT_POLL_INTERVAL, poll_delays
+
 import asyncio
 import time
 from pathlib import Path
@@ -50,7 +52,7 @@ class _ImageMixin(ClientBase):
         seed: int | None = None,
         async_mode: bool = False,
         wait: bool = True,
-        poll_interval: float = 3.0,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
         timeout: float = 180.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
@@ -115,10 +117,11 @@ class _ImageMixin(ClientBase):
         *,
         project_id: str | None = None,
         wait: bool = False,
-        poll_interval: float = 3.0,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
         timeout: float = 180.0,
     ) -> list[MediaItem]:
         """Poll async image generation status via `iFxMud` (used after `Z9cAtf` submit)."""
+        delays = poll_delays(poll_interval)
         deadline = time.monotonic() + timeout
         rpc_id, payload = build_poll_image_status_req(workflow_ids)
         while True:
@@ -132,7 +135,7 @@ class _ImageMixin(ClientBase):
                     charged="no",
                     next_action="reconcile",
                 )
-            await asyncio.sleep(poll_interval)
+            await asyncio.sleep(min(next(delays), max(0.0, deadline - time.monotonic())))
 
     @observe
     async def upsample_image(

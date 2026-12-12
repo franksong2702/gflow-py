@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .._polling import DEFAULT_POLL_INTERVAL
+
 import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -59,7 +61,7 @@ class ClientBase:
             media_ids: list[str],
             *,
             wait: bool = False,
-            poll_interval: float = 5.0,
+            poll_interval: float = DEFAULT_POLL_INTERVAL,
             timeout: float = 600.0,
         ) -> list[MediaItem]:
             ...
@@ -111,7 +113,7 @@ class ClientBase:
             trim_start_seconds: float | None = None,
             trim_end_seconds: float | None = None,
             wait: bool = True,
-            poll_interval: float = 2.0,
+            poll_interval: float = DEFAULT_POLL_INTERVAL,
             timeout: float = 120.0,
         ) -> MediaItem:
             ...

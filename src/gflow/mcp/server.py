@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from .._polling import poll_delays
 import base64
 import binascii
 from datetime import datetime, timezone
@@ -501,6 +502,7 @@ def create_server(
         """Poll media status; if soft timeout expires while still running, return running state cleanly."""
         bounded_timeout = max(1.0, min(float(wait_timeout_seconds), MAX_SOFT_WAIT_SECONDS))
         expected = {mid.strip() for mid in media_ids if mid.strip()}
+        delays = poll_delays()
         deadline = time.monotonic() + bounded_timeout
         while True:
             items = await scheduler.poll(client, media_ids)
@@ -512,7 +514,7 @@ def create_server(
             remaining = deadline - time.monotonic()
             if not wait or remaining <= 0:
                 return "running", items
-            await asyncio.sleep(min(3.0, remaining))
+            await asyncio.sleep(min(next(delays), max(0.0, deadline - time.monotonic())))
 
     def _with_effective_project(params: dict[str, Any] | None) -> dict[str, Any] | None:
         """Replace an omitted ``project_id`` with the profile's active project so the idempotency

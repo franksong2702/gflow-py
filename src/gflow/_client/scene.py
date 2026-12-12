@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from .._polling import poll_delays
 import time
 from typing import Any
 from pathlib import Path
@@ -366,10 +367,11 @@ class _SceneMixin(ClientBase):
 
         job_handle = await self._start_scene_export(pid, build_export_scene_start_req(scene.clips))
 
+        delays = poll_delays()
         deadline = time.monotonic() + timeout
         mp4_url: str | None = None
         while time.monotonic() < deadline:
-            await asyncio.sleep(3.0)
+            await asyncio.sleep(min(next(delays), max(0.0, deadline - time.monotonic())))
             state_code, candidate = await self._poll_scene_export(pid, job_handle)
             # Per `TOa` / `Mwb` (`js_5.js`), `f.wf()` (`_.Mu(this, 1)` -> `poll_raw[0]`) == 3 indicates done,
             # and `_.$y(f, 5)` -> `poll_raw[4]` carries the base64 MP4 bytes (or signed URL).

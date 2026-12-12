@@ -32,7 +32,7 @@ class GenerationScheduler:
     ) -> None:
         self._limiter = limiter
         self._clock = clock
-        self._limit = _parse_int_env("GFLOW_MCP_MAX_PENDING_OUTPUTS", 4) or 4
+        self._limit = _parse_int_env("GFLOW_MCP_MAX_PENDING_OUTPUTS", 1) or 1
         self._jobs = jobs
         self._ttl = _parse_int_env("GFLOW_MCP_PENDING_TTL_SECONDS", 1800) or 1800
         self._uncertain: dict[str, tuple[int, float]] = {}

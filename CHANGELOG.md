@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Changed
+
+- MCP now allows one pending output by default. Set `GFLOW_MCP_MAX_PENDING_OUTPUTS` explicitly for larger requests. Guarded writes default to 30 s plus up to 5 s jitter per session (`GFLOW_MIN_MUTATION_INTERVAL`). Automatic polling backs off from 10 s to 30 s. Faster settings increase throttling and challenge risk (#121, item 3).
+
 ### Fixed
 
 - CLI batch resume saves all returned IDs before download and stops on interrupted submissions (#120). Keep the sidecar from the first run. File existence alone no longer skips generation. Changed inputs or projects may spend credits. Reconcile legacy or uncertain results before a fresh submission.

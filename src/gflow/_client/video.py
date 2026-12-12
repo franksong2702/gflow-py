@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .._polling import DEFAULT_POLL_INTERVAL, poll_delays
+
 import asyncio
 import time
 from pathlib import Path
@@ -59,7 +61,7 @@ class _VideoMixin(ClientBase):
         scene_position: int | None = None,
         seed: int | None = None,
         wait: bool = True,
-        poll_interval: float = 5.0,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
         timeout: float = 600.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
@@ -136,7 +138,7 @@ class _VideoMixin(ClientBase):
         end_frame_index: int | None = None,
         references: list[str | Path] | None = None,
         wait: bool = True,
-        poll_interval: float = 5.0,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
         timeout: float = 600.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
@@ -202,7 +204,7 @@ class _VideoMixin(ClientBase):
         seed: int | None = None,
         allow_local_paths: bool = True,
         wait: bool = True,
-        poll_interval: float = 5.0,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
         timeout: float = 600.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
@@ -347,7 +349,7 @@ class _VideoMixin(ClientBase):
         target: str = "1080p",
         aspect_ratio: str | None = None,
         wait: bool = True,
-        poll_interval: float = 5.0,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
         timeout: float = 600.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
@@ -430,13 +432,14 @@ class _VideoMixin(ClientBase):
         media_ids: list[str],
         *,
         wait: bool = False,
-        poll_interval: float = 5.0,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
         timeout: float = 600.0,
     ) -> list[MediaItem]:
         ids = [m.strip() for m in media_ids if m.strip()]
         if not ids:
             return []
 
+        delays = poll_delays(poll_interval)
         deadline = time.monotonic() + timeout
         while True:
             raw = await self._rpc.call(RPC_POLL_STATUS, build_poll_status_req(ids))
@@ -514,4 +517,4 @@ class _VideoMixin(ClientBase):
                 raise GenerationError(
                     f"Timed out after {timeout:.0f}s waiting for media {', '.join(ids)} to complete."
                 )
-            await asyncio.sleep(poll_interval)
+            await asyncio.sleep(min(next(delays), max(0.0, deadline - time.monotonic())))
