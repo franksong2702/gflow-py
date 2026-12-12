@@ -8,13 +8,12 @@ from typing import Any
 
 from .._proto import (
     OMNI_VIDEO_ALIASES,
-    resolve_image_aspect,
-    resolve_image_model_key,
     resolve_video_aspect,
     resolve_video_model_key,
     video_generation_mode,
     resolve_video_resolution,
 )
+from .._validate import check_image_request
 from ..client import (
     MAX_EDIT_VIDEO_SECONDS,
     MIN_EDIT_VIDEO_SECONDS,
@@ -53,15 +52,14 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Generate Nano Banana images (`3`=BELUGA_THINKING_MED [Nano Banana 3, default], `pro`=GEM_PIX_2, `2`/`2.1`=BELUGA, `lite`=HARBOR_SEAL).
 
+        Nano Banana 3 accepts up to 14 reference images. Check flow_preflight for retirement warnings.
         Returns `job_id`, `status`, `media_ids`, and `items` (each with `media_id` & 24h `download_link`).
         Use `idempotency_key` to reuse an in-flight or retained job with matching parameters.
         """
         if not prompt.strip():
             raise ValidationError("prompt must not be empty.")
-        if not 1 <= count <= 4:
-            raise ValidationError("count must be between 1 and 4.")
-        resolve_image_aspect(aspect_ratio)
-        resolve_image_model_key(model)
+        check_image_request(model, aspect_ratio=aspect_ratio, count=count,
+                            n_references=len(reference_media_ids or []))
 
         return await _run_media_generation_job(
             op="generate_image",

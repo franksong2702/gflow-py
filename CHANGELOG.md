@@ -10,6 +10,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 ## [Unreleased]
 - `gflow inspect` checks downloaded images and videos offline, reports decode and audio status, and offers representative PNG frames and black/still review flags (#74).
 - Compare Flow features with v0.5.0 support and identify gaps requiring account verification (#75).
+- Validate Nano Banana 3 reference counts and surface Pro retirement guidance. Image manifests now reject unsupported native resolution and style controls before starting work (#88).
 
 ## [0.5.0] - 2026-12-12
 

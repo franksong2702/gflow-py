@@ -11,6 +11,7 @@ from typing import Any
 import click
 
 from ..client import FlowClient
+from .._validate import check_image_options, check_image_references
 from .._budget import resolve_max_credits
 from ..exceptions import GFlowError, ValidationError
 from ..preflight import _generation_count, _video_duration, preflight_steps, preflight_with_client
@@ -27,6 +28,17 @@ from ._downloads import output_file_at, serialize_results
 
 
 # ── Single-Session Batch Pipeline Command ────────────────────────────────────
+
+
+def _check_image_steps(steps: list[Any]) -> None:
+    for index, step in enumerate(steps):
+        if isinstance(step, dict) and str(step.get("op")).strip().lower().replace("-", "_") == "generate_image":
+            try:
+                check_image_options(step)
+                refs = step.get("refs", step.get("references")) or []
+                check_image_references(str(step.get("model") or "3"), len(refs))
+            except ValidationError as exc:
+                raise ValidationError(f"Step #{index}: {exc}") from exc
 
 
 def _resolve_batch_var(value: Any, step_vars: dict[str, str], prev_id: str | None) -> Any:
@@ -183,6 +195,7 @@ def cmd_batch(
             isinstance(step, dict) and str(step.get("op")).strip().lower().replace("-", "_") in _RENDERS
             for step in steps
         ))
+        _check_image_steps(steps)
         prof = get_active_profile(state.profile)
         step_vars: dict[str, str] = {}
         step_results: list[dict[str, Any]] = []

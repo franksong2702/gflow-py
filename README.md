@@ -206,7 +206,15 @@ Inspection limits the primary frame to 40 megapixels and each subprocess to
 
 Batch `generate_image` and `generate_video` use the same numbering for a file output. With `--resume`, all requested files must be nonempty to skip the step. A partial set stops the batch before resubmission. Restore missing files or set `"skip_existing": false` on that step to regenerate the set (which can cost credits).
 
-See the [Flow capability audit](docs/FLOW_CAPABILITIES.md) for documented features, implementation gaps and checks still needed. Discover supported modes before picking a model. Run `gflow --json capabilities --kind video` or call `flow_capabilities(kind="video")` for an offline comparison. Use `image` for image aliases. The [Google Flow model matrix](https://support.google.com/flow/answer/16352836?hl=en) is a dated snapshot. For example, Veo Lite lists 4, 6 and 8 seconds for text generation, while this client accepts only 8.
+See the [Flow capability audit](docs/FLOW_CAPABILITIES.md) for documented features, implementation gaps and checks still needed. Nano Banana 3 accepts up to 14 reference images per request. In image steps
+pass `refs` as a list. Omit `resolution`, `native_resolution` and `style_preset`
+from `generate_image` manifests. These fields previously had no effect and
+now fail validation before generation. Native image size and style presets
+have no client selector yet. Upscaling is a separate operation. Preflight
+warns about documented Nano Banana Pro retirement and catalog dates without
+changing the selected model.
+
+Discover supported modes before picking a model. Run `gflow --json capabilities --kind video` or call `flow_capabilities(kind="video")` for an offline comparison. Use `image` for image aliases. The [Google Flow model matrix](https://support.google.com/flow/answer/16352836?hl=en) is a dated snapshot. For example, Veo Lite lists 4, 6 and 8 seconds for text generation, while this client accepts only 8.
 
 Add `--account` (MCP `offline=false`) to read the model catalog once. Each row separates `documented`, `implemented`, `account` and `live_verified`. Catalog status reflects family flags for the resolved 16:9 keys at 720p for video. A mixed result groups durations under `seconds_by_status`. Missing entries and unknown flags do not establish access. No sample generation is performed, so `live_verified` stays null.
 

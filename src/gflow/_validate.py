@@ -8,10 +8,12 @@ to plan a whole batch up front, so the two can never disagree about what is acce
 from __future__ import annotations
 
 import math
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from ._proto import (
+    IMAGE_MODEL_ALIASES,
     resolve_image_aspect,
     resolve_image_model_key,
     resolve_video_aspect,
@@ -23,6 +25,8 @@ from .exceptions import ValidationError
 
 MAX_COUNT = 4
 MAX_REFERENCES = 3
+MAX_NB3_REFERENCES = 14
+NB_PRO_RETIREMENT = "2026-12-22"
 MIN_EDIT_VIDEO_SECONDS = 3.0
 MAX_EDIT_VIDEO_SECONDS = 15.0
 
@@ -133,14 +137,32 @@ def check_edit_request(
     return model_key
 
 
+def check_image_references(model: str, n_references: int) -> None:
+    """Limit reference images only. The base edit image has its own wire role."""
+    if IMAGE_MODEL_ALIASES.get(model.strip().lower()) == "BELUGA_THINKING_MED" and n_references > MAX_NB3_REFERENCES:
+        raise ValidationError(f"Nano Banana 3 accepts at most {MAX_NB3_REFERENCES} reference images. Reduce refs.")
+
+
+def check_image_options(step: Mapping[str, Any]) -> None:
+    """Reject unsupported native controls before the first side effect in a batch."""
+    for field in ("resolution", "native_resolution", "style_preset"):
+        if step.get(field) is not None:
+            raise ValidationError(f"generate_image cannot send {field!r}. Remove it before submitting.")
+    refs = step.get("refs", step.get("references"))
+    if refs is not None and not isinstance(refs, list):
+        raise ValidationError("Image refs must be a list, even for a single reference.")
+
+
 def check_image_request(
     model: str,
     *,
     aspect_ratio: str,
     count: int = 1,
+    n_references: int = 0,
     valid_keys: Collection[str] | None = None,
 ) -> str:
     """Validate a Nano Banana image request and return the resolved model key."""
     check_count(count, what="Image generation")
+    check_image_references(model, n_references)
     resolve_image_aspect(aspect_ratio)
     return resolve_image_model_key(model, extra_valid_keys=set(valid_keys) if valid_keys is not None else None)

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ._budget import estimate_credits_from_catalog
-from ._validate import check_count, check_edit_request, check_image_request, check_video_request
+from ._validate import NB_PRO_RETIREMENT, check_count, check_edit_request, check_image_options, check_image_request, check_video_request
 from .exceptions import GFlowError, ValidationError
 from .types import ModelVariant
 
@@ -132,6 +132,10 @@ def _price(
         rep.cost_basis = "unknown"
         rep.warnings.append("Credit cost unknown: the model catalog was not loaded (offline preflight).")
         return
+    if rep.mode == "IMAGE":
+        dates = {m.retirement_date for m in models if m.kind == "image" and m.key == rep.model_key and m.retirement_date}
+        for date in sorted(dates):
+            rep.warnings.append(f"Flow catalog lists retirement on {date} for {rep.model_key}. Verify availability.")
     estimate = estimate_credits_from_catalog(models, rep.model_key, service_tier=service_tier, count=rep.count)
     if estimate is None:
         rep.cost_basis = "price_unknown"
@@ -152,14 +156,21 @@ def _validate_generation(
     if not str(step.get("prompt") or "").strip() and op not in ("edit", "edit_video"):
         rep.warnings.append("prompt is empty.")
     if op == "generate_image":
+        check_image_options(step)
         rep.count = _generation_count(step)
         rep.model_key = check_image_request(
             str(step.get("model") or "3"),
             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
             count=rep.count,
+            n_references=n_refs,
             valid_keys=valid_keys.get("image"),
         )
         rep.mode = "IMAGE"
+        if rep.model_key == "GEM_PIX_2":
+            rep.warnings.append(
+                f"Google lists Nano Banana Pro as Ultra-only with retirement on {NB_PRO_RETIREMENT}. "
+                "Verify availability before using it."
+            )
     elif op == "generate_video":
         rep.count = _generation_count(step)
         plan = check_video_request(

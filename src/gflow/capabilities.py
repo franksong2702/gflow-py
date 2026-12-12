@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from ._validate import (
     MAX_COUNT, MAX_EDIT_VIDEO_SECONDS, MAX_REFERENCES, MIN_EDIT_VIDEO_SECONDS,
+    MAX_NB3_REFERENCES, NB_PRO_RETIREMENT,
     check_edit_request, check_image_request, check_video_request,
 )
 from .exceptions import ValidationError
@@ -20,7 +21,12 @@ _SOURCE = "https://support.google.com/flow/answer/16352836?hl=en"
 def _documented(model: str, mode: str) -> dict[str, Any]:
     """A dated snapshot of product support, independent of the client and account."""
     if mode == "IMAGE":
-        return {"supported": True}
+        if model == "3":
+            return {"supported": True, "native_resolutions": ["1K", "2K"], "max_references": MAX_NB3_REFERENCES,
+                    "2K_requires_subscription": True, "style_presets": True}
+        if model == "pro":
+            return {"supported": True, "plan": "Ultra", "retirement_date": NB_PRO_RETIREMENT}
+        return {"supported": True, "quota_pool": "nano_banana_2_shared"}
     if model == "lite":
         if mode in ("EXTEND_VIDEO", "EDIT_VIDEO"):
             return {"supported": False}
@@ -104,7 +110,11 @@ def _catalog_flags(
 
 def _implementation(mode: str, variants: dict[int | None, str]) -> dict[str, Any]:
     result: dict[str, Any] = {"supported": bool(variants)}
-    if variants and mode == "EDIT_VIDEO":
+    if variants and mode == "IMAGE":
+        result.update(native_resolution_selector=False, style_preset_selector=False)
+        if variants.get(None) == "BELUGA_THINKING_MED":
+            result["max_references"] = MAX_NB3_REFERENCES
+    elif variants and mode == "EDIT_VIDEO":
         result["edit_window_seconds"] = [MIN_EDIT_VIDEO_SECONDS, MAX_EDIT_VIDEO_SECONDS]
     elif variants and mode != "IMAGE":
         result["seconds"] = list(variants)
