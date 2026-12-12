@@ -8,21 +8,32 @@ breaking changes; they are always listed under **Changed** with a migration note
 Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
-- Run FFmpeg and FFprobe media tests in all CI Python jobs (#74, #80, #81).
-- Honor account stops in scene and media lookups. Keep the scene ID when a post-write refresh fails (#86).
-- Start a Scene Builder export once and recover it after restart with `flow_scene_export_step` (#80).
-- `flow_inspect_export(job_id)` verifies and checks retained Scene Builder MP4s offline, with profile ownership and black/still frame flags (#81).
-- `gflow inspect` checks downloaded images and videos offline, reports decode and audio status, and offers representative PNG frames and black/still review flags (#74).
-- Compare Flow features with v0.5.0 support and identify gaps requiring account verification (#75).
-- Validate Nano Banana 3 reference counts and surface Pro retirement guidance. Image manifests now reject unsupported native resolution and style controls before starting work (#88).
 
-- Optional cumulative estimated credit cap for MCP batches, including retries and revisions (#67).
-- Stop or reopen batches locally and chain video frame saves, extensions and edits (#68).
-- Bind and look up verified image and video UUIDs by local name within one MCP profile and Flow project (#82).
-- Respect account stops in online planning and model discovery. Offline checks remain available (#90).
-- Reject unlisted and disabled model keys in online CLI and MCP preflight, separately from missing prices (#92).
-- Check direct generation against the account catalog, honor the edit tier before quoting and reject unsafe price estimates (#94).
-- Let cancelled batches collect in-flight results and checkpoint frame IDs before detail reads (#97).
+## [0.6.0] - 2026-12-12
+
+Plan a multi-shot batch with a credit ceiling, reuse named assets across shots,
+then resume an interrupted scene export and inspect the result locally.
+
+### Added
+
+- Set a cumulative estimated credit ceiling on an MCP batch. Reservations survive retries, revisions and restarts. Uncertain submissions keep their reservation (#67).
+- Cancel or reopen batches, save frames, extend clips and edit video steps. Cancelled batches can collect in-flight results on resume without dispatching new work (#68, #97).
+- Bind verified image and video IDs to local names scoped to a profile and project with `flow_asset_bind` and `flow_asset_lookup` (#82).
+- Start a cut once with `flow_scene_export_step(start=true)`. Poll the same key with `start=false` after the indicated delay. A poll never starts a render (#80).
+- Check media offline with `gflow inspect` and inspect retained exports via `flow_inspect_export(job_id)`. Install FFmpeg and FFprobe for decoding, audio checks, representative frames and black or still frame warnings. CI now runs the media tests with both binaries (#74, #81).
+- Document Flow capability gaps, validate Nano Banana 3 reference counts and surface Pro retirement guidance (#75, #88).
+
+### Changed
+
+- **Model selection.** Image generation and video generation, extension, editing and upsampling require a successful catalog read and a listed key. Missing or explicitly disabled keys stop before submission, including calls without a cap. The client reuses a catalog for up to five minutes. Run `gflow --json capabilities --account` and preflight the exact mode and duration before migrating older manifests. Choose a listed model explicitly if Fast or Quality is absent. Batch video defaults to Fast 8s while standalone MCP video defaults to Omni 4s. A catalog flag alone cannot verify access (#92, #94).
+- **Image manifests.** Remove `resolution`, `native_resolution` and `style_preset` from image generation steps. Unsupported values now fail validation. Supply references as a list. Video resolution is unchanged (#88).
+- **Batch budgets.** Set `max_credits` on the first `flow_batch_submit` to opt in. Existing batches cannot add, change or remove a cap. Resume with the original batch key. To use a different budget, reconcile outstanding jobs first and plan only unfinished work under a new key. Replaying completed steps may spend credits again. Estimates cannot guarantee final billing (#67).
+
+### Fixed
+
+- Honor account stops in online planning, catalog reads and scene metadata lookups. Preserve the scene ID when a refresh after a write fails (#86, #90).
+- Use the same account tier to price and build a video edit. Handle duplicate prices conservatively and reject unverifiable capped requests (#94).
+- Record saved frame IDs before detail reads. Resume reads the saved ID without another save. After three incomplete reads or an unverifiable result, check project media and resolve explicitly (#97).
 
 ## [0.5.0] - 2026-12-12
 
@@ -231,7 +242,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/franksong2702/gflow-py/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/franksong2702/gflow-py/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/franksong2702/gflow-py/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/franksong2702/gflow-py/compare/v0.2.1...v0.3.0
