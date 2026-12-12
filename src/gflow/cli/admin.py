@@ -194,6 +194,9 @@ def cmd_stats(state: CliState, period: str, offset: int) -> None:
         if rate is not None:
             click.echo(f"Completion: {rate:.1%} of {data['terminal_attempts']} terminal attempts (including rejections)")
         click.echo(f"Reasons: {data['reasons']}  Events: {data['events']}")
+        for source in ("cli", "mcp"):
+            click.echo(f"{source.upper()} batches: {data['workflows'][source]}")
+        click.echo(data["workflows"]["note"])
         c = data["credits"]
         click.echo(f"Known estimates: {c['estimated_known']}  Unpriced: {c['unknown_estimates']}")
         for key in ("observed_net_decrease", "estimated_in_interval", "difference"):

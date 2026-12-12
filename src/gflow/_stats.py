@@ -17,6 +17,10 @@ from .paths import get_home_dir, validate_profile_name
 
 Row = dict[str, Any]
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS workflows(
+ id TEXT PRIMARY KEY, started REAL, source TEXT, state TEXT, observed_start INTEGER,
+ resolutions INTEGER, reused INTEGER, revision INTEGER);
+CREATE INDEX IF NOT EXISTS workflow_start_idx ON workflows(started);
 CREATE TABLE IF NOT EXISTS attempts(
  id INTEGER PRIMARY KEY, started REAL, source TEXT, operation TEXT, model TEXT,
  count INTEGER, aspect TEXT, resolution TEXT, seconds INTEGER, refs INTEGER,
@@ -130,9 +134,9 @@ class _Writer:
                 _enable_wal(db)
             db.execute("PRAGMA synchronous=NORMAL")
             db.execute("PRAGMA foreign_keys=ON")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            if db.execute("PRAGMA user_version").fetchone()[0] < 2:
                 db.executescript(
-                    "BEGIN IMMEDIATE;" + _SCHEMA + "PRAGMA user_version=1; COMMIT;"
+                    "BEGIN IMMEDIATE;" + _SCHEMA + "PRAGMA user_version=2; COMMIT;"
                 )
             purge = time.monotonic() >= self.next_purge
             with db:
@@ -141,6 +145,7 @@ class _Writer:
                 if purge:
                     cutoff = time.time() - 90 * 86400
                     db.execute("DELETE FROM attempts WHERE started < ?", (cutoff,))
+                    db.execute("DELETE FROM workflows WHERE started < ?", (cutoff,))
                     db.execute("DELETE FROM events WHERE at < ?", (cutoff,))
                 write(db)
             if purge:
@@ -188,6 +193,63 @@ def event(profile: str | None, kind: str, balance: int | None = None) -> None:
 
     if profile:
         _submit(profile, insert, wait=0.005)
+
+
+def workflow(
+    profile: str,
+    key: str,
+    source: str,
+    state: str,
+    *,
+    start: bool = False,
+    resolution: bool = False,
+    reused: bool = False,
+    revision: int = 1,
+) -> None:
+    """One latest observation per CLI invocation or hashed MCP plan, in its original cohort."""
+    at = time.time()
+
+    def insert(db: sqlite3.Connection) -> None:
+        db.execute(
+            """
+            INSERT INTO workflows VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+              state=excluded.state,
+              resolutions=resolutions + (excluded.revision > revision) * excluded.resolutions,
+              reused=excluded.reused, revision=excluded.revision
+            WHERE excluded.revision >= revision
+        """,
+            (key, at, source, state, start, resolution, reused, revision),
+        )
+
+    _submit(profile, insert)
+
+
+def _workflows(rows: list[Row]) -> Row:
+    cli = [r for r in rows if r["source"] == "cli"]
+    plans = [r for r in rows if r["source"] == "mcp"]
+    cohort = [r for r in plans if r["observed_start"]]
+    done = [r for r in cohort if r["state"] == "completed"]
+    clean = sum(r["revision"] == 1 for r in done)
+    return {
+        "cli": dict(
+            executions=len(cli),
+            outcomes=dict(Counter(r["state"] for r in cli)),
+            runs_with_reuse=sum(r["reused"] for r in cli),
+        ),
+        "mcp": dict(
+            observed=len(plans),
+            started=len(cohort),
+            missing_start=len(plans) - len(cohort),
+            states=dict(Counter(r["state"] for r in plans)),
+            explicit_resolutions=sum(r["resolutions"] for r in plans),
+            completed=len(done),
+            incomplete=len(cohort) - len(done),
+            completion_rate=len(done) / len(cohort) if cohort else None,
+            unassisted_proxy_rate=clean / len(cohort) if cohort else None,
+        ),
+        "note": "First observation cohort. CLI returns do not verify media. MCP proxy excludes explicit resolution, edits and cancellation. External intervention and lost observations may be invisible.",
+    }
 
 
 def _outcome(states: list[str], count: int) -> str:
@@ -319,6 +381,7 @@ def _summary(rows: list[Row], events: list[Row]) -> Row:
 
 def _report_rows(result: Row, status: str, rows: list[Row], events: list[Row]) -> Row:
     summary = _summary(rows, events)
+    result.setdefault("workflows", _workflows([]))
     if result["pending_writes"] or result["dropped_writes"]:
         summary["advice"].insert(
             0,
@@ -374,6 +437,13 @@ def report(profile: str, period: str = "day", offset: int = 0) -> Row:
                     bounds,
                 )
             ]
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+                result["workflows"] = _workflows([
+                    dict(r) for r in db.execute(
+                        """SELECT source,state,observed_start,resolutions,revision,reused
+                        FROM workflows WHERE started>=? AND started<?""", bounds
+                    )
+                ])
             return _report_rows(result, "ok", rows, events)
         finally:
             db.close()

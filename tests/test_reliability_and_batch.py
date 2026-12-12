@@ -231,6 +231,7 @@ def test_cli_batch_executes_chained_steps_in_one_session_and_reports_partial_pro
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    monkeypatch.setenv("GFLOW_STATS", "1")
     monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
     _FakeSessionClient.enter_count = 0
     _FakeSessionClient.fail_on_generate_idx = None
@@ -304,6 +305,10 @@ def test_cli_batch_executes_chained_steps_in_one_session_and_reports_partial_pro
     assert err_json["error_code"] == ERR_RISK_CHALLENGED
     from gflow._mcp_pause import PauseStore
     from gflow.paths import get_active_profile
+    from gflow import _stats
+    metrics = _stats.report(get_active_profile())["workflows"]["cli"]
+    assert metrics["executions"] == 2
+    assert metrics["outcomes"] == {"returned": 1, "stopped": 1}
     assert PauseStore(get_active_profile()).active() == "risk"
     assert err_json["error"]["retriable"] is False
     details = err_json["error"]["details"]

@@ -106,7 +106,7 @@ async def resolve(
         row["attempt"] = row.get("attempt", 0) + 1
     _invalidate_dependents(record["steps"], step_id)
     record["revision"] += 1
-    store.save(record)
+    store.save(record, resolution=True)
     event(ctx.resolved_profile, "resolved_" + action)
     if job_id:
         ctx.scheduler.release_resolved(job_id)

@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Added
+
+- Separate CLI batch executions and MCP plan completion, including explicit resolutions and incomplete observations, in local usage reports (#113).
+
 ### Fixed
 
 - Bound RPC and upload authentication retries, honor bootstrap throttling and defer background renewal during active session work (#111, #112).

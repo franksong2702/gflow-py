@@ -282,3 +282,21 @@ async def test_locked_stats_does_not_wait_for_worker_or_replay(monkeypatch):
         await asyncio.sleep(0.01)
     assert report["outcomes"] == {"completed": 1}
     c._call_guarded.assert_awaited_once()
+
+
+def test_workflow_upgrade_from_v1_is_lazy():
+    path = get_profile_dir("work") / "stats.sqlite3"
+    db = sqlite3.connect(path)
+    try:
+        db.executescript(_stats._SCHEMA + "DROP TABLE workflows; PRAGMA user_version=1;")
+        db.execute("INSERT INTO events VALUES(?, 'cooldown', NULL)", (_stats.time.time(),))
+        db.commit()
+        assert _stats.report("work")["workflows"]["mcp"]["observed"] == 0
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        _stats.workflow("work", "k", "mcp", "running", start=True)
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        report = _stats.report("work")
+        assert report["events"] == {"cooldown": 1}
+        assert report["workflows"]["mcp"]["incomplete"] == 1
+    finally:
+        db.close()

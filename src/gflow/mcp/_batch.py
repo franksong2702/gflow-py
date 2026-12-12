@@ -8,6 +8,7 @@ import math
 import re
 from typing import Any
 
+from .._stats import workflow
 from ..exceptions import GFlowError, NotFoundError, ValidationError
 from ..paths import _atomic_write_json, get_profile_dir
 from ..preflight import _generation_count, _ref_token, _video_duration, preflight_steps
@@ -115,6 +116,7 @@ class BatchStore:
     def __init__(self, profile: str, project_id: str, batch_key: str):
         if not project_id.strip() or not batch_key.strip() or project_id != project_id.strip():
             raise ValidationError("Provide an explicit project_id and nonempty batch_key.")
+        self.profile = profile
         self.identity = digest([profile, project_id, batch_key])
         self.path = get_profile_dir(profile, create=False) / "batches" / (self.identity + ".json")
 
@@ -131,8 +133,12 @@ class BatchStore:
             raise GFlowError("Batch checkpoint unreadable. Restore it before continuing.",
                              retriable=False, next_action="reconcile") from exc
 
-    def save(self, record: Row) -> None:
+    def save(self, record: Row, *, start: bool = False, resolution: bool = False) -> None:
         _atomic_write_json(self.path, {"record": record, "checksum": digest([self.identity, record])})
+
+        state = next((s["status"] for s in record["steps"] if s["status"] != "completed"), "completed")
+        workflow(self.profile, self.identity, "mcp", "cancelled" if record.get("cancelled") else state,
+                 revision=record["revision"], start=start, resolution=resolution)
 
     def cancel(self, expected_revision: int, reopen: bool) -> Row:
         record = self.load()

@@ -778,3 +778,44 @@ async def test_frame_sdk_can_checkpoint_before_reading_details():
     assert saved.id == "still"
     client.get_media.assert_not_called()
     client._rpc.call.assert_awaited_once()
+
+
+async def test_plan_metrics_count_resolution_once_across_restart(batch, monkeypatch):
+    from gflow import _stats
+
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    client, steps = batch
+    steps = steps[:1]
+    client.generate_image.side_effect = [GenerationError("lost"), [MediaItem("new", "proj")]]
+    call = endpoint(client)
+    with pytest.raises(ToolError):
+        await call("submit", steps)
+    assert _stats.report("work")["workflows"]["mcp"]["incomplete"] == 1
+    await call("resolve", **decision("missing"))
+    again = endpoint(client)
+    assert (await again("resume", steps))["status"] == "completed"
+    await again("submit", steps)
+    await again("status")
+    data = _stats.report("work")["workflows"]["mcp"]
+    assert data["observed"] == data["started"] == data["explicit_resolutions"] == 1
+    assert data["completion_rate"] == 1 and data["unassisted_proxy_rate"] == 0
+    assert "movie" not in json.dumps(data)
+
+
+async def test_metrics_separate_legacy_plans_and_clean_resume(batch, monkeypatch):
+    from gflow import _stats
+
+    client, steps = batch
+    call = endpoint(client)
+    await call("submit", steps)
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    await call("resume", steps)
+    data = _stats.report("work")["workflows"]["mcp"]
+    assert data["missing_start"] == 1 and data["completion_rate"] is None
+    server = create_server(profile="work", client_factory=lambda: client)
+    params = dict(project_id="proj", batch_key="next", steps=steps[:2])
+    await (await server.get_tool("flow_batch_submit")).fn(**params)
+    await (await server.get_tool("flow_batch_resume")).fn(**params)
+    data = _stats.report("work")["workflows"]["mcp"]
+    assert data["observed"] == 2 and data["started"] == 1
+    assert data["completion_rate"] == data["unassisted_proxy_rate"] == 1

@@ -238,7 +238,7 @@ async def _run(ctx: ToolContext, store: BatchStore, project: str, steps: list[Ro
     if old and not resume:
         return store.status()
     if record is not old:
-        store.save(record)
+        store.save(record, start=old is None)
     return await _advance(ctx, store, project, record, steps)
 
 
