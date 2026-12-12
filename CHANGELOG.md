@@ -8,9 +8,6 @@ breaking changes; they are always listed under **Changed** with a migration note
 Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
-
-### CLI
-
 - `gflow inspect` checks downloaded images and videos offline, reports decode and audio status, and offers representative PNG frames and black/still review flags (#74).
 
 ## [0.5.0] - 2026-12-12
