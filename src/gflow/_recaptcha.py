@@ -176,6 +176,28 @@ def _load_playwright_storage_state(storage_state_path: Path) -> dict[str, Any]:
     return {"cookies": cleaned_cookies, "origins": origins if isinstance(origins, list) else []}
 
 
+def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
+    status = int(resp["status"])
+    body_text = str(resp["text"])
+    if status in (401, 403):
+        raise AuthError(
+            f"AUTH_EXPIRED: Google Flow rejected session credentials on {rpc_id} (HTTP {status})."
+        )
+    if status == 429:
+        raise RateLimitedError(f"Google Flow rate-limited RPC {rpc_id} (HTTP 429).")
+    if status == 404:
+        raise NotFoundError(f"Google Flow resource not found for {rpc_id} (HTTP 404).")
+    if status >= 400:
+        raise RpcError(
+            f"Google Flow RPC {rpc_id} failed with HTTP {status}: {body_text[:300]}",
+            rpc_id=rpc_id,
+            code=status,
+            error_code=ERR_INVALID_INPUT if status == 400 else ERR_UPSTREAM_ERROR,
+            retriable=status >= 500,
+        )
+    return FlowHttpRpc._parse_batchexecute(rpc_id, body_text)
+
+
 class RecaptchaTokenProvider:
     """Maintains a warm Chrome page on `flow.google.com/project/<id>` to mint
     `grecaptcha.enterprise` tokens (`UPLOAD_IMAGE`, `IMAGE_GENERATION`, `VIDEO_GENERATION`)
@@ -607,6 +629,7 @@ class RecaptchaTokenProvider:
         """
         async with self._lock:
             for attempt in range(2):
+                dispatched = False
                 try:
                     await self._pace_unlocked()
                     page = await self._ensure_page(project_id=project_id)
@@ -641,6 +664,8 @@ class RecaptchaTokenProvider:
                         )
                         + "&"
                     )
+                    # From here a lost reply can hide a successful, billable submission.
+                    dispatched = True
                     resp = await page.evaluate(
                         """async ({ url, body }) => {
                             const r = await fetch(url, {
@@ -657,40 +682,28 @@ class RecaptchaTokenProvider:
                         {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
                     )
                     self._schedule_idle_close()
-                    status = int(resp["status"])
-                    body_text = str(resp["text"])
-                    if status in (401, 403):
-                        raise AuthError(
-                            f"AUTH_EXPIRED: Google Flow rejected session credentials on {rpc_id} (HTTP {status})."
-                        )
-                    if status == 429:
-                        raise RateLimitedError(f"Google Flow rate-limited RPC {rpc_id} (HTTP 429).")
-                    if status == 404:
-                        raise NotFoundError(f"Google Flow resource not found for {rpc_id} (HTTP 404).")
-                    if status >= 400:
-                        raise RpcError(
-                            f"Google Flow RPC {rpc_id} failed with HTTP {status}: {body_text[:300]}",
-                            rpc_id=rpc_id,
-                            code=status,
-                            error_code=ERR_INVALID_INPUT if status == 400 else ERR_UPSTREAM_ERROR,
-                            retriable=status >= 500,
-                        )
-                    return FlowHttpRpc._parse_batchexecute(rpc_id, body_text)
-                except (AuthError, RateLimitedError, NotFoundError, GFlowError) as exc:
-                    # Only rebuild page & retry once on retriable browser transport glitches, NOT domain/config errors
-                    if isinstance(exc, GFlowError) and type(exc) is GFlowError and exc.retriable and attempt == 0:
+                    return _parse_mutation_response(rpc_id, resp)
+                except GFlowError as exc:
+                    if dispatched:
+                        if exc.charged == "maybe" and exc.next_action == "retry":
+                            exc.retriable = False
+                            exc.next_action = "reconcile"
+                        raise
+                    if type(exc) is GFlowError and exc.retriable and attempt == 0:
                         await self._close_unlocked()
                         continue
                     raise
                 except Exception as exc:
                     await self._close_unlocked()
-                    if attempt == 0:
+                    if not dispatched and attempt == 0:
                         await asyncio.sleep(1.0)
                         continue
                     err = RpcError(
-                        f"Browser reCAPTCHA context error during guarded RPC ({action}): {exc}",
-                        error_code=ERR_UPSTREAM_ERROR,
-                        retriable=True,
+                        "Submission outcome unknown. Check project media before resubmitting."
+                        if dispatched else f"Browser preparation failed before submission ({action}).",
+                        retriable=not dispatched,
+                        charged="maybe" if dispatched else "no",
+                        next_action="reconcile" if dispatched else "retry",
                     )
                     err.details.update({"action": action, "cause": type(exc).__name__})
                     raise err from exc
