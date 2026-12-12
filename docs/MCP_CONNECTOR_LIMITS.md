@@ -55,15 +55,19 @@ bucket and remains active when that bucket is disabled.
   media before deciding what happened. Expiry does not release the idempotency key.
 - For a failed poll on a submitted job, follow `reauth`, `retry_after` or `wait`
   as directed, then use `flow_poll_media` with the job ID or original key.
-  Any retry advice applies only to polling. Do not resubmit.
+  A transient upstream read error after submission returns `wait`. Poll the same
+  job later. Any retry advice applies only to polling. Do not resubmit.
 - If full, check `flow_scheduler_status` for reserved and pending outputs and
   `pending_job_ids`. Poll those jobs with `flow_poll_media` after the suggested wait.
   Concurrent polls with the same ordered IDs share one read. Missing rows and
   previews do not release slots. There is no background polling, queue or automatic
   retry. Replays of an existing job never consume another slot.
 - Upstream rate limits pause new writes and media polling for the
-  HTTP `Retry-After` interval (30 seconds if unavailable). The original delay in
-  seconds is `upstream_retry_after_seconds`. Sleep for `retry_after_seconds`
+  HTTP `Retry-After` interval up to and including 24 hours. Missing, malformed or
+  longer hints use a 30-second fallback. This never schedules a request.
+  The error includes `retry_after_raw` (first 128 characters when provided).
+  `upstream_retry_after_seconds` reports the parsed delay behind the active
+  cooldown when available. Sleep for `retry_after_seconds`
   (at most 900 seconds), then recheck local status. The server enforces the full
   `cooldown_remaining_seconds`. Quota exhaustion blocks generation and renders.
   Risk challenges block all Flow writes (including preissued signed uploads)
