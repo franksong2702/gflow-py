@@ -637,3 +637,31 @@ async def test_batch_ids_do_not_resolve_to_local_files(batch, tmp_path, monkeypa
     assert await _MediaMixin._ensure_media_id(client, "proj", args["reference_media_ids"][0]) == VIDEO_ID
     client.upload_image.assert_not_called()
     client.upload_video.assert_not_called()
+
+
+async def test_restricted_mcp_restart_preserves_cancellation_and_budget(batch):
+    from fastmcp import Client
+
+    client, steps = batch
+    client.close = AsyncMock()
+    quotes(client, 3, 3)
+    args = dict(project_id="proj", batch_key="movie")
+    plan = dict(**args, steps=steps[::2])
+
+    def connect():
+        return Client(create_server(profile="work", client_factory=lambda: client, restricted=True))
+
+    async with connect() as mcp:
+        await mcp.call_tool("flow_batch_submit", dict(**plan, max_credits=6))
+        await mcp.call_tool("flow_batch_cancel", dict(**args, expected_revision=1))
+    async with connect() as mcp:
+        stopped = await mcp.call_tool("flow_batch_resume", plan)
+        assert stopped.structured_content["status"] == "cancelled"
+        assert stopped.structured_content["budget"]["estimated_committed"] == 3
+        await mcp.call_tool("flow_batch_cancel", dict(**args, expected_revision=2, reopen=True))
+        client.generate_image.assert_awaited_once()
+        done = await mcp.call_tool("flow_batch_resume", plan)
+        assert done.structured_content["status"] == "completed"
+        assert done.structured_content["budget"]["estimated_committed"] == 6
+        await mcp.call_tool("flow_batch_resume", plan)
+    assert client.generate_image.await_count == client.list_models.await_count == 2
