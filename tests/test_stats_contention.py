@@ -47,7 +47,14 @@ def test_burst_cold_start():
     with ThreadPoolExecutor(24) as pool:
         list(pool.map(submit, ids))
         list(pool.map(finish, ids))
+    # Submitters can return before the cold database even has a schema.
+    # Wait only while the writer reports outstanding work.
+    deadline = time.monotonic() + 5
     report = stats.report("shared")
+    while report["pending_writes"] and time.monotonic() < deadline:
+        report = stats.report("shared")
+    assert report["pending_writes"] == report["dropped_writes"] == 0
+    assert report["status"] == "ok"
     assert report["attempts"] == 50
     assert report["outcomes"] == {"completed": 50}
     assert report["credits"]["estimated_known"] == 350
