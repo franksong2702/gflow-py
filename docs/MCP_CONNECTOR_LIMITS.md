@@ -419,7 +419,7 @@ and the latest 20 attempt summaries and 20 non-balance events.
   the report. Difference subtracts estimates dispatched in that interval only.
   Missing samples or missing interval prices leave the difference null. Delayed
   charges, top-ups, account switches and other clients can all affect the result.
-- Storage is `profiles/<profile>/stats.sqlite3` under the gflow home. Writes prune
+- Storage is `profiles/<profile>/stats.sqlite3` under the gflow home. The first write and hourly maintenance on subsequent writes prune
   entries older than 90 days. No prompts, filenames, signed links, raw media
   IDs, exception text or credentials are recorded here. Set `GFLOW_STATS=0`
   in each process to disable collection and reporting without erasing history.
@@ -427,3 +427,15 @@ and the latest 20 attempt summaries and 20 non-balance events.
   on a failed read, otherwise `ok`. No automatic backfill or added Google calls.
   Interrupted processes or storage contention may leave gaps. Never use a report
   as permission to resubmit or as an invoice.
+
+Writes use a bounded FIFO for each profile in each process and SQLite WAL across
+processes. Generation waits up to 40 ms for the queued write, synchronous events
+up to 5 ms. A worker can continue waiting on a database lock (2 s busy timeout).
+A full queue (256 entries), persistent locks or storage errors can lose writes.
+Pending work can also be lost if the process exits.
+
+`pending_writes` is the local queue depth including the current write.
+`dropped_writes` counts failed or rejected writes for this profile since the
+reporting process started. These counters are independent of the report period.
+Zero does not rule out gaps from another process or earlier runs. Historical
+`running` rows describe the last observation. Always check current job state.

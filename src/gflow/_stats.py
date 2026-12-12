@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 import time
-from collections import Counter
-from contextlib import contextmanager, suppress
+from collections import Counter, deque
+from collections.abc import Callable
+from contextlib import closing, suppress
 from datetime import date, datetime, timedelta
-from typing import Any, Iterator
+from pathlib import Path
+from typing import Any
 
-from .paths import get_profile_dir
+from .paths import get_home_dir, validate_profile_name
 
 Row = dict[str, Any]
 _SCHEMA = """
@@ -34,7 +37,7 @@ _HINTS = {
     "budget": "Reduce the request or review the budget and quote.",
     "validation": "Run offline preflight and correct the request.",
     "uncertain": "Reconcile existing results before retrying. Do not resubmit blindly.",
-    "running": "Poll existing jobs. Do not start them again.",
+    "running": "Check current job state. Historical running entries may be stale. Do not resubmit.",
     "partial": "Review successful outputs before retrying a step.",
     "failed": "Inspect the failed step and retry only after resolving the cause.",
 }
@@ -44,33 +47,147 @@ def enabled() -> bool:
     return os.getenv("GFLOW_STATS", "1").lower() not in {"0", "false", "off"}
 
 
-@contextmanager
-def _writer(profile: str) -> Iterator[sqlite3.Connection]:
-    path = get_profile_dir(profile) / "stats.sqlite3"
-    if path.is_symlink():
-        raise OSError("Unsafe stats path")
-    with suppress(FileExistsError):
-        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-    db = sqlite3.connect(path, timeout=0.05)
-    try:
-        db.execute("PRAGMA foreign_keys=ON")
-        db.executescript(_SCHEMA)
-        with db:
-            cutoff = time.time() - 90 * 86400
-            db.execute("DELETE FROM attempts WHERE started < ?", (cutoff,))
-            db.execute("DELETE FROM events WHERE at < ?", (cutoff,))
-            yield db
-    finally:
-        db.close()
+Write = Callable[[sqlite3.Connection], None]
+
+
+def _check_path(path: Path) -> None:
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        if Path(str(path) + suffix).is_symlink():
+            raise OSError("Unsafe stats path")
+
+
+def _enable_wal(db: sqlite3.Connection) -> None:
+    # Two processes may both be opening the legacy database. SQLite can
+    # return BUSY immediately when upgrading a read lock to change modes.
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                raise sqlite3.OperationalError("WAL unavailable")
+            return
+        except sqlite3.OperationalError as exc:
+            if (
+                getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY
+                or time.monotonic() >= deadline
+            ):
+                raise
+            time.sleep(0.01)
+
+
+class _Writer:
+    """One bounded FIFO per database. Never hold the queue lock during I/O."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.queue: deque[tuple[Write, threading.Event]] = deque()
+        self.dropped = 0
+        self.next_purge = 0.0
+
+    def submit(self, write: Write, wait: float) -> None:
+        done = threading.Event()
+        with self.lock:
+            if len(self.queue) >= 256:
+                self.dropped += 1
+                return
+            self.queue.append((write, done))
+            if len(self.queue) == 1:
+                try:
+                    threading.Thread(
+                        target=self._drain, daemon=True, name="gflow-stats"
+                    ).start()
+                except Exception:
+                    self.queue.pop()
+                    self.dropped += 1
+                    return
+        # Normally durable before return. Don't wait for a busy database.
+        done.wait(wait)
+
+    def _drain(self) -> None:
+        while True:
+            with self.lock:
+                write, done = self.queue[0]
+            failed = False
+            try:
+                self._commit(write)
+            except Exception:
+                failed = True
+            with self.lock:
+                self.dropped += int(failed)
+                self.queue.popleft()
+                done.set()
+                if not self.queue:
+                    return
+
+    def _commit(self, write: Write) -> None:
+        path = self.path
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _check_path(path)
+        with suppress(FileExistsError):
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        with closing(sqlite3.connect(path, timeout=2)) as db:
+            if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                _enable_wal(db)
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("PRAGMA foreign_keys=ON")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                db.executescript(
+                    "BEGIN IMMEDIATE;" + _SCHEMA + "PRAGMA user_version=1; COMMIT;"
+                )
+            purge = time.monotonic() >= self.next_purge
+            with db:
+                # Acquire the writer slot before settle reads its snapshot.
+                db.execute("BEGIN IMMEDIATE")
+                if purge:
+                    cutoff = time.time() - 90 * 86400
+                    db.execute("DELETE FROM attempts WHERE started < ?", (cutoff,))
+                    db.execute("DELETE FROM events WHERE at < ?", (cutoff,))
+                write(db)
+            if purge:
+                self.next_purge = time.monotonic() + 3600
+
+    def counts(self) -> tuple[int, int]:
+        with self.lock:
+            last = self.queue[-1][1] if self.queue else None
+        if last:
+            last.wait(0.05)
+        with self.lock:
+            return len(self.queue), self.dropped
+
+
+_writers: dict[tuple[int, Path], _Writer] = {}
+
+
+def _writer(path: Path) -> _Writer:
+    # Key by absolute path and PID so a fork never waits on its parent's queue.
+    key = (os.getpid(), path)
+    return _writers.get(key) or _writers.setdefault(key, _Writer(path))
+
+
+def _path(profile: str) -> Path:
+    return (
+        get_home_dir(create=False).absolute()
+        / "profiles"
+        / validate_profile_name(profile)
+        / "stats.sqlite3"
+    )
+
+
+def _submit(profile: str, write: Write, wait: float = 0.04) -> None:
+    with suppress(Exception):
+        if enabled():
+            path = _path(profile)
+            _writer(path).submit(write, wait)
 
 
 def event(profile: str | None, kind: str, balance: int | None = None) -> None:
-    with suppress(Exception):
-        if enabled() and profile:
-            with _writer(profile) as db:
-                db.execute(
-                    "INSERT INTO events VALUES(?,?,?)", (time.time(), kind, balance)
-                )
+    at = time.time()
+
+    def insert(db: sqlite3.Connection) -> None:
+        db.execute("INSERT INTO events VALUES(?,?,?)", (at, kind, balance))
+
+    if profile:
+        _submit(profile, insert, wait=0.005)
 
 
 def _outcome(states: list[str], count: int) -> str:
@@ -82,7 +199,9 @@ def _outcome(states: list[str], count: int) -> str:
 
 
 def record(profile: str, row: Row, outputs: dict[str, str]) -> None:
-    with _writer(profile) as db:
+    row, outputs = dict(row), dict(outputs)
+
+    def insert(db: sqlite3.Connection) -> None:
         if outputs:
             row["outcome"] = _outcome(list(outputs.values()), row["count"])
         key = db.execute(
@@ -96,12 +215,17 @@ def record(profile: str, row: Row, outputs: dict[str, str]) -> None:
             [(h, key, state) for h, state in outputs.items()],
         )
 
+    _submit(profile, insert)
+
 
 def settle(profile: str, updates: dict[str, str], reason: str | None) -> None:
     """Only advance unresolved outputs, even across restarts and overlapping polls."""
     if not updates:
         return
-    with _writer(profile) as db:
+    updates = dict(updates)
+    observed = time.time()
+
+    def update(db: sqlite3.Connection) -> None:
         keys = set()
         for h, state in updates.items():
             keys.update(
@@ -126,8 +250,10 @@ def settle(profile: str, updates: dict[str, str], reason: str | None) -> None:
             db.execute(
                 """UPDATE attempts SET outcome=?,reason=coalesce(?,reason),
                 elapsed_ms=? WHERE id=?""",
-                (status, reason, max(0, int((time.time() - start) * 1000)), key),
+                (status, reason, max(0, int((observed - start) * 1000)), key),
             )
+
+    _submit(profile, update)
 
 
 def _credits(rows: list[Row], points: list[Row]) -> Row:
@@ -190,6 +316,16 @@ def _summary(rows: list[Row], events: list[Row]) -> Row:
     )
 
 
+def _report_rows(result: Row, status: str, rows: list[Row], events: list[Row]) -> Row:
+    summary = _summary(rows, events)
+    if result["pending_writes"] or result["dropped_writes"]:
+        summary["advice"].insert(
+            0,
+            "History may be incomplete. Check current job state before taking action.",
+        )
+    return dict(result, status=status, **summary)
+
+
 def report(profile: str, period: str = "day", offset: int = 0) -> Row:
     """Use local calendar boundaries including across daylight saving transitions."""
     if period not in {"day", "week"} or not 0 <= offset <= 11:
@@ -211,11 +347,12 @@ def report(profile: str, period: str = "day", offset: int = 0) -> Row:
     if not enabled():
         return dict(result, status="disabled")
     try:
-        path = get_profile_dir(profile, create=False) / "stats.sqlite3"
-        if path.is_symlink():
-            raise OSError("Unsafe stats path")
+        path = _path(profile)
+        pending, dropped = _writer(path).counts()
+        result.update(pending_writes=pending, dropped_writes=dropped)
+        _check_path(path)
         if not path.exists():
-            return dict(result, status="empty", **_summary([], []))
+            return _report_rows(result, "empty", [], [])
         db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
         try:
             db.row_factory = sqlite3.Row
@@ -236,7 +373,7 @@ def report(profile: str, period: str = "day", offset: int = 0) -> Row:
                     bounds,
                 )
             ]
-            return dict(result, status="ok", **_summary(rows, events))
+            return _report_rows(result, "ok", rows, events)
         finally:
             db.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):

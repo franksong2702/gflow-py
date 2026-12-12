@@ -173,6 +173,8 @@ def cmd_stats(state: CliState, period: str, offset: int) -> None:
         _emit_json(data)
         return
     click.echo(f"{period} starting {data['start']} (local) — {data['status']}")
+    if data.get("pending_writes") or data.get("dropped_writes"):
+        click.echo(f"Local process writes pending: {data['pending_writes']}  Dropped: {data['dropped_writes']}")
     if "attempts" in data:
         click.echo(f"Attempts: {data['attempts']}  Outcomes: {data['outcomes']}  Models: {data['by_model']}")
         click.echo(f"Reasons: {data['reasons']}  Events: {data['events']}")

@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Fixed
+
+- Concurrent CLI and MCP stats writes now queue per profile and use SQLite WAL to reduce missing attempts and stale running results. Reports warn about pending or dropped writes known to this process. A locked database does not hold generation open for the SQLite retry window (#105).
+
 ## [0.7.0] - 2026-12-12
 
 ### Added
