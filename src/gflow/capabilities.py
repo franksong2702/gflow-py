@@ -1,0 +1,154 @@
+"""Discover preflight model aliases without submitting sample generations."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from ._validate import (
+    MAX_COUNT, MAX_EDIT_VIDEO_SECONDS, MAX_REFERENCES, MIN_EDIT_VIDEO_SECONDS,
+    check_edit_request, check_image_request, check_video_request,
+)
+from .exceptions import ValidationError
+from .types import ModelVariant
+
+_MODES = ("TEXT", "START_FRAME", "START_END_FRAMES", "REFERENCES", "EXTEND_VIDEO", "EDIT_VIDEO")
+_SOURCE = "https://support.google.com/flow/answer/16352836?hl=en"
+
+
+def _documented(model: str, mode: str) -> dict[str, Any]:
+    """A dated snapshot of product support, independent of the client and account."""
+    if mode == "IMAGE":
+        return {"supported": True}
+    if model == "lite":
+        if mode in ("EXTEND_VIDEO", "EDIT_VIDEO"):
+            return {"supported": False}
+        return {"supported": True, "seconds": [8] if mode == "REFERENCES" else [4, 6, 8]}
+    if model == "omni":
+        if mode == "START_END_FRAMES":
+            # The page lists "Frames to Video" for Omni but, unlike Lite, not "First and last".
+            return {"supported": None, "note": "Frames to Video is listed; first-and-last frame control is not stated."}
+        if mode == "EXTEND_VIDEO":
+            return {"supported": True, "subscription_required": True, "seconds": list(range(3, 11))}
+        return {"supported": True, "free_seconds": list(range(3, 11)), "paid_seconds": list(range(3, 16))}
+    return {"supported": None, "note": "Not covered by this documentation snapshot."}
+
+
+def _variants(model: str, mode: str, keys: set[str] | None) -> dict[int | None, str]:
+    """Probe local validators, using the same landscape 720p defaults as preflight."""
+    if mode == "IMAGE":
+        try:
+            return {None: check_image_request(model, aspect_ratio="16:9", valid_keys=keys)}
+        except ValidationError:
+            return {}  # e.g. an alias that was retired: report it as unsupported, don't fail the report
+    if mode == "EDIT_VIDEO":
+        try:
+            key = check_edit_request(model, prompt="preview", resolution="720p", valid_keys=keys)
+        except ValidationError:
+            return {}
+        return {None: key}
+
+    variants: dict[int | None, str] = {}
+    for seconds in range(3, 16):
+        try:
+            plan = check_video_request(
+                model, aspect_ratio="16:9", resolution="720p", duration_seconds=seconds,
+                start=mode in ("START_FRAME", "START_END_FRAMES"), end=mode == "START_END_FRAMES",
+                n_references=int(mode == "REFERENCES"),
+                mode="EXTEND_VIDEO" if mode == "EXTEND_VIDEO" else None, valid_keys=keys,
+            )
+        except ValidationError:
+            continue
+        variants[seconds] = plan.model_key
+    return variants
+
+
+def _account(
+    variants: dict[int | None, str], flags: dict[str, set[bool | None]] | None,
+) -> dict[str, Any]:
+    if not variants:
+        return {"status": "not_applicable"}
+    if flags is None:
+        return {"status": "unknown"}
+    groups: dict[str, list[int]] = {}
+    for seconds, key in variants.items():
+        evidence = flags.get(key)
+        if evidence is None:
+            status = "not_listed"
+        elif evidence == {True}:
+            status = "enabled"
+        elif evidence == {False}:
+            status = "disabled"
+        else:
+            status = "unknown"
+        if seconds is None:
+            return {"status": status}
+        groups.setdefault(status, []).append(seconds)
+    if len(groups) == 1:
+        return {"status": next(iter(groups))}
+    return {"status": "mixed", "seconds_by_status": groups}
+
+
+def _catalog_flags(
+    models: Sequence[ModelVariant] | None, family: str,
+) -> dict[str, set[bool | None]] | None:
+    if models is None:
+        return None
+    flags: dict[str, set[bool | None]] = {}
+    for item in models:
+        if item.kind == family:
+            flags.setdefault(item.key, set()).add(item.enabled)
+    return flags
+
+
+def _implementation(mode: str, variants: dict[int | None, str]) -> dict[str, Any]:
+    result: dict[str, Any] = {"supported": bool(variants)}
+    if variants and mode == "EDIT_VIDEO":
+        result["edit_window_seconds"] = [MIN_EDIT_VIDEO_SECONDS, MAX_EDIT_VIDEO_SECONDS]
+    elif variants and mode != "IMAGE":
+        result["seconds"] = list(variants)
+    return result
+
+
+def capabilities(
+    kind: Literal["image", "video"] | None = None, *, models: Sequence[ModelVariant] | None = None,
+) -> dict[str, Any]:
+    """Report documented and implemented modes plus optional catalog evidence.
+
+    Supply a fresh list_models() result for account evidence. None means offline.
+    Family availability never implies verified access or a successful render.
+    """
+    if kind not in (None, "image", "video"):
+        raise ValidationError("kind must be image or video.")
+    rows = []
+    for family, aliases, modes in (
+        ("image", ("3", "2.1", "lite", "pro"), ("IMAGE",)),
+        ("video", ("omni", "lite", "fast", "quality"), _MODES),
+    ):
+        if kind and kind != family:
+            continue
+        flags = _catalog_flags(models, family)
+        keys = set(flags) if flags is not None else None
+        for alias in aliases:
+            for mode in modes:
+                variants = _variants(alias, mode, keys)
+                rows.append({
+                    "kind": family, "model": alias, "mode": mode,
+                    "documented": _documented(alias, mode), "implemented": _implementation(mode, variants),
+                    "account": _account(variants, flags), "live_verified": None,
+                })
+    return {
+        "documentation": {"source": _SOURCE, "checked_on": "2026-12-12"},
+        "catalog_loaded": models is not None,
+        "scope": "Generation aliases at 16:9, video at 720p. Account status is the catalog family flag only.",
+        "max_generation_count": MAX_COUNT, "max_video_references": MAX_REFERENCES,
+        "capabilities": rows, "submits_nothing": True,
+    }
+
+
+async def capabilities_with_client(client: Any, kind: Literal["image", "video"] | None = None) -> dict[str, Any]:
+    """Read the catalog once per request. Propagate stop signals and never reuse stale flags."""
+    report = capabilities(kind, models=await client.list_models())
+    report["catalog_read_at"] = datetime.now(timezone.utc).isoformat()
+    return report

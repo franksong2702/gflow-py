@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from .._budget import resolve_max_credits
+from ..capabilities import capabilities, capabilities_with_client
 from ..preflight import preflight_steps, preflight_with_client
 from ._errors import structured_tool
 from ._toolctx import ToolContext
@@ -14,6 +15,22 @@ def register(ctx: ToolContext) -> None:
     """Register this group's tools on ``ctx.mcp`` (called from ``create_server``)."""
     mcp = ctx.mcp
     manager = ctx.manager
+
+    @mcp.tool()
+    @structured_tool
+    async def flow_capabilities(
+        kind: Literal["image", "video"] | None = None,
+        offline: bool = True,
+    ) -> dict[str, Any]:
+        """Discover generation modes before planning. Defaults to offline, without a Flow session.
+
+        Compare documented and implemented seconds for each alias. With offline=false, read
+        the model catalog once. An enabled family is not proof of access. live_verified=null
+        means no render was tested. Use flow_preflight for exact parameters and pricing.
+        """
+        if offline:
+            return capabilities(kind)
+        return await capabilities_with_client(await manager.get(), kind)
 
     @mcp.tool()
     @structured_tool

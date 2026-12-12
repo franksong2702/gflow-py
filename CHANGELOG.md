@@ -16,6 +16,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   allowlist (`FASTMCP_HTTP_ALLOWED_HOSTS`), which otherwise answers `421 Misdirected
   Request` behind Funnel or a reverse proxy. Exits 0 when matched (or when FastMCP < 4.0,
   which has no Host guard), 2 otherwise. Plain `gflow doctor` reports it as an advisory (#55).
+- `gflow capabilities` and MCP `flow_capabilities` (#57) compare documented generation
+  modes and client validation offline, with an optional read-only account catalog lookup.
 - **Preflight planning** (#40, P1): `gflow batch plan.json --dry-run` and the MCP tool
   `flow_preflight(steps=[...])` check every step and price it from Flow's model catalog
   without uploading, opening a browser, submitting or spending credits. Reports per-step

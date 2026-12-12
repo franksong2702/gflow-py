@@ -173,6 +173,10 @@ Every command supports `--json` for deterministic agent parsing, `-p / --profile
 
 Batch `generate_image` and `generate_video` use the same numbering for a file output. With `--resume`, all requested files must be nonempty to skip the step. A partial set stops the batch before resubmission. Restore missing files or set `"skip_existing": false` on that step to regenerate the set (which can cost credits).
 
+Discover supported modes before picking a model. Run `gflow --json capabilities --kind video` or call `flow_capabilities(kind="video")` for an offline comparison. Use `image` for image aliases. The [Google Flow model matrix](https://support.google.com/flow/answer/16352836?hl=en) is a dated snapshot. For example, Veo Lite lists 4, 6 and 8 seconds for text generation, while this client accepts only 8.
+
+Add `--account` (MCP `offline=false`) to read the model catalog once. Each row separates `documented`, `implemented`, `account` and `live_verified`. Catalog status reflects family flags for the resolved 16:9 keys at 720p for video. A mixed result groups durations under `seconds_by_status`. Missing entries and unknown flags do not establish access. No sample generation is performed, so `live_verified` stays null.
+
 Check and price the plan first with `gflow batch plan.json --dry-run` (MCP: `flow_preflight`). It validates every step and estimates credits from Flow's model catalog without uploading or submitting anything, and exits `2` if a step would fail.
 
 For multi-shot storyboards, bundle uploads, chained keyframes, and start+end videos into **one warm browser session** via `gflow batch` (supports `"$step_id"` and `"$prev"` variable substitution in `base_image`, `start_frame`, `end_frame`, `refs`, and `video_media_id`, or `-` for stdin):

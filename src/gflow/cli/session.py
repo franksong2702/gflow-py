@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import click
 from rich.markup import escape
@@ -16,6 +16,7 @@ from ..auth import (
     import_storage_state,
     login_via_browser,
 )
+from ..capabilities import capabilities, capabilities_with_client
 from ..client import FlowClient
 from ..paths import (
     get_active_profile,
@@ -214,6 +215,32 @@ def cmd_usage(state: CliState) -> None:
         str(data["renews_at"] or "-"),
     )
     console.print(table)
+
+
+@cli.command("capabilities")
+@click.option("--kind", type=click.Choice(["image", "video"]), default=None)
+@click.option("--account", is_flag=True, help="Read the current model catalog once. Defaults to offline.")
+@click.pass_obj
+def cmd_capabilities(state: CliState, kind: Literal["image", "video"] | None, account: bool) -> None:
+    """Compare documented modes and client support without generating media."""
+    async def _online() -> dict[str, Any]:
+        async with state.make_client() as client:
+            return await capabilities_with_client(client, kind)
+
+    report = _run(_online()) if account else capabilities(kind)
+    if state.as_json:
+        _emit_json(report)
+        return
+    table = Table("Kind", "Model", "Mode", "Client (seconds)", "Catalog")
+    for row in report["capabilities"]:
+        impl = row["implemented"]
+        support = "yes" if impl["supported"] else "no"
+        if "seconds" in impl:
+            support = ", ".join(map(str, impl["seconds"]))
+        table.add_row(row["kind"], row["model"], row["mode"], support, row["account"]["status"])
+    console.print(table)
+    click.echo(report["scope"])
+    click.echo("No live render tested. Use --json for documented limits and per-duration availability.")
 
 
 @cli.command("models")
