@@ -21,6 +21,7 @@ from typing import Any
 from ._budget import estimate_credits_from_catalog
 from ._validate import check_count, check_edit_request, check_image_request, check_video_request
 from .exceptions import GFlowError, ValidationError
+from .exceptions import AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError
 from .types import ModelVariant
 
 GENERATION_OPS = {
@@ -317,11 +318,13 @@ async def preflight_with_client(
     max_credits: int | None = None,
     base_dir: str | Path | None = None,
     check_local_files: bool = True,
+    require_session: bool = False,
 ) -> dict[str, Any]:
     """``preflight_steps`` with Flow's model catalog and service tier loaded through ``client``.
 
-    Only read-only lookups are made (model catalog, credit balance). If they fail, the plan
-    is still checked offline and the failure is reported under ``catalog_error``.
+    Read only the model catalog and credit balance. Propagate risk, quota and rate
+    stops to the caller. Set require_session for interactive tools that must surface
+    sign-in failures. Other catalog errors retain local validation diagnostics.
     """
     models: list[ModelVariant] | None = None
     keys: dict[str, set[str]] | None = None
@@ -334,7 +337,11 @@ async def preflight_with_client(
         for m in loaded:
             keys.setdefault(m.kind, set()).add(m.key)
         tier = (await client.get_credits()).service_tier
+    except (QuotaExceededError, RateLimitedError, RiskChallengedError):
+        raise
     except GFlowError as exc:
+        if require_session and isinstance(exc, AuthError):
+            raise
         catalog_error = exc.to_error_payload()["error"]
     report = preflight_steps(
         steps,

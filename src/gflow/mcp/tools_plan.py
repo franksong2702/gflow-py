@@ -37,7 +37,8 @@ def register(ctx: ToolContext) -> None:
         """
         if offline:
             return capabilities(kind)
-        return await capabilities_with_client(await manager.get(), kind)
+        with ctx.scheduler.mutation():
+            return await capabilities_with_client(await manager.get(), kind)
 
     @mcp.tool()
     @structured_tool
@@ -61,13 +62,17 @@ def register(ctx: ToolContext) -> None:
 
         Uses Flow's read-only model catalog for exact model keys and prices unless
         `offline=true`. `max_credits` defaults to `GFLOW_MAX_CREDITS`. Local file paths are not
-        checked here: the server may not share your filesystem.
+        checked here: the server may not share your filesystem. If live planning reports a stop,
+        honor it. Offline validation remains available and never clears a pause.
         """
         cap = resolve_max_credits(max_credits)
         if offline:
             return preflight_steps(steps, max_credits=cap, check_local_files=False)
-        client = await manager.get()
-        return await preflight_with_client(client, steps, max_credits=cap, check_local_files=False)
+        with ctx.scheduler.mutation():
+            client = await manager.get()
+            return await preflight_with_client(
+                client, steps, max_credits=cap, check_local_files=False, require_session=True,
+            )
 
     @mcp.tool()
     @structured_tool
