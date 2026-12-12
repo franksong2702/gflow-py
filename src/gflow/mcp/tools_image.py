@@ -14,7 +14,7 @@ def register(ctx: ToolContext) -> None:
     """Register this group's tools on ``ctx.mcp`` (called from ``create_server``)."""
     mcp = ctx.mcp
     manager = ctx.manager
-    rate_limiter = ctx.rate_limiter
+    scheduler = ctx.scheduler
     _poll_soft = ctx.poll_soft
     _with_effective_project = ctx.with_effective_project
     _run_media_generation_job = ctx.run_media_generation_job
@@ -33,7 +33,7 @@ def register(ctx: ToolContext) -> None:
         """Synchronously upscale an image to 2K (0 Veo credits) or 4K via `SPrCad`."""
         client = await manager.get()
         dest = Path(output_path) if output_path else None
-        async with rate_limiter.guard("flow_upsample_image"):
+        async with scheduler.guard("flow_upsample_image"):
             res = await client.upsample_image(
                 project_id,
                 media_id,
@@ -52,7 +52,7 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Decompose an image into full-canvas raster layers (`b7qELb`, 0 Veo credits, paid Google AI plan)."""
         client = await manager.get()
-        async with rate_limiter.guard("flow_decompose_image_layers"):
+        async with scheduler.guard("flow_decompose_image_layers"):
             layers = await client.decompose_image_layers(project_id, media_id, prompt=prompt)
         return {
             "media_id": media_id.strip(),

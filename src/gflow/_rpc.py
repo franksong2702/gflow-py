@@ -556,7 +556,7 @@ class FlowHttpRpc:
                 "AUTH_EXPIRED: Google Flow rejected session credentials (HTTP 401). Run 'gflow login'."
             )
         if resp.status_code == 429:
-            raise RateLimitedError(f"Google Flow rate-limited RPC {rpc_id} (HTTP 429).")
+            raise RateLimitedError.from_http(rpc_id, resp.headers.get("Retry-After"))
         if resp.status_code == 404:
             raise NotFoundError(f"Google Flow endpoint/resource not found for {rpc_id} (HTTP 404).")
         if resp.status_code >= 400:

@@ -41,8 +41,9 @@ async def test_temporary_miss_fetches_once(monkeypatch):
 async def test_detail_failure_is_not_lost(monkeypatch):
     detail = AsyncMock(return_value=MediaItem("m", None, status="failed", error_message="unusual_activity"))
     client = _client(monkeypatch, [MediaItem("m", None, status="running")], detail)
-    with pytest.raises(RiskChallengedError):
+    with pytest.raises(RiskChallengedError) as err:
         await FlowClient.poll_media(client, ["m"])
+    assert err.value.details["settled_media_ids"] == ["m"]
 
 
 @pytest.mark.parametrize("item", [

@@ -186,7 +186,8 @@ class JobStore:
                         try:
                             created_meta = await submit_fn(job_id)
                         except GFlowError as exc:
-                            if comp_key is not None and _outcome_unknown(exc):
+                            if _outcome_unknown(exc):
+                                exc.details["job_id"] = job_id
                                 await self._record_uncertain(job_id, op, cleaned_key, fingerprint, comp_key, exc)
                             raise
                         record: dict[str, Any] = {
@@ -230,10 +231,10 @@ class JobStore:
         op: str,
         key: str | None,
         fingerprint: str | None,
-        comp_key: _IdemKey,
+        comp_key: _IdemKey | None,
         exc: GFlowError,
     ) -> None:
-        """Persist a claimed-but-unconfirmed submission under its idempotency key."""
+        """Keep an unconfirmed submission queryable by job ID and any supplied key."""
         record: dict[str, Any] = {
             "job_id": job_id,
             "op": op,
@@ -246,7 +247,8 @@ class JobStore:
         }
         async with self._lock:
             self._jobs[job_id] = record
-            self._idem_index[comp_key] = job_id
+            if comp_key is not None:
+                self._idem_index[comp_key] = job_id
             self._prune_and_persist_unlocked()
 
     @staticmethod

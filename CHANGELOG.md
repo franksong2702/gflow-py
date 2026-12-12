@@ -11,6 +11,11 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- MCP generation now reserves output capacity, shares concurrent media polls and
+  honors upstream cooldowns and account stops. Risk pauses cover all Flow writes.
+  Check `flow_scheduler_status` locally for uncertain jobs and remaining cooldown.
+  Pending reservations expire after 30 minutes by default.
+
 - `gflow doctor --mcp-hosts`: offline check that the public MCP origins
   (`GFLOW_MCP_OAUTH_BASE_URL`, `GFLOW_MCP_PUBLIC_URL`) are allowed by FastMCP's Host
   allowlist (`FASTMCP_HTTP_ALLOWED_HOSTS`), which otherwise answers `421 Misdirected

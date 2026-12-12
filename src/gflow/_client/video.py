@@ -241,6 +241,8 @@ class _VideoMixin(ClientBase):
                 fetched = await self.get_media(video_media_id)
                 if fetched is not None:
                     src_media = fetched
+            except (QuotaExceededError, RateLimitedError, RiskChallengedError):
+                raise
             except Exception:
                 pass
 
@@ -351,6 +353,8 @@ class _VideoMixin(ClientBase):
                         eff_aspect = "16:9"
                 else:
                     eff_aspect = "16:9"
+            except (QuotaExceededError, RateLimitedError, RiskChallengedError):
+                raise
             except Exception:
                 eff_aspect = "16:9"
 
@@ -434,12 +438,14 @@ class _VideoMixin(ClientBase):
                     it = await self._poll_detail(mid, it)
 
                 if it.status == "failed":
+                    settled = [m for m, row in by_id.items() if row.download_url or row.status == "failed"]
+                    details = {"settled_media_ids": list(dict.fromkeys([*settled, mid]))}
                     err_txt = it.error_message or "upstream failure"
                     low_err = err_txt.lower()
                     if any(k in low_err for k in ("unusual_activity", "user_banned")):
                         raise RiskChallengedError(
                             f"Google Flow anti-automation risk challenge triggered while generating {mid}: {err_txt}. "
-                            "Stop automated calls immediately; do not auto-retry."
+                            "Stop automated calls immediately; do not auto-retry.", details=details
                         )
                     if any(
                         k in low_err
@@ -451,11 +457,11 @@ class _VideoMixin(ClientBase):
                         )
                     ):
                         raise RateLimitedError(
-                            f"Rate or concurrency limit reached while generating {mid}: {err_txt}"
+                            f"Rate or concurrency limit reached while generating {mid}: {err_txt}", details=details
                         )
                     if any(k in low_err for k in ("credit", "quota", "insufficient", "balance")):
                         raise QuotaExceededError(
-                            f"Quota or credits exhausted while generating {mid}: {err_txt}"
+                            f"Quota or credits exhausted while generating {mid}: {err_txt}", details=details
                         )
                     if any(
                         k in low_err
@@ -474,9 +480,9 @@ class _VideoMixin(ClientBase):
                         )
                     ):
                         raise ValidationError(
-                            f"Prompt or media blocked by Google Flow policy for {mid}: {err_txt}"
+                            f"Prompt or media blocked by Google Flow policy for {mid}: {err_txt}", details=details
                         )
-                    raise GenerationError(f"Generation failed for media {mid}: {err_txt}")
+                    raise GenerationError(f"Generation failed for media {mid}: {err_txt}", details=details)
                 if not it.download_url:
                     all_settled = False
                 by_id[mid] = it

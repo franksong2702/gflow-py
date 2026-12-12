@@ -184,7 +184,7 @@ def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
             f"AUTH_EXPIRED: Google Flow rejected session credentials on {rpc_id} (HTTP {status})."
         )
     if status == 429:
-        raise RateLimitedError(f"Google Flow rate-limited RPC {rpc_id} (HTTP 429).")
+        raise RateLimitedError.from_http(rpc_id, resp.get("retry_after"))
     if status == 404:
         raise NotFoundError(f"Google Flow resource not found for {rpc_id} (HTTP 404).")
     if status >= 400:
@@ -679,7 +679,7 @@ class RecaptchaTokenProvider:
                                 body,
                                 credentials: 'include',
                             });
-                            return { status: r.status, text: await r.text() };
+                            return { status: r.status, text: await r.text(), retry_after: r.headers.get("Retry-After") };
                         }""",
                         {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
                     )

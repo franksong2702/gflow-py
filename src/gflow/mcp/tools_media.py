@@ -23,6 +23,7 @@ def register(ctx: ToolContext) -> None:
     """Register this group's tools on ``ctx.mcp`` (called from ``create_server``)."""
     mcp = ctx.mcp
     manager = ctx.manager
+    scheduler = ctx.scheduler
     jobs = ctx.jobs
     file_transfer = ctx.file_transfer
     restricted = ctx.restricted
@@ -66,6 +67,7 @@ def register(ctx: ToolContext) -> None:
                 "Provide exactly one of `image_base64`, `image_url`, or `file_path`."
             )
 
+        scheduler.check_mutation()
         client = await manager.get()
 
         if image_base64 is not None and image_base64.strip():
@@ -76,12 +78,13 @@ def register(ctx: ToolContext) -> None:
                 explicit_mime=mime_type,
                 max_bytes=MAX_INLINE_IMAGE_BYTES,
             )
-            item = await client.upload_image(
-                project_id,
-                raw_bytes,
-                file_name=clean_name,
-                mime_type=detected_mime,
-            )
+            with scheduler.mutation():
+                item = await client.upload_image(
+                    project_id,
+                    raw_bytes,
+                    file_name=clean_name,
+                    mime_type=detected_mime,
+                )
             return _serialize_media(item, file_transfer)
 
         if image_url is not None and image_url.strip():
@@ -110,12 +113,13 @@ def register(ctx: ToolContext) -> None:
                 explicit_mime=mime_type,
                 max_bytes=MAX_URL_FETCH_IMAGE_BYTES,
             )
-            item = await client.upload_image(
-                project_id,
-                raw_bytes,
-                file_name=clean_name,
-                mime_type=detected_mime,
-            )
+            with scheduler.mutation():
+                item = await client.upload_image(
+                    project_id,
+                    raw_bytes,
+                    file_name=clean_name,
+                    mime_type=detected_mime,
+                )
             return _serialize_media(item, file_transfer)
 
         assert file_path is not None
@@ -132,12 +136,13 @@ def register(ctx: ToolContext) -> None:
             explicit_mime=mime_type or guessed,
             max_bytes=MAX_URL_FETCH_IMAGE_BYTES,
         )
-        item = await client.upload_image(
-            project_id,
-            raw_bytes,
-            file_name=clean_name,
-            mime_type=detected_mime,
-        )
+        with scheduler.mutation():
+            item = await client.upload_image(
+                project_id,
+                raw_bytes,
+                file_name=clean_name,
+                mime_type=detected_mime,
+            )
         return _serialize_media(item, file_transfer)
 
     @mcp.tool()
@@ -197,6 +202,7 @@ def register(ctx: ToolContext) -> None:
         if file_path is not None and file_path.strip() and restricted:
             raise ValidationError(_VIDEO_FILE_PATH_DISABLED)
 
+        scheduler.check_mutation()
         client = await manager.get()
 
         if video_base64 is not None and video_base64.strip():
@@ -250,15 +256,16 @@ def register(ctx: ToolContext) -> None:
                 max_bytes=MAX_URL_FETCH_VIDEO_BYTES,
             )
 
-        item = await client.upload_video(
-            project_id,
-            raw_bytes,
-            file_name=clean_name,
-            mime_type=detected_mime,
-            trim_start_seconds=trim_start_seconds,
-            trim_end_seconds=trim_end_seconds,
-            wait=False,
-        )
+        with scheduler.mutation():
+            item = await client.upload_video(
+                project_id,
+                raw_bytes,
+                file_name=clean_name,
+                mime_type=detected_mime,
+                trim_start_seconds=trim_start_seconds,
+                trim_end_seconds=trim_end_seconds,
+                wait=False,
+            )
         if wait and not item.download_url:
             status, items = await _poll_soft(
                 client,
@@ -301,7 +308,8 @@ def register(ctx: ToolContext) -> None:
             else ("Source video clip (3-15s)" if kind == "video" else "Reference or start-frame image")
         )
         client = await manager.get()
-        pid = await client.resolve_project_id(project_id)
+        with scheduler.mutation():
+            pid = await client.resolve_project_id(project_id)
         return file_transfer.create_upload_link(pid, label=eff_label, kind=kind)
 
     @mcp.tool()
@@ -326,11 +334,12 @@ def register(ctx: ToolContext) -> None:
         if timestamp_seconds < 0:
             raise ValidationError("timestamp_seconds must be >= 0.")
         client = await manager.get()
-        item = await client.save_video_frame(
-            project_id,
-            video_media_id,
-            timestamp_seconds=timestamp_seconds,
-        )
+        with scheduler.mutation():
+            item = await client.save_video_frame(
+                project_id,
+                video_media_id,
+                timestamp_seconds=timestamp_seconds,
+            )
         return _serialize_media(item, file_transfer)
 
     @mcp.tool()

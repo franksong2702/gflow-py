@@ -21,6 +21,7 @@ def register(ctx: ToolContext) -> None:
     """Register this group's tools on ``ctx.mcp`` (called from ``create_server``)."""
     mcp = ctx.mcp
     manager = ctx.manager
+    scheduler = ctx.scheduler
     file_transfer = ctx.file_transfer
     restricted = ctx.restricted
     resolved_profile = ctx.resolved_profile
@@ -28,6 +29,12 @@ def register(ctx: ToolContext) -> None:
     _with_effective_project = ctx.with_effective_project
     _run_media_generation_job = ctx.run_media_generation_job
     _confine_output_path = ctx.confine_output_path
+
+    @mcp.tool()
+    @structured_tool
+    async def flow_scheduler_status() -> dict[str, Any]:
+        """Inspect local generation capacity, cooldown and pending job IDs without contacting Flow."""
+        return ctx.scheduler.status()
 
     # ── 1. Account & Catalog Tools ───────────────────────────────────────────
 
@@ -141,7 +148,8 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Create a new Google Flow project and optionally make it the active default project."""
         client = await manager.get()
-        proj = await client.create_project(title)
+        with scheduler.mutation():
+            proj = await client.create_project(title)
         if set_active:
             ctx = load_context(resolved_profile)
             ctx["project_id"] = proj.id
@@ -173,7 +181,8 @@ def register(ctx: ToolContext) -> None:
         if not new_title.strip():
             raise ValidationError("new_title must not be empty.")
         client = await manager.get()
-        proj = await client.rename_project(project_id, new_title)
+        with scheduler.mutation():
+            proj = await client.rename_project(project_id, new_title)
         return proj.to_dict()
 
     @mcp.tool()
@@ -181,6 +190,8 @@ def register(ctx: ToolContext) -> None:
     async def flow_project_delete(project_id: str, confirm: bool = False) -> dict[str, Any]:
         """Delete a Google Flow project. Requires `confirm=True`; otherwise returns a preview."""
         client = await manager.get()
+        if confirm:
+            scheduler.check_mutation()
         proj = await client.get_project(project_id)
         if not confirm:
             return {
@@ -191,7 +202,8 @@ def register(ctx: ToolContext) -> None:
                 ),
                 "project": proj.to_dict(),
             }
-        await client.delete_project(proj.id)
+        with scheduler.mutation():
+            await client.delete_project(proj.id)
         ctx = load_context(resolved_profile)
         if ctx.get("project_id") == proj.id:
             ctx.pop("project_id", None)
