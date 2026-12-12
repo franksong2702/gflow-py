@@ -9,10 +9,11 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-12
+
 ### Changed
 
 - Only one MCP server may own a `GFLOW_HOME` across HTTP and stdio. Stop older versions before upgrading and connect multiple clients to one server (#35).
-
 - MCP now allows one pending output by default. Set `GFLOW_MCP_MAX_PENDING_OUTPUTS` explicitly for larger requests. Guarded writes default to 30 s plus up to 5 s jitter per session (`GFLOW_MIN_MUTATION_INTERVAL`). Automatic polling backs off from 10 s to 30 s. Faster settings increase throttling and challenge risk (#121, item 3).
 
 ### Fixed
@@ -286,7 +287,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/franksong2702/gflow-py/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/franksong2702/gflow-py/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/franksong2702/gflow-py/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/franksong2702/gflow-py/compare/v0.6.0...v0.7.0
