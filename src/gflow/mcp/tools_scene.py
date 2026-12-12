@@ -27,22 +27,28 @@ def register(ctx: ToolContext) -> None:
     _run_media_generation_job = ctx.run_media_generation_job
     _confine_output_path = ctx.confine_output_path
 
+    from ._scene_export import register_export_step
+
+    register_export_step(ctx)
+
     # ── 5. Scene Builder Storyboarding & MP4 Export Tools ────────────────────
 
     @mcp.tool()
     @structured_tool
     async def flow_scene_list(project_id: str | None = None) -> list[dict[str, Any]]:
         """List all Scene Builder multi-clip timelines in a Flow project."""
-        client = await manager.get()
-        scenes = await client.list_scenes(project_id)
+        with scheduler.mutation():
+            client = await manager.get()
+            scenes = await client.list_scenes(project_id)
         return [s.to_dict() for s in scenes]
 
     @mcp.tool()
     @structured_tool
     async def flow_scene_get(scene_id: str, project_id: str | None = None) -> dict[str, Any]:
         """Inspect ordered clips and trim timestamps inside a Scene Builder timeline."""
-        client = await manager.get()
-        scene = await client.get_scene(project_id, scene_id)
+        with scheduler.mutation():
+            client = await manager.get()
+            scene = await client.get_scene(project_id, scene_id)
         return scene.to_dict()
 
     @mcp.tool()
@@ -195,6 +201,7 @@ def register(ctx: ToolContext) -> None:
             measured = measure_mp4_dimensions(saved.read_bytes())
             return {
                 "kind": "scene_export",
+                "profile": ctx.resolved_profile,
                 "status": "completed",
                 "scene_id": scene_id.strip(),
                 "export_filename": export_fname,
@@ -217,6 +224,8 @@ def register(ctx: ToolContext) -> None:
                 )
             ),
         )
+        if record.get("profile", ctx.resolved_profile) != ctx.resolved_profile:
+            raise ValidationError("Export belongs to another profile.")
         result = {
             **record,
             "idempotent_replay": replayed,

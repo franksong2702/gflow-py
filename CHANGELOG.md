@@ -8,6 +8,9 @@ breaking changes; they are always listed under **Changed** with a migration note
 Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
+- Honor account stops in scene and media lookups. Keep the scene ID when a post-write refresh fails (#86).
+- Start a Scene Builder export once and recover it after restart with `flow_scene_export_step` (#80).
+- `flow_inspect_export(job_id)` verifies and checks retained Scene Builder MP4s offline, with profile ownership and black/still frame flags (#81).
 - `gflow inspect` checks downloaded images and videos offline, reports decode and audio status, and offers representative PNG frames and black/still review flags (#74).
 - Compare Flow features with v0.5.0 support and identify gaps requiring account verification (#75).
 - Validate Nano Banana 3 reference counts and surface Pro retirement guidance. Image manifests now reject unsupported native resolution and style controls before starting work (#88).

@@ -18,6 +18,7 @@ from .._proto import (
 )
 
 from ..exceptions import (
+    AuthError,
     ERR_UPSTREAM_ERROR,
     GenerationError,
     NotFoundError,
@@ -243,7 +244,7 @@ class _VideoMixin(ClientBase):
                 fetched = await self.get_media(video_media_id)
                 if fetched is not None:
                     src_media = fetched
-            except (QuotaExceededError, RateLimitedError, RiskChallengedError):
+            except (AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError):
                 raise
             except Exception:
                 pass
@@ -355,7 +356,7 @@ class _VideoMixin(ClientBase):
                         eff_aspect = "16:9"
                 else:
                     eff_aspect = "16:9"
-            except (QuotaExceededError, RateLimitedError, RiskChallengedError):
+            except (AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError):
                 raise
             except Exception:
                 eff_aspect = "16:9"

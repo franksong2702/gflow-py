@@ -259,6 +259,55 @@ before restarting in that case.
   - `"file_transfer_active": true`
   - `"download_link_ttl_seconds": 86400`
 
+### Scene changes and read failures
+
+A scene write can succeed before refreshing the resulting timeline fails.
+When the error includes `resubmit=false`, keep `project_id` and `scene_id`
+from its details. Resolve any authentication, account pause or cooldown first.
+Then call `flow_scene_get` to check the result. Repeating a create or add
+operation can duplicate scenes or clips.
+
+### Resumable Scene Builder export
+
+Use one MCP writer per home. Inspect clip order and trims with `flow_scene_get`.
+Choose one stable key per cut. Call `flow_scene_export_step` with the full
+lowercase project UUID, scene ID, `idempotency_key` and `start=true` once.
+This snapshots the current clip list and submits one render. A missing clip
+media ID blocks the entire request. The key is claimed before dispatch.
+The upstream handle stays in the private job store until the render settles.
+
+- On `running` or `timed_out`, wait at least `retry_after_seconds`. Repeat
+  the **same** arguments with `start=false` (the default) to poll once.
+  The same procedure works after restart or a lost reply. Polling never
+  starts a render. Respect any account pause or longer server cooldown.
+- On `completed`, retain the job ID and checksum. Use `flow_inspect_export`
+  to check the managed copy. With file transfer enabled the response
+  includes a fresh download link. An MP4 container check alone cannot
+  establish decode quality.
+- Stop on `failed`, `uncertain` or a missing job. An interrupted start can
+  leave a key claimed without a handle. Check the project and local outputs
+  before deciding whether to start a new cut. Records are subject to job
+  retention (7 days or 2,000 jobs). Never automatically replace a key.
+- Use a new key for a deliberate timeline revision. Keeping a key keeps its
+  original cut. The synchronous `flow_scene_export_mp4` is separate and
+  cannot resume this operation.
+
+### Offline checks for scene exports
+
+Call `flow_inspect_export(job_id=...)` with the ID of a completed Scene Builder
+export. The server requires a retained job with the server profile recorded and
+an unexpired managed MP4 whose size and SHA-256 match that job. Exports created
+before profile recording are ineligible. The check runs locally, independently
+of any download link, and spends zero credits. It returns decode status, dimensions,
+duration, audio presence, and sample indexes with `black_sample` and `still_samples`
+review flags. Use `gflow inspect --frames-dir` on a downloaded copy to save PNG previews.
+
+The MCP host needs FFmpeg and FFprobe 5.1+ and filesystem support for safe
+directory-relative opens (macOS/Linux). The limit is 512 MiB per export and one
+inspection at a time per server. If the tool is busy, retry the inspection after
+the current one finishes. Missing, expired or altered files require a separate
+operator decision about recovery.
+
 ### Authentication & Byte-Exact Integrity Verification
 - **Authentication**: Capability-URL authentication via **HMAC-SHA256 signature** embedded in `/files/dl/{token}?download=1`. **No `Authorization` header, cookie, or Google login is needed** — any remote VM can fetch directly with `curl -fsSL "<download_link>" -o out.mp4` or `httpx.get(download_link)`.
 - **Link Validity (TTL)**: **`86,400` seconds (24 hours)** by default (configurable via `GFLOW_MCP_DOWNLOAD_TTL_SECONDS`, minimum `60s`). Every response includes exact ISO-8601 expiration in `download_expires_at`.

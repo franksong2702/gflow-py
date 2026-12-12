@@ -419,6 +419,11 @@ def register(ctx: ToolContext) -> None:
             record = jobs.lookup(job_id=job_id, idempotency_key=idempotency_key)
             resolved_job_id = str(record["job_id"])
             if record.get("kind") == "scene_export":
+                if record.get("profile", ctx.resolved_profile) != ctx.resolved_profile:
+                    raise NotFoundError("Export not found for this profile.")
+                if record.get("step_export"):
+                    from ._scene_export import public_export
+                    return public_export(ctx, record)
                 return record
             if record.get("status") == UNCERTAIN_STATUS:
                 # Submission outcome unknown: there are no media IDs to poll. Reconcile instead.

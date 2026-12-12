@@ -43,6 +43,13 @@ class GenerationScheduler:
         self._profile = profile
         self._pauses = PauseStore(profile) if profile else None
         self._memory_stop: str | None = None
+        if jobs and profile:
+            for jid, status, age in jobs.outstanding_exports(profile):
+                if age < self._ttl:
+                    if status == "uncertain":
+                        self._uncertain[jid] = (1, clock() - age)
+                    else:
+                        self._pending["export:" + jid] = (jid, clock() - age)
 
     def _pause(self, reason: str, exc: GFlowError) -> None:
         if self._pauses:

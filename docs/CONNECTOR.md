@@ -59,6 +59,7 @@ gflow --json doctor --mcp-hosts
 5. **Download Generated Clips or Scene Builder Stitched MP4s**:
    - Fetch `items[0].download_link` (or `flow_scene_export_mp4(...).download_link`) directly over HTTPS (`GET /files/dl/{token}?download=1`, no OAuth header or Google cookie required).
    - Verify byte-exactness against HTTP response headers `X-GFlow-Bytes` and `X-GFlow-SHA256` (also returned inline by `flow_scene_export_mp4` and `flow_get_media(..., include_checksum=true)`).
+   - For a completed Scene MP4, pass its `job_id` to `flow_inspect_export(job_id=...)`. The server verifies its retained copy and reports decode, dimensions, duration, audio and sampled black/still flags without using Flow credits. See [offline export checks](MCP_CONNECTOR_LIMITS.md#offline-checks-for-scene-exports).
 
 ---
 

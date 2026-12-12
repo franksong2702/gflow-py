@@ -615,7 +615,7 @@ def create_server(
         confine_output_path=_confine_output_path,
     )
     # Registration order matches the original single-file layout (tool listing order).
-    for group in (tools_account, tools_media, tools_generate, tools_scene, tools_image, tools_plan, tools_batch):
+    for group in (tools_account, tools_media, tools_generate, tools_scene, tools_inspect, tools_image, tools_plan, tools_batch):
         group.register(ctx)
 
     return mcp
@@ -624,4 +624,4 @@ def create_server(
 # Tool-group modules import helpers from this module, so they are imported last,
 # once every name above exists. This keeps import-time binding identical to the
 # original single-file server.
-from . import tools_account, tools_batch, tools_generate, tools_image, tools_media, tools_plan, tools_scene  # noqa: E402
+from . import tools_account, tools_batch, tools_generate, tools_image, tools_inspect, tools_media, tools_plan, tools_scene  # noqa: E402

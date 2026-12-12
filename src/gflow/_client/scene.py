@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 from pathlib import Path
 
 from .._proto import (
@@ -26,7 +27,12 @@ from .._proto import (
 )
 
 from ..exceptions import (
+    AuthError,
     GenerationError,
+    GFlowError,
+    QuotaExceededError,
+    RateLimitedError,
+    RiskChallengedError,
     NotFoundError,
     ValidationError,
 )
@@ -38,6 +44,9 @@ from ..types import (
 
 
 from ._base import ClientBase
+
+
+_ACCOUNT_STOPS = (AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError)
 
 
 class _SceneMixin(ClientBase):
@@ -70,6 +79,8 @@ class _SceneMixin(ClientBase):
                 if m_obj is None:
                     try:
                         m_obj = await self.get_media(pmid)
+                    except _ACCOUNT_STOPS:
+                        raise
                     except Exception:
                         m_obj = None
                 if m_obj is not None:
@@ -167,10 +178,23 @@ class _SceneMixin(ClientBase):
                     if m.workflow_id:
                         resolved.append(m.workflow_id)
                         continue
+                except _ACCOUNT_STOPS:
+                    raise
                 except Exception:
                     pass
                 resolved.append(cid)
         return resolved
+
+    async def _refresh_after_write(self, pid: str, sid: str) -> Scene:
+        """A successful mutation followed by a failed read must not invite replay."""
+        try:
+            return await self.get_scene(pid, sid)
+        except GFlowError as exc:
+            exc.details.update(scene_id=sid, project_id=pid, resume_tool="flow_scene_get", resubmit=False)
+            exc.retriable = False
+            if exc.next_action in ("retry", "fix_input"):
+                exc.next_action = "wait"
+            raise
 
     async def create_scene(
         self,
@@ -194,7 +218,7 @@ class _SceneMixin(ClientBase):
             raise GenerationError(f"Unexpected create_scene response: {raw}")
         self._scene_meta_cache[scene.id] = (scene.title, scene.aspect_ratio)
         if wf_ids:
-            return await self.get_scene(pid, scene.id)
+            return await self._refresh_after_write(pid, scene.id)
         return scene
 
     async def rename_scene(self, project_id: str | None, scene_id: str, new_title: str) -> Scene:
@@ -208,7 +232,7 @@ class _SceneMixin(ClientBase):
         )
         prev_aspect = self._scene_meta_cache.get(sid, ("Untitled scene", "16:9"))[1]
         self._scene_meta_cache[sid] = (clean_title, prev_aspect)
-        return await self.get_scene(pid, sid)
+        return await self._refresh_after_write(pid, sid)
 
     async def add_scene_clips(
         self,
@@ -231,7 +255,7 @@ class _SceneMixin(ClientBase):
             end_time_seconds=end_time_seconds,
         )
         await self._rpc.call(RPC_ADD_SCENE_CLIPS, req, source_path=f"/project/{pid}")
-        return await self.get_scene(pid, scene_id)
+        return await self._refresh_after_write(pid, scene_id)
 
     async def reorder_scene_clip(
         self,
@@ -254,7 +278,7 @@ class _SceneMixin(ClientBase):
             build_set_scene_clips_req(pid, scene.id, clips),
             source_path=f"/project/{pid}",
         )
-        return await self.get_scene(pid, scene.id)
+        return await self._refresh_after_write(pid, scene.id)
 
     async def trim_scene_clip(
         self,
@@ -286,7 +310,7 @@ class _SceneMixin(ClientBase):
             build_set_scene_clips_req(pid, scene.id, clips),
             source_path=f"/project/{pid}",
         )
-        return await self.get_scene(pid, scene.id)
+        return await self._refresh_after_write(pid, scene.id)
 
     async def remove_scene_clip(
         self,
@@ -305,7 +329,23 @@ class _SceneMixin(ClientBase):
             build_set_scene_clips_req(pid, scene.id, clips),
             source_path=f"/project/{pid}",
         )
-        return await self.get_scene(pid, scene.id)
+        return await self._refresh_after_write(pid, scene.id)
+
+    async def _start_scene_export(self, pid: str, request: list[Any]) -> Any:
+        raw = await self._rpc.call(RPC_EXPORT_SCENE_START, request, source_path=f"/project/{pid}")
+        handle = raw[1] if isinstance(raw, list) and len(raw) > 1 else None
+        if not handle:
+            raise GenerationError("Scene export did not return a job handle.")
+        return handle
+
+    async def _poll_scene_export(self, pid: str, handle: Any) -> tuple[Any, str | None]:
+        raw = await self._rpc.call(
+            RPC_EXPORT_SCENE_POLL, jspb_msg({1: handle}), source_path=f"/project/{pid}",
+        )
+        if not isinstance(raw, list) or not raw:
+            return None, None
+        candidate = raw[4] if len(raw) > 4 else None
+        return raw[0], candidate if isinstance(candidate, str) else None
 
     async def export_scene_mp4(
         self,
@@ -324,30 +364,15 @@ class _SceneMixin(ClientBase):
         if not scene.clips:
             raise ValidationError(f"Scene {scene.id} ({scene.title!r}) has no clips to export.")
 
-        start_raw = await self._rpc.call(
-            RPC_EXPORT_SCENE_START,
-            build_export_scene_start_req(scene.clips),
-            source_path=f"/project/{pid}",
-        )
-        job_handle = start_raw[1] if isinstance(start_raw, list) and len(start_raw) > 1 else None
-        if not job_handle:
-            raise GenerationError(f"Scene export did not return a job handle: {start_raw}")
+        job_handle = await self._start_scene_export(pid, build_export_scene_start_req(scene.clips))
 
         deadline = time.monotonic() + timeout
         mp4_url: str | None = None
         while time.monotonic() < deadline:
             await asyncio.sleep(3.0)
-            poll_raw = await self._rpc.call(
-                RPC_EXPORT_SCENE_POLL,
-                jspb_msg({1: job_handle}),
-                source_path=f"/project/{pid}",
-            )
-            if not isinstance(poll_raw, list):
-                continue
-            state_code = poll_raw[0] if len(poll_raw) > 0 else None
+            state_code, candidate = await self._poll_scene_export(pid, job_handle)
             # Per `TOa` / `Mwb` (`js_5.js`), `f.wf()` (`_.Mu(this, 1)` -> `poll_raw[0]`) == 3 indicates done,
             # and `_.$y(f, 5)` -> `poll_raw[4]` carries the base64 MP4 bytes (or signed URL).
-            candidate = poll_raw[4] if len(poll_raw) > 4 else None
             if (state_code == 3 or state_code is None) and isinstance(candidate, str) and candidate:
                 if candidate.startswith("http"):
                     mp4_url = candidate
@@ -366,7 +391,7 @@ class _SceneMixin(ClientBase):
                 dest.write_bytes(mp4_bytes)
                 return f"file://{dest}", dest
             if state_code in (4, 5, 7):
-                raise GenerationError(f"Scene MP4 export failed (state={state_code}): {poll_raw}")
+                raise GenerationError(f"Scene MP4 export failed (state={state_code}).")
 
         if not mp4_url:
             raise GenerationError(f"Timed out after {timeout:.0f}s exporting scene {scene.id}.")
