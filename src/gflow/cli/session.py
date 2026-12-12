@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import click
+from rich.markup import escape
 from rich.table import Table
 
 from ..auth import (
@@ -24,6 +25,7 @@ from ..paths import (
 
 
 from .._cmdcheck import check_gflow_command
+from .._hostcheck import check_mcp_hosts
 from ._common import CliState, _emit_json, _run, cli, console
 
 
@@ -96,12 +98,11 @@ def cmd_login(
     console.print(f"Saved credentials to: {saved}")
 
 
-@cli.command("doctor")
-@click.pass_obj
-def cmd_doctor(state: CliState) -> None:
-    """Diagnose local profile, cookies, Playwright browser, and live Flow connectivity."""
+def _doctor_report(state: CliState, hosts: dict[str, Any]) -> dict[str, Any]:
     report = doctor_check(state.profile, explicit_storage=state.storage)
     report.update(check_gflow_command())
+    if hosts["mcp_host_status"] != "not_configured":
+        report.update(hosts)
     if report["cookies_valid"]:
         async def _live() -> dict[str, Any]:
             async with state.make_client() as client:
@@ -115,11 +116,23 @@ def cmd_doctor(state: CliState) -> None:
             report["live_auth_ok"] = False
             report["live_error"] = str(exc)
 
+    return report
+
+
+@cli.command("doctor")
+@click.option("--mcp-hosts", is_flag=True, help="Only check proxy Host settings in this environment, offline.")
+@click.pass_obj
+def cmd_doctor(state: CliState, mcp_hosts: bool) -> None:
+    """Diagnose profile, browser, Flow connectivity and configured MCP public hosts."""
+    hosts = check_mcp_hosts()
+    report = hosts if mcp_hosts else _doctor_report(state, hosts)
     if state.as_json:
         _emit_json(report)
-        return
-    for k, v in report.items():
-        console.print(f"[bold]{k}:[/bold] {v}")
+    else:
+        for k, v in report.items():
+            console.print(f"[bold]{k}:[/bold] {escape(str(v))}")
+    if mcp_hosts and hosts["mcp_host_status"] not in ("matched", "no_host_guard"):
+        raise click.exceptions.Exit(2)
 
 
 @cli.command("status")
