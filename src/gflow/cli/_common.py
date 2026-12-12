@@ -13,7 +13,7 @@ import click
 from rich.console import Console
 
 from .. import __version__
-from .._mcp_pause import PAUSE_STATE_UNREADABLE, PauseStore, check_pause, pause_state
+from .._mcp_pause import PAUSE_STATE_UNREADABLE, check_pause, check_profile, persist_risk
 from ..paths import get_active_profile
 from ..client import FlowClient
 from ..exceptions import ERR_INTERNAL, EXIT_INTERNAL, GFlowError
@@ -34,12 +34,12 @@ class CliState:
         """Pin the checked profile before opening a session. Recheck each batch write."""
         try:
             self.profile = get_active_profile(self.profile)
-            reason, _ = pause_state(PauseStore(self.profile))
+            check_profile(self.profile, render=render)
         except OSError:
-            reason = PAUSE_STATE_UNREADABLE
-        check_pause(reason, render=render, details={}, profile=self.profile)
+            check_pause(PAUSE_STATE_UNREADABLE, render=render, details={}, profile=self.profile)
 
     def make_client(self) -> FlowClient:
+        self.profile = get_active_profile(self.profile)
         client = FlowClient.from_storage(
             profile=self.profile,
             storage_path=self.storage,
@@ -60,6 +60,7 @@ def _run(coro: Any) -> Any:
     try:
         return asyncio.run(coro)
     except GFlowError as exc:
+        persist_risk(getattr(getattr(ctx, "obj", None), "profile", None), exc)
         if as_json:
             _emit_json(exc.to_error_payload())
         else:
@@ -148,7 +149,7 @@ class _GFlowCommand(click.Command):
                     expose_value=False,
                     hidden=True,
                     callback=_subcmd_headed_cb,
-                    help="Run Flow browser in a visible window (default on desktop) or headless.",
+                    help="Browser operations require a visible window. --headless is rejected.",
                 )
             )
 
@@ -171,7 +172,7 @@ _GFlowGroup.group_class = _GFlowGroup
 @click.option(
     "--headed/--headless",
     default=None,
-    help="Run Flow browser in a visible window (default on desktop) or headless.",
+    help="Browser operations require a visible window. --headless is rejected.",
 )
 @click.option(
     "--browser-engine",

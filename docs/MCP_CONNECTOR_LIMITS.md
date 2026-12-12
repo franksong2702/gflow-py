@@ -355,7 +355,7 @@ Run **one MCP server per `GFLOW_HOME`**, including local stdio servers. Each ser
 2. **Reactive 3-Rung Self-Healing**: If a Google session expires while idle, `FlowClient` transparently attempts:
    - **Rung 1**: Reload `storage_state.json` + `RotateCookies`
    - **Rung 2**: Sync fresher sibling `~/.notebooklm/profiles/<profile>/storage_state.json` + `RotateCookies`
-   - **Rung 3**: Silent headless Chromium cookie re-mint from persistent `browser_profile/` + `RotateCookies`
+   - **Rung 3**: Open a visible browser using the persistent profile. No display means no browser recovery. A risk stop blocks automatic renewal and background keepalive.
 3. **Fail-Fast Signal & Non-Destructive Empirical Verification**:
    - If all renewal rungs fail (e.g. Google account credentials revoked), tools fail immediately (typically `< 4s`) with `error_code = "AUTH_EXPIRED"` (`retriable = false`) and `error.details.relogin_command = "gflow login"`, instructing the operator to run `gflow login` on server host.
    - Live keepalive counters & timestamps (`last_rotation_succeeded_at`, `next_scheduled_rotation_at`, `rotation_attempt_count`, `rotation_success_count`) are exposed in `flow_account_usage().session_renewal`.
@@ -391,7 +391,7 @@ Every structured error includes `charged` (`"no" | "maybe" | "yes"`) and `next_a
 | `AUTH_EXPIRED` | `false` | Google `ServiceLogin` redirect, HTTP `401`/`403`, or Boq gRPC `16` (`UNAUTHENTICATED`) after all 3 auto-renewal rungs fail | **Stop** pipeline immediately and notify operator to run `gflow login` on server host |
 | `QUOTA_EXCEEDED` | `false` | Boq gRPC `8` (`RESOURCE_EXHAUSTED` non-rate), `PublicAitkError` codes `{2, 32, 34, 48, 57, 70, 71}` (`USER_QUOTA_REACHED`, `PER_MODEL_DAILY_QUOTA_REACHED*`, `WORKSPACE_ACCOUNT_QUOTA_REACHED`, `VERTEX_QUOTA_EXHAUSTED*`), or poll failure due to insufficient credits | **Stop** pipeline and notify operator to top up / check quota |
 | `INVALID_INPUT` | `false` | Unknown/unsupported `model` (`flow_generate_video`, `flow_extend_video`, `flow_generate_image`, `flow_upsample_video`), invalid `aspect_ratio`/`resolution`/`duration_seconds`/`count`, missing `project_id`, bad base64, unsupported image magic bytes or size (`> 15 MiB` inline / `> 20 MiB` URL), HTTP `400`, Boq gRPC `3` (`INVALID_ARGUMENT`), or `PublicAitkError` safety/policy/input codes (`{1, 7, 8, 11, 12, 14..26, 29..31, 33, 36, 39..41, 43..47, 52, 53, 55, 56, 59..69, 73..75}`) | Fix model/parameters/prompt before retrying |
-| `RISK_CHALLENGED` | `false` | `PublicAitkError` codes `{49, 50, 76}` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC`, `PUBLIC_ERROR_USER_BANNED`) or upstream unusual-activity block | **Stop automated calls immediately** (do **not** auto-retry); verify in regular Chrome — if regular Chrome works, enable `--headed` / `GFLOW_HEADED=1` (with persistent `browser_profile/` reuse) on desktop hosts; if regular Chrome also fails, switch to a clean exit IP or cool down 1–2 hours |
+| `RISK_CHALLENGED` | `false` | `PublicAitkError` codes `{49, 50, 76}` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC`, `PUBLIC_ERROR_USER_BANNED`) or upstream unusual-activity block | Stop. Check local status and alert the operator. No automatic retry, expiry or profile switch. |
 | `RATE_LIMITED` | `true` | HTTP `429`, Boq gRPC `8` (rate/concurrency), or `PublicAitkError` codes `{3, 4, 5, 9, 28, 51}` (`USER_REQUESTS_THROTTLED`, `HIGH_TRAFFIC`, `MODEL_OVERLOADED`, `CONCURRENT_LIMIT_REACHED` when `> 4` parallel video renders run) | Back off (`10–30s`) and retry (reuse the same `idempotency_key`) |
 | `UPSTREAM_ERROR` | `true` | Network error, HTTP `5xx`, Boq gRPC `4`/`13`/`14`, or `PublicAitkError` codes `{0, 27, 35, 42, 54, 58, 72}` (`VIDEO_GENERATION_TIMED_OUT`, `SOMETHING_WENT_WRONG`, `APP_UNAVAILABLE`, `VERTEX_SERVICE_UNAVAILABLE`) | Retry after a short delay (reuse `idempotency_key` if generating) |
 | `NOT_FOUND` | `false` | Nonexistent `project_id`, `scene_id`, `media_id`, `job_id`, `upload_id`, missing local `file_path`, HTTP `404`, or Boq gRPC `5` (`NOT_FOUND`) on entity lookup | **Stop** and verify identifier |
@@ -409,7 +409,7 @@ and the latest 20 attempt summaries and 20 non-balance events.
   are outside the generation count. Model names are allowlisted aliases or
   `custom`. Polls update the same attempt via hashed output IDs. Attempts are
   grouped by start time. Latency includes time until completion is observed.
-  Completion rate counts completed / (completed + partial + failed).
+  Completion rate counts completed / (completed + partial + failed + rejected). Running and uncertain attempts remain separate.
 - Events track retries, explicit resolutions, reuse, session recovery, cooldowns
   and pauses separately from attempt reasons. They can describe the same incident.
   Advice is historical. Consult current scheduler and job state before acting.
@@ -439,3 +439,9 @@ Pending work can also be lost if the process exits.
 reporting process started. These counters are independent of the report period.
 Zero does not rule out gaps from another process or earlier runs. Historical
 `running` rows describe the last observation. Always check current job state.
+
+The local event history distinguishes session recovery from disk, rotation, sibling
+profile and browser. Browser launch events record headed mode. Numeric risk events
+are restricted to public codes 49, 50 and 76. The session recovery event alone
+does not establish why an attempt failed. Use `flow_scheduler_status` to inspect
+current local state. A local stop has no expiry and cannot establish provider status.

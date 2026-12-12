@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from .._stats import event
-from .._mcp_pause import PauseStore, check_pause, pause_state
+from .._mcp_pause import PauseStore, check_pause, pause_state, risk_code_event
 from ..client import FlowClient
 from ..exceptions import (
     GFlowError, NotFoundError, ProfileLockedError, QuotaExceededError, RateLimitedError,
@@ -100,6 +100,8 @@ class GenerationScheduler:
             "pending_outputs": len(self._pending) + held,
             "pending_job_ids": sorted({job for job, _ in self._pending.values()}),
             "paused_reason": reason,
+            "automatic_resume": False,
+            "provider_status": "unknown",
             "pause_storage_error": storage_error,
             **self._cooldown(),
         }
@@ -120,6 +122,7 @@ class GenerationScheduler:
     def _observe(self, exc: GFlowError) -> None:
         if isinstance(exc, RiskChallengedError):
             self._pause("risk", exc)
+            risk_code_event(self._profile, exc)
         elif isinstance(exc, QuotaExceededError):
             self._pause("quota", exc)
         elif isinstance(exc, RateLimitedError) and not isinstance(exc, ProfileLockedError):

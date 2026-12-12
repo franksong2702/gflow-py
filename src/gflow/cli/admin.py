@@ -6,7 +6,7 @@ from __future__ import annotations
 import click
 
 from .._stats import event, report
-from .._mcp_pause import PAUSES, PauseStore
+from .._mcp_pause import PAUSES, PauseStore, pause_state
 from ..paths import (
     get_active_profile,
     list_profiles,
@@ -140,6 +140,19 @@ def cmd_mcp_install(state: CliState, target: str) -> None:
         console.print(f"[bold green]Registered gflow-mcp ({target}):[/bold green] {cfg_path}")
 
 
+@grp_mcp.command("status")
+@click.pass_obj
+def cmd_mcp_status(state: CliState) -> None:
+    """Read the shared profile stop locally, without checking Google or starting a session."""
+    profile = get_active_profile(state.profile)
+    reason, failed = pause_state(PauseStore(profile))
+    if state.as_json:
+        _emit_json({"profile": profile, "paused_reason": reason, "pause_storage_error": failed,
+                    "automatic_resume": False, "provider_status": "unknown"})
+    else:
+        click.echo(f"{profile}: {reason or 'No local pause'}. No automatic resume. Provider status unknown.")
+
+
 @grp_mcp.command("resume")
 @click.option("--reason", type=click.Choice(list(PAUSES)), required=True)
 @click.option("--confirm", is_flag=True, required=True, help="Confirm the underlying issue is resolved.")
@@ -177,6 +190,9 @@ def cmd_stats(state: CliState, period: str, offset: int) -> None:
         click.echo(f"Local process writes pending: {data['pending_writes']}  Dropped: {data['dropped_writes']}")
     if "attempts" in data:
         click.echo(f"Attempts: {data['attempts']}  Outcomes: {data['outcomes']}  Models: {data['by_model']}")
+        rate = data["completion_rate"]
+        if rate is not None:
+            click.echo(f"Completion: {rate:.1%} of {data['terminal_attempts']} terminal attempts (including rejections)")
         click.echo(f"Reasons: {data['reasons']}  Events: {data['events']}")
         c = data["credits"]
         click.echo(f"Known estimates: {c['estimated_known']}  Unpriced: {c['unknown_estimates']}")

@@ -117,6 +117,7 @@ with ProfileLease(pathlib.Path({str(profile_dir)!r}), purpose="child-holder"):
 async def test_recaptcha_refuses_silent_chromium_downgrade_and_releases_lease(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("DISPLAY", ":test")
     monkeypatch.delenv(ALLOW_BUNDLED_CHROMIUM_ENV, raising=False)
     monkeypatch.delenv(LEASE_WAIT_ENV, raising=False)
     storage = tmp_path / "storage_state.json"
@@ -167,6 +168,7 @@ async def test_recaptcha_refuses_silent_chromium_downgrade_and_releases_lease(
 async def test_recaptcha_allows_bundled_chromium_only_with_explicit_opt_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("DISPLAY", ":test")
     monkeypatch.setenv(ALLOW_BUNDLED_CHROMIUM_ENV, "1")
     storage = tmp_path / "storage_state.json"
     storage.write_text(json.dumps({"cookies": [], "origins": []}), encoding="utf-8")

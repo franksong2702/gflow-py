@@ -295,7 +295,7 @@ def _summary(rows: list[Row], events: list[Row]) -> Row:
     ):
         if signal in signals:
             diagnostics.add(key)
-    finished = sum(outcomes[s] for s in ("completed", "partial", "failed"))
+    finished = sum(outcomes[s] for s in ("completed", "partial", "failed", "rejected"))
     observed = [r["elapsed_ms"] for r in rows if r["outcome"] == "completed"]
     return dict(
         attempts=len(rows),
@@ -305,6 +305,7 @@ def _summary(rows: list[Row], events: list[Row]) -> Row:
         recent_events=[
             {"at": e["at"], "kind": e["kind"]} for e in events if e["kind"] != "balance"
         ][-20:],
+        terminal_attempts=finished,
         completion_rate=outcomes["completed"] / finished if finished else None,
         by_source=dict(Counter(r["source"] for r in rows)),
         by_model=dict(Counter(r["model"] for r in rows)),

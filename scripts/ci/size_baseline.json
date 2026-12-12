@@ -20,7 +20,6 @@
     "src/gflow/_rpc.py::_parse_batchexecute",
     "src/gflow/_rpc.py::_walk",
     "src/gflow/_rpc.py::upload_video_scotty",
-    "src/gflow/auth.py::_headless_remint_from_browser_profile",
     "src/gflow/auth.py::_merge_jar_into_storage_file",
     "src/gflow/auth.py::login_via_browser",
     "src/gflow/auth.py::recover_google_session",

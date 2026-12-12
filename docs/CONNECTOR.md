@@ -98,7 +98,7 @@ All values below are exact enforced server constants or empirically verified ups
 2. **Reactive 3-Rung Self-Healing (On Any `ServiceLogin` Redirect / HTTP `401` / gRPC `16`)**:
    - **Rung 1**: Reload `storage_state.json` from disk + execute immediate `RotateCookies` POST and verify `WIZ_global_data.SNlM0e` against `https://flow.google.com/?pli=1`.
    - **Rung 2**: For `default`, sync fresher co-located `~/.notebooklm/profiles/default/storage_state.json` if valid + `RotateCookies`.
-   - **Rung 3**: Launch headless Chromium against persistent `browser_profile/` to silently re-mint Google SSO cookies + `RotateCookies`.
+   - **Rung 3**: Open a visible browser using the persistent profile. No display means no browser recovery. A risk stop blocks automatic renewal and background keepalive.
 3. **Deterministic Fail-Fast When Renewal Fails (`AUTH_EXPIRED`)**:
    - If all renewal rungs fail (e.g., Google session revoked or password changed), `gflow-mcp` **never hangs and never fails silently** — it immediately returns structured error `error_code: "AUTH_EXPIRED"` (`retriable: false`) with `error.details.relogin_command = "gflow login"` instructing the operator to run `gflow login` on the server host.
 

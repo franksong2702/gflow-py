@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ._stats import event
+from ._mcp_pause import check_profile
 from ._lease import ProfileLease
 from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc
 from .exceptions import (
@@ -87,18 +89,16 @@ def _resolve_idle_seconds(explicit: float | None = None) -> float:
 
 
 def _resolve_headless(explicit: bool | None) -> bool:
-    if explicit is not None:
-        return bool(explicit)
     raw = (os.environ.get(HEADED_ENV) or "").strip().lower()
-    if raw in ("1", "true", "yes", "on"):
-        return False
-    if raw in ("0", "false", "no", "off"):
-        return True
-    if sys.platform in ("darwin", "win32"):
-        return False
-    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-        return False
-    return True
+    if explicit or (explicit is None and raw in ("0", "false", "no", "off")):
+        raise ValidationError("Headless mode is disabled. Use a visible desktop browser and remove --headless or GFLOW_HEADED=0.")
+    return False
+
+
+def require_display() -> None:
+    """Defer the GUI requirement until an operation actually needs a browser."""
+    if sys.platform not in ("darwin", "win32") and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        raise ValidationError("A visible desktop browser is required. No display available. No browser was launched.")
 
 
 def _persistent_profile_enabled() -> bool:
@@ -210,6 +210,7 @@ class RecaptchaTokenProvider:
         *,
         default_sitekey: str | None = None,
         headless: bool | None = None,
+        profile: str | None = None,
         min_mutation_interval: float | None = None,
         browser_profile_dir: Path | None = None,
         browser_engine: str | None = None,
@@ -221,6 +222,7 @@ class RecaptchaTokenProvider:
         self._idle_handle: asyncio.TimerHandle | None = None
         self._idle_task: asyncio.Task[None] | None = None
         self._last_used_ts: float = time.monotonic()
+        self._profile = profile
         self._headless = _resolve_headless(headless)
         self._min_mutation_interval = _resolve_min_mutation_interval(min_mutation_interval)
         self._browser_profile_dir = browser_profile_dir
@@ -348,6 +350,7 @@ class RecaptchaTokenProvider:
                 return self._page
             await self._close_unlocked()
 
+        require_display()
         if self._browser_engine == "patchright":
             try:
                 from patchright.async_api import async_playwright
@@ -464,6 +467,7 @@ class RecaptchaTokenProvider:
                 locale="en-US",
             )
 
+        event(self._profile, "browser_headed")
         await self._context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
@@ -599,7 +603,7 @@ class RecaptchaTokenProvider:
                     self._last_mutation_ts = time.monotonic()
                     self._schedule_idle_close()
                     return tok
-                except AuthError:
+                except (AuthError, ValidationError):
                     raise
                 except Exception as exc:
                     await self._close_unlocked()
@@ -614,6 +618,10 @@ class RecaptchaTokenProvider:
                     err.details.update({"action": action, "cause": type(exc).__name__})
                     raise err from exc
         return None
+
+    def _check_risk_stop(self) -> None:
+        if self._profile:
+            check_profile(self._profile)
 
     async def call_guarded_rpc(
         self,
@@ -666,6 +674,7 @@ class RecaptchaTokenProvider:
                         )
                         + "&"
                     )
+                    self._check_risk_stop()
                     # From here a lost reply can hide a successful, billable submission.
                     dispatched = True
                     resp = await page.evaluate(

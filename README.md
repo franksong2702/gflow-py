@@ -85,10 +85,10 @@ gflow skill install --target all
 ```
 
 > **Agent First-Time Onboarding Checklist (Read This First)**:
-> 1. **Complete one-time human sign-in**: Run `gflow login` on a machine with a desktop browser (defaults to `--browser auto`: prefers system **Google Chrome** so macOS iCloud Passkey / Touch ID works out of the box, with automatic fallback to Playwright Chromium and a 60s navigation timeout; or reuse `~/.notebooklm` via `gflow login --from-notebooklm`). On a headless Linux server, log in on a local desktop first and copy `~/.gflow/profiles/default/storage_state.json` (mode `0600`) or import it via `gflow login --import-storage ./storage_state.json`.
+> 1. **Complete one-time human sign-in**: Run `gflow login` on a machine with a desktop browser (defaults to `--browser auto`: prefers system **Google Chrome** so macOS iCloud Passkey / Touch ID works out of the box, with automatic fallback to Playwright Chromium and a 60s navigation timeout; or reuse `~/.notebooklm` via `gflow login --from-notebooklm`).
 > 2. **Verify network, proxy & credits**: Ensure your shell can reach `https://flow.google.com` (export `HTTPS_PROXY` if behind a proxy), then run `gflow doctor && gflow usage --json`.
 > 3. **Load the full Agent Skill**: Run `gflow skill install --target all` (or read [`src/gflow/skill/SKILL.md`](https://github.com/franksong2702/gflow-py/blob/main/src/gflow/skill/SKILL.md) directly) and optionally register local MCP via `gflow mcp install --target antigravity` (`antigravity`, `claude-desktop`, or `cursor`).
-> 4. **Use single-session batching & safe models**: Always use default Nano Banana 3 (`--model 3`, not the retiring `pro` alias), bundle multi-step workflows into `gflow batch --resume` or mounted `gflow-mcp` tools, and **stop immediately without retrying** on `error_code == "RISK_CHALLENGED"`. On strict proxy/datacenter IPs where normal Chrome works but headless hits `RISK_CHALLENGED`, pass **`--headed`** (or set **`GFLOW_HEADED=1`**).
+> 4. **Use single-session batching & safe models**: Always use default Nano Banana 3 (`--model 3`, not the retiring `pro` alias), bundle multi-step workflows into `gflow batch --resume` or mounted `gflow-mcp` tools, and **stop immediately without retrying** on `error_code == "RISK_CHALLENGED"`.
 
 ---
 
@@ -165,13 +165,13 @@ gflow scene export <scene_id> -o final_cut.mp4
 
 For generation, editing, extension and upsampling, use `-d` to download. With `-n 3 -d -o shot.jpg`, the first result uses `shot.jpg` and the others use `shot_2.jpg` and `shot_3.jpg`. Pass an existing directory for automatic media names. JSON results include each downloaded item's `saved_path`.
 
-Every command supports `--json` for deterministic agent parsing, `-p / --profile <name>` and `-P / --project <id>` for stateless scripting, `--headed / --headless` (or `GFLOW_HEADED=1/0`) to control visible vs. headless Chrome (**headed by default on desktop hosts** — macOS, Windows, and Linux with `DISPLAY`/`WAYLAND_DISPLAY` — so real-Keychain/DPAPI `browser_profile/` cookies decrypt cleanly and avoid headless `RISK_CHALLENGED`; falls back to headless on display-less Linux servers), `--max-credits <N>` (or `GFLOW_MAX_CREDITS=<N>`) to abort before submitting if estimated Flow credit cost exceeds budget, and `--browser-engine patchright` (or `GFLOW_BROWSER_ENGINE=patchright`, installable via `pip install 'gflow-py[patchright]'`) as an opt-in patched browser engine that avoids CDP `Runtime.enable` leaks on strict proxy lines. Mutations automatically reuse each profile's persistent `browser_profile/` directory under a cross-process advisory lease (`GFLOW_LEASE_WAIT_SECONDS` to wait on contention; fails fast by default; `GFLOW_BROWSER_IDLE_SECONDS=0` by default keeps the warm window open, or set `>0` to auto-close and release the lease after inactivity) and refuse silent downgrade to bundled Chromium unless `GFLOW_ALLOW_BUNDLED_CHROMIUM=1` is set (set `GFLOW_PERSISTENT_PROFILE=0` to force an ephemeral context). Mounted `gflow-mcp` generation tools also enforce a local token-bucket rate limiter (`GFLOW_MCP_RATE_LIMIT_CAPACITY=8`, `GFLOW_MCP_RATE_LIMIT_REFILL_SECONDS=20`; set capacity to `0` to disable) to prevent WAF burst triggers.
+Use `--json` for machine-readable output and `--profile` and `--project` to select the intended context. Browser operations require a desktop session. Remove `--headless` and `GFLOW_HEADED=0`. You can leave the visible browser window in the background. Offline reports and offline preflight need no display. Use `--max-credits` to limit estimated spend.
 
 Use `flow_scheduler_status` to check pending jobs, capacity and cooldown locally.
 Images and videos share a conservative local pool of four outputs by default.
 Risk and quota pauses survive restart and require operator recovery. CLI writes
-also honor these pauses, including `batch --resume`. Read-only commands and
-`batch --dry-run` remain available.
+also honor these pauses, including `batch --resume`. Use `batch --dry-run --offline` for planning during a risk stop.
+Online planning and automatic session recovery are paused.
 See [scheduling and recovery](docs/MCP_CONNECTOR_LIMITS.md#local-mcp-scheduler)
 for `GFLOW_MCP_MAX_PENDING_OUTPUTS` and account stop behavior.
 
@@ -251,20 +251,15 @@ For multi-shot storyboards, bundle uploads, chained keyframes, and start+end vid
 # -P overrides manifest 'project_id'; --resume skips already-rendered output files & reuses cached step_ids
 gflow --profile work --json batch --resume -P <project_uuid> ./storyboard_steps.json
 
-# On strict proxy/datacenter IPs where headless hits RISK_CHALLENGED, add --headed (or export GFLOW_HEADED=1):
+# Browser operations always use a visible desktop window.
 gflow --profile work --headed --json batch --resume -P <project_uuid> ./storyboard_steps.json
 ```
 
 **Production Tips & Troubleshooting `RISK_CHALLENGED` (Verified in Multi-Episode Runs)**:
 - **Benchmark**: A 15s multi-shot short (2 uploads + 4 Nano Banana 3 `9:16` keyframes + 3 × 5s Omni 1.2 `720p` start+end clips) in one `gflow batch` completes in **~2 minutes** and consumes **`~45 credits`** with zero GPU usage. For single-take 10s/15s clips, Nano Banana 3 keyframes cost `0` video credits and a 10s Omni 1.2 `720p` single-take costs `~40 credits`.
 - **Cache Reference IDs Per Profile**: Upload recurring character/style reference sheets **once per `(profile, project_id)`** and save their returned `media_id`s locally; subsequent `gflow batch` runs can pass those `media_id`s directly in `refs`, cutting a single-take episode down to **2 mutations** (`generate_image` + `generate_video`) and substantially lowering anti-automation risk.
-- **Anti-Automation Hygiene**: Keep **1 warm `gflow batch` per episode**, sleep a **randomized `120–180s` cooldown** between consecutive batches, enforce a **hard circuit breaker** (abort immediately without retrying on `RISK_CHALLENGED`, `PUBLIC_ERROR_UNUSUAL_ACTIVITY`, `USER_BANNED`, `RATE_LIMITED`, or `QUOTA_EXCEEDED`), and pass `--resume` (or `"resume": true`) so interrupted batches skip already-rendered steps without double-charging credits.
-- **Troubleshooting `RISK_CHALLENGED` (`PUBLIC_ERROR_UNUSUAL_ACTIVITY`)**:
-  1. **Stop immediately** — never loop retries or rapidly hop accounts on the same exit IP.
-  2. **Avoid retiring models & redundant uploads**: Ensure image steps use default `model="3"` (Nano Banana 3, not legacy `pro`) and reuse cached reference `media_id`s instead of re-uploading local files before every generation.
-  3. **Bisect with normal Chrome**: Open `https://flow.google.com/` in your regular Chrome and generate 1 image manually:
-     - **If normal Chrome succeeds** → your exit IP / account is fine, and headless mode is triggering stricter Enterprise reCAPTCHA scoring. Upgrade `gflow-py` (for persistent `browser_profile/` reuse) and pass **`--headed`** (or set **`GFLOW_HEADED=1`** for `gflow-mcp` / scripts) on desktop hosts.
-     - **If normal Chrome also fails** → your current exit IP / VPN datacenter node is temporarily flagged by Google. Switch to a clean residential/ISP exit node or cool down for 1–2 hours.
+- **Risk stops**. Stop automated calls. Inspect `gflow --profile work --json mcp status` or `flow_scheduler_status` offline. A pause belongs to a local profile under a shared gflow home, survives restart and has no timer. Keep separate accounts separate. Never move a rejected job to another profile.
+- **Operator review**. Follow [Google Flow help](https://support.google.com/flow/answer/16353333?hl=en) for unusual activity. A suggested wait does not confirm recovery. For a suspension, follow the provider's account review process. After confirming the issue is resolved, the operator can clear only the local marker with `gflow --profile work mcp resume --reason risk --confirm`. Clearing it submits nothing. Check existing results before continuing manually.
 
 ---
 

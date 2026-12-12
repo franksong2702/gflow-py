@@ -302,6 +302,9 @@ def test_cli_batch_executes_chained_steps_in_one_session_and_reports_partial_pro
     err_json = json.loads(res_err.output)
     assert err_json["ok"] is False
     assert err_json["error_code"] == ERR_RISK_CHALLENGED
+    from gflow._mcp_pause import PauseStore
+    from gflow.paths import get_active_profile
+    assert PauseStore(get_active_profile()).active() == "risk"
     assert err_json["error"]["retriable"] is False
     details = err_json["error"]["details"]
     assert details["failed_step_index"] == 2
@@ -560,6 +563,7 @@ async def test_poll_media_classifies_async_risk_challenge_non_retriable(
     expected_code: str,
     expected_retriable: bool,
 ) -> None:
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
     from gflow import FlowClient
 
     class _DummyRpc:
@@ -1036,6 +1040,7 @@ async def test_login_via_browser_auto_prefers_chrome_and_falls_back_to_chromium(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    monkeypatch.setenv("DISPLAY", ":test")
     import sys
     import types
 
@@ -1121,8 +1126,11 @@ def test_recaptcha_resolves_headed_env_and_persistent_profile_flag(
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
 
     monkeypatch.setattr("gflow._recaptcha.sys.platform", "linux")
-    p_default_linux_headless = RecaptchaTokenProvider(storage)
-    assert p_default_linux_headless._headless is True
+    from gflow._recaptcha import require_display
+    from gflow.exceptions import ValidationError
+    assert RecaptchaTokenProvider(storage)._headless is False
+    with pytest.raises(ValidationError, match="No display"):
+        require_display()
     assert _persistent_profile_enabled() is True
 
     monkeypatch.setenv("DISPLAY", ":0")
@@ -1137,7 +1145,8 @@ def test_recaptcha_resolves_headed_env_and_persistent_profile_flag(
     assert RecaptchaTokenProvider(storage)._headless is False
 
     monkeypatch.setenv("GFLOW_HEADED", "0")
-    assert RecaptchaTokenProvider(storage)._headless is True
+    with pytest.raises(ValidationError, match="Headless mode"):
+        RecaptchaTokenProvider(storage)
 
     monkeypatch.setattr("gflow._recaptcha.sys.platform", "linux")
     monkeypatch.setenv("GFLOW_HEADED", "1")

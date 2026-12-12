@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ._stats import event
 from .exceptions import ERR_INTERNAL, GFlowError, QuotaExceededError, RiskChallengedError
-from .paths import get_profile_dir
+from .paths import get_active_profile, get_profile_dir
 
 # Independent markers keep a concurrent quota signal from replacing a risk stop.
 PAUSES = {"risk": RiskChallengedError, "quota": QuotaExceededError}
@@ -75,3 +76,32 @@ def check_pause(reason: str | None, *, render: bool, details: dict, profile: str
                 f"Paused. After resolving the account issue, the operator can run {command}.",
                 details={**details, "paused_reason": reason, "resume_command": command},
             )
+
+
+def check_profile(profile: str, *, render: bool = False) -> None:
+    """Use the same fail-closed check from CLI, SDK and background tasks."""
+    try:
+        reason, _ = pause_state(PauseStore(profile))
+    except OSError:
+        reason = PAUSE_STATE_UNREADABLE
+    check_pause(reason, render=render, details={}, profile=profile)
+
+
+def persist_risk(profile: str | None, exc: GFlowError) -> None:
+    """Persist the upstream stop independently of opt-in/out telemetry."""
+    if exc.error_code != RiskChallengedError.error_code or exc.details.get("paused_reason"):
+        return
+    try:
+        profile = get_active_profile(profile)
+        PauseStore(profile).record("risk")
+    except (OSError, GFlowError):
+        exc.details["pause_storage_error"] = True
+        return
+    event(profile, "paused_risk")
+    risk_code_event(profile, exc)
+
+
+def risk_code_event(profile: str | None, exc: GFlowError) -> None:
+    code = exc.details.get("public_error_code")
+    if type(code) is int and code in (49, 50, 76):
+        event(profile, f"public_error_{code}")
