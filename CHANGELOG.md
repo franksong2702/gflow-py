@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-12
+
 ### Changed
 
 - File-based CLI batches now save progress and reuse matching results by default (#120). **Migration** — keep the private `<manifest>.state.json` or configure `state_file` in a writable location. Use `--no-resume` only for a deliberate fresh run that may spend credits again. Stdin needs `state_file` for persistence. New upload records store IDs and a fingerprint instead of full media metadata. Legacy video uploads with unverified trim settings require reconciliation.
@@ -18,7 +20,6 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 - Invalid nested checkpoint records now stop with `reconcile` before creating projects or submitting work (#120).
 - Generation tools stop waiting for polls at 50s including pacing and submission, returning the saved job for later polling. Submission itself can take longer. SDK poll intervals below 1s now start at 1s and back off (#121).
-
 - With recovery disabled, MCP picks up a replacement login file on the next session call without restarting or replaying the failed operation (#119).
 
 ### Added
@@ -303,7 +304,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/franksong2702/gflow-py/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/franksong2702/gflow-py/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/franksong2702/gflow-py/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/franksong2702/gflow-py/compare/v0.7.0...v0.7.1
