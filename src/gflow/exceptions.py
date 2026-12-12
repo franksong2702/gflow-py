@@ -138,10 +138,12 @@ class RateLimitedError(GFlowError):
     @classmethod
     def from_http(cls, rpc_id: str, retry_after: str | None) -> RateLimitedError:
         """Preserve both HTTP delay-seconds and HTTP-date forms of Retry-After."""
-        details = {}
+        details: dict[str, Any] = {}
         if retry_after:
             try:
                 value = retry_after.strip()
+                # Bound untrusted header text in diagnostics, including parse failures.
+                details["retry_after_raw"] = value[:128]
                 if value.isdecimal() and len(value) <= 15:
                     seconds = int(value)
                 else:

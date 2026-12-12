@@ -19,6 +19,10 @@ from ._jobs import JobStore, _outcome_unknown
 from ._ratelimit import GenerationRateLimiter, _parse_int_env
 
 
+MAX_RETRY_AFTER_SECONDS = 24 * 3600
+DEFAULT_COOLDOWN_SECONDS = 30
+
+
 class GenerationScheduler:
     def __init__(
         self, limiter: GenerationRateLimiter, *, jobs: JobStore | None = None,
@@ -97,7 +101,7 @@ class GenerationScheduler:
         elif isinstance(exc, RateLimitedError) and not isinstance(exc, ProfileLockedError):
             delay = exc.details.get("retry_after_seconds")
             raw = delay if isinstance(delay, int) and delay > 0 else None
-            delay = raw or 30
+            delay = raw if raw and raw <= MAX_RETRY_AFTER_SECONDS else DEFAULT_COOLDOWN_SECONDS
             until = self._clock() + delay
             if until > self._until:
                 self._until = until

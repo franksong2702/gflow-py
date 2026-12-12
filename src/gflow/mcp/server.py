@@ -30,7 +30,7 @@ from ..client import (
     MAX_VIDEO_UPLOAD_BYTES,
     FlowClient,
 )
-from ..exceptions import GFlowError, ValidationError
+from ..exceptions import ERR_UPSTREAM_ERROR, GFlowError, ValidationError
 from ..media_probe import detect_video_mime
 from ..paths import get_active_profile, load_context
 from ..types import MediaItem
@@ -416,6 +416,13 @@ def _read_bundled_doc(name: str) -> str:
     return SERVER_INSTRUCTIONS
 
 
+def _post_submit_action(exc: GFlowError) -> str:
+    """Retry only the read when the server already accepted the job."""
+    if exc.next_action == "retry" and exc.retriable and exc.error_code == ERR_UPSTREAM_ERROR:
+        return "wait"
+    return exc.next_action if exc.next_action in {"wait", "reauth", "retry_after"} else "reconcile"
+
+
 def create_server(
     *,
     profile: str | None = None,
@@ -540,7 +547,7 @@ def create_server(
             )
         except GFlowError as exc:
             # The submission is durable. Only the subsequent poll may be retried.
-            action = exc.next_action if exc.next_action in {"wait", "reauth", "retry_after"} else "reconcile"
+            action = _post_submit_action(exc)
             raise GFlowError(
                 f"Job already submitted. Do not resubmit. Resume with flow_poll_media "
                 f"using job_id={record['job_id']} or the same idempotency_key. {exc}",

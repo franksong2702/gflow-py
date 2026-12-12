@@ -11,7 +11,7 @@ from fastmcp.exceptions import ToolError
 from gflow._recaptcha import _parse_mutation_response
 from gflow.client import FlowClient
 from gflow.exceptions import (
-    AuthError, GenerationError, ProfileLockedError, QuotaExceededError, RateLimitedError, RiskChallengedError, ValidationError,
+    AuthError, GenerationError, ProfileLockedError, QuotaExceededError, RateLimitedError, RpcError, RiskChallengedError, ValidationError,
 )
 from gflow.mcp._filelink import FileLinkSigner, FileTransferConfig
 from gflow.mcp._jobs import JobStore
@@ -190,10 +190,13 @@ def service(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("signal,action", [
     (AuthError, "reauth"), (QuotaExceededError, "wait"), (RiskChallengedError, "wait"),
-    (RateLimitedError, "retry_after"),
+    (RateLimitedError, "retry_after"), (RpcError, "wait"),
 ])
 async def test_post_submit_recovery(service, signal, action):
-    service.client.poll_media = AsyncMock(side_effect=signal("stop", details={"retry_after_seconds": 45}))
+    failure = RpcError("unavailable", code=503) if signal is RpcError else signal("stop")
+    if signal is RateLimitedError:
+        failure.details["retry_after_seconds"] = 45
+    service.client.poll_media = AsyncMock(side_effect=failure)
     with pytest.raises(ToolError) as err:
         await service.call("generate_video", prompt="test", wait=False, idempotency_key="key")
     error = json.loads(str(err.value))["error"]
@@ -202,7 +205,14 @@ async def test_post_submit_recovery(service, signal, action):
     assert error["details"]["resume_tool"] == "flow_poll_media"
     assert error["details"]["resubmit"] is False
     assert error["details"]["job_id"] == service.jobs.lookup(idempotency_key="key")["job_id"]
-    assert error["details"]["retry_after_seconds"] == 45
+    if signal is RateLimitedError:
+        assert error["details"]["retry_after_seconds"] == 45
+    if signal is RpcError:
+        assert error["details"]["upstream_code"] == 503
+        assert not error["retriable"]
+        service.client.poll_media = AsyncMock(return_value=[MediaItem("m", None, video_url="ready")])
+        result = await service.call("poll_media", job_id=error["details"]["job_id"])
+        assert result["status"] == "completed"
     service.client.generate_video.assert_awaited_once()
 
 
@@ -296,3 +306,39 @@ async def test_long_hint_limits_sleep_without_early_request(local):
     clock.now += 1
     await scheduler.poll(client, ["m"])
     client.poll_media.assert_awaited_once()
+
+
+@pytest.mark.parametrize("hint,seconds", [
+    ("86401", 86401),
+    ("Sat, 03 Jan 1970 00:00:00 GMT", 172800),
+    ("not a date", None),
+])
+async def test_invalid_cooldown_keeps_diagnostics_and_expires(local, monkeypatch, hint, seconds):
+    scheduler, clock = local
+    monkeypatch.setattr("gflow.exceptions.time.time", lambda: 0)
+    with pytest.raises(RateLimitedError) as err:
+        with scheduler.mutation():
+            raise RateLimitedError.from_http("rpc", hint)
+    details = err.value.details
+    assert details["retry_after_seconds"] == 30
+    assert details["upstream_retry_after_seconds"] == seconds
+    assert details["retry_after_raw"] == hint
+    assert scheduler.status()["cooldown_remaining_seconds"] == 30
+    clock.now = 29
+    with pytest.raises(RateLimitedError):
+        scheduler.check_mutation()
+    clock.now = 30
+    scheduler.check_mutation()
+
+
+async def test_concurrent_invalid_hint_cannot_replace_valid_cooldown(local):
+    scheduler, clock = local
+    with pytest.raises(RateLimitedError):
+        with scheduler.mutation():
+            try:
+                with scheduler.mutation():
+                    raise RateLimitedError.from_http("rpc", "600")
+            except RateLimitedError:
+                raise RateLimitedError.from_http("rpc", "999999")
+    clock.now = 30
+    assert scheduler.status()["cooldown_remaining_seconds"] == 570
