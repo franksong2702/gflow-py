@@ -1,0 +1,347 @@
+"""Plan a batch of Flow operations without touching Flow.
+
+``preflight_steps`` checks every step of a ``gflow batch`` manifest (the same schema the
+MCP ``flow_preflight`` tool accepts) with the exact validators the SDK runs before
+submitting (``gflow._validate``). It never uploads, opens a browser, submits work or
+spends credits. The caller may pass Flow's model catalog (a read-only lookup) to resolve
+prices; without it, costs are reported as unknown instead of guessed.
+
+The report lists, per step: whether it would be accepted, the resolved mode and model
+key, the credit estimate and its basis, and actionable errors / warnings. Totals and an
+optional budget check (``max_credits``) cover the whole plan.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ._budget import estimate_credits_from_catalog
+from ._validate import check_count, check_edit_request, check_image_request, check_video_request
+from .exceptions import GFlowError, ValidationError
+from .types import ModelVariant
+
+GENERATION_OPS = {
+    "generate_image": "image",
+    "generate_video": "video",
+    "extend": "video",
+    "extend_video": "video",
+    "edit": "video",
+    "edit_video": "video",
+}
+NON_GENERATION_OPS = {"create_project", "upload", "upload_image", "upload_video", "frame_save"}
+SUPPORTED_OPS = sorted(set(GENERATION_OPS) | NON_GENERATION_OPS)
+
+# Step fields that may hold `$step_id` / `${step_id}` / `$prev` references.
+_REF_FIELDS = ("refs", "references", "start_frame", "end_frame", "base_image", "video_media_id", "video", "scene_id")
+# Ops whose output can be referenced by later steps.
+_PRODUCING_OPS = set(GENERATION_OPS) | {"create_project", "upload", "upload_image", "upload_video", "frame_save"}
+
+
+@dataclass
+class StepReport:
+    index: int
+    op: str | None
+    step_id: str | None
+    ok: bool = True
+    mode: str | None = None
+    model_key: str | None = None
+    count: int = 1
+    estimated_credits: int | None = None
+    cost_basis: str = "unknown"  # "catalog" | "no_generation" | "price_unknown" | "unknown"
+    errors: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    def fail(self, message: str, *, field_name: str | None = None) -> None:
+        self.ok = False
+        err: dict[str, Any] = {"code": "INVALID_INPUT", "message": message}
+        if field_name:
+            err["field"] = field_name
+        self.errors.append(err)
+
+
+def _video_duration(step: Mapping[str, Any]) -> int:
+    """Same rules as ``gflow batch``: a positive integer, default 8."""
+    value = step.get("duration", step.get("duration_seconds", 8))
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValidationError("Video duration must be a positive integer in seconds.")
+    return value
+
+
+def _generation_count(step: Mapping[str, Any]) -> int:
+    raw = step.get("count", 1)
+    if isinstance(raw, str) and raw.strip().isdecimal():
+        raw = int(raw)
+    return check_count(raw, what="Batch generation")
+
+
+def _refs_in(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, str) and v.startswith("$")]
+    return [value] if isinstance(value, str) and value.startswith("$") else []
+
+
+def _ref_token(ref: str) -> str:
+    return ref[2:-1].strip() if (ref.startswith("${") and ref.endswith("}")) else ref[1:].strip()
+
+
+def _check_refs(rep: StepReport, step: Mapping[str, Any], known: set[str], has_prev: bool) -> None:
+    for fname in _REF_FIELDS:
+        for ref in _refs_in(step.get(fname)):
+            token = _ref_token(ref)
+            if token == "prev":
+                if not has_prev:
+                    rep.fail(f"{fname}: '$prev' is used before any earlier step produces an ID.", field_name=fname)
+            elif token not in known:
+                names = ", ".join(sorted(known)) or "none"
+                rep.fail(
+                    f"{fname}: {ref!r} does not match an earlier step_id (defined so far: {names}).",
+                    field_name=fname,
+                )
+
+
+def _check_local_paths(rep: StepReport, step: Mapping[str, Any], base_dir: Path) -> None:
+    op = rep.op or ""
+    if op in ("upload", "upload_image", "upload_video"):
+        raw = step.get("paths") if "paths" in step else (step.get("path") or step.get("file_path"))
+        if "paths" in step and (not isinstance(raw, list) or not raw):
+            rep.fail("'paths' must be a non-empty list.", field_name="paths")
+            return
+        if not raw:
+            rep.fail("missing 'path' (or 'paths').", field_name="path")
+            return
+        for p in raw if isinstance(raw, list) else [raw]:
+            full = Path(str(p)).expanduser()
+            full = full if full.is_absolute() else base_dir / full
+            if not full.is_file():
+                rep.fail(f"local file not found: {p}", field_name="path")
+
+
+def _price(
+    rep: StepReport,
+    models: Sequence[ModelVariant] | None,
+    service_tier: int | None,
+) -> None:
+    if rep.model_key is None:
+        return
+    if models is None:
+        rep.cost_basis = "unknown"
+        rep.warnings.append("Credit cost unknown: the model catalog was not loaded (offline preflight).")
+        return
+    estimate = estimate_credits_from_catalog(models, rep.model_key, service_tier=service_tier, count=rep.count)
+    if estimate is None:
+        rep.cost_basis = "price_unknown"
+        rep.warnings.append(f"Credit cost unknown: Flow's catalog has no price for {rep.model_key!r}.")
+    else:
+        rep.estimated_credits = estimate
+        rep.cost_basis = "catalog"
+
+
+def _validate_generation(
+    rep: StepReport,
+    step: Mapping[str, Any],
+    valid_keys: Mapping[str, Collection[str] | None],
+) -> None:
+    op = rep.op
+    refs = step.get("refs", step.get("references")) or []
+    n_refs = len(refs) if isinstance(refs, list) else 1
+    if not str(step.get("prompt") or "").strip() and op not in ("edit", "edit_video"):
+        rep.warnings.append("prompt is empty.")
+    if op == "generate_image":
+        rep.count = _generation_count(step)
+        rep.model_key = check_image_request(
+            str(step.get("model") or "3"),
+            aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
+            count=rep.count,
+            valid_keys=valid_keys.get("image"),
+        )
+        rep.mode = "IMAGE"
+    elif op == "generate_video":
+        rep.count = _generation_count(step)
+        plan = check_video_request(
+            str(step.get("model") or "fast"),
+            aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
+            resolution=str(step.get("resolution") or "720p"),
+            duration_seconds=_video_duration(step),
+            count=rep.count,
+            start=bool(step.get("start_frame")),
+            end=bool(step.get("end_frame")),
+            n_references=n_refs,
+            valid_keys=valid_keys.get("video"),
+        )
+        rep.mode, rep.model_key = plan.mode, plan.model_key
+    elif op in ("extend", "extend_video"):
+        if not step.get("video_media_id"):
+            rep.fail("missing 'video_media_id'.", field_name="video_media_id")
+            return
+        plan = check_video_request(
+            str(step.get("model") or "fast"),
+            mode="EXTEND_VIDEO",
+            aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
+            resolution=str(step.get("resolution") or "720p"),
+            duration_seconds=_video_duration(step),
+            n_references=n_refs,
+            valid_keys=valid_keys.get("video"),
+        )
+        rep.mode, rep.model_key = plan.mode, plan.model_key
+    else:  # edit / edit_video
+        if not (step.get("video") or step.get("video_media_id")):
+            rep.fail("missing 'video' or 'video_media_id'.", field_name="video")
+            return
+        if "count" in step:
+            rep.warnings.append("`gflow batch` submits one edit per step; 'count' is ignored.")
+        rep.model_key = check_edit_request(
+            str(step.get("model") or "omni"),
+            prompt=str(step.get("prompt") or ""),
+            resolution=str(step.get("resolution") or "720p"),
+            aspect_ratio=step.get("aspect") or step.get("aspect_ratio"),
+            count=rep.count,
+            n_references=n_refs,
+            start_time_seconds=step.get("start_time_seconds"),
+            end_time_seconds=step.get("end_time_seconds"),
+            valid_keys=valid_keys.get("video"),
+        )
+        rep.mode = "EDIT_VIDEO"
+
+
+def _check_step(
+    index: int,
+    step: Any,
+    *,
+    seen_ids: set[str],
+    has_prev: bool,
+    valid_keys: Mapping[str, Collection[str] | None],
+    base_dir: Path | None,
+) -> StepReport:
+    if not isinstance(step, dict) or not isinstance(step.get("op"), str):
+        rep = StepReport(index=index, op=None, step_id=None)
+        rep.fail("each step must be an object with a string 'op'.", field_name="op")
+        return rep
+    op = step["op"].strip().lower().replace("-", "_")  # same normalization as `gflow batch`
+    step_id = str(step["step_id"]).strip() if step.get("step_id") else None
+    rep = StepReport(index=index, op=op, step_id=step_id)
+    if op not in SUPPORTED_OPS:
+        rep.fail(f"unsupported op {op!r}. Supported: {', '.join(SUPPORTED_OPS)}.", field_name="op")
+        return rep
+    if step_id is not None and step_id in seen_ids:
+        rep.fail(f"duplicate step_id {step_id!r}.", field_name="step_id")
+    _check_refs(rep, step, seen_ids, has_prev)
+    if base_dir is not None:
+        _check_local_paths(rep, step, base_dir)
+    if op == "frame_save" and not step.get("video_media_id"):
+        rep.fail("missing 'video_media_id'.", field_name="video_media_id")
+    if op in NON_GENERATION_OPS:
+        rep.estimated_credits, rep.cost_basis = 0, "no_generation"
+        return rep
+    try:
+        _validate_generation(rep, step, valid_keys)
+    except GFlowError as exc:
+        rep.fail(str(exc))
+    return rep
+
+
+def preflight_steps(
+    steps: Sequence[Any],
+    *,
+    models: Sequence[ModelVariant] | None = None,
+    valid_keys: Mapping[str, Collection[str] | None] | None = None,
+    service_tier: int | None = None,
+    max_credits: int | None = None,
+    base_dir: str | Path | None = None,
+    check_local_files: bool = True,
+) -> dict[str, Any]:
+    """Validate and price a batch plan without uploading, submitting or spending credits.
+
+    ``models`` / ``valid_keys`` come from Flow's read-only model catalog; pass ``None`` to
+    plan fully offline (model keys are then checked against the built-in aliases only and
+    costs are reported as unknown). ``base_dir`` resolves relative local file paths; set
+    ``check_local_files=False`` where the planner must not probe the filesystem (remote MCP).
+    """
+    if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)) or not steps:
+        raise ValidationError("steps must be a non-empty list of batch step objects.")
+    keys = valid_keys or {}
+    root = Path(base_dir).expanduser() if base_dir is not None else Path.cwd()
+    seen_ids: set[str] = set()
+    reports: list[StepReport] = []
+    has_prev = False
+    for index, step in enumerate(steps):
+        rep = _check_step(
+            index, step, seen_ids=seen_ids, has_prev=has_prev, valid_keys=keys, base_dir=root if check_local_files else None
+        )
+        if rep.ok:
+            _price(rep, models, service_tier)
+        if rep.step_id:
+            seen_ids.add(rep.step_id)
+        has_prev = has_prev or (rep.op in _PRODUCING_OPS)
+        reports.append(rep)
+    return _summarize(reports, models_loaded=models is not None, max_credits=max_credits)
+
+
+def _summarize(reports: list[StepReport], *, models_loaded: bool, max_credits: int | None) -> dict[str, Any]:
+    known = sum(r.estimated_credits or 0 for r in reports if r.ok)
+    unknown = [r.index for r in reports if r.ok and r.estimated_credits is None]
+    ok = all(r.ok for r in reports)
+    budget: dict[str, Any] = {"max_credits": max_credits, "status": "not_set"}
+    if max_credits is not None:
+        if known > max_credits:
+            budget["status"] = "over_budget"
+        elif unknown:
+            budget["status"] = "unverifiable"  # fail closed, like the SDK's budget guard
+        else:
+            budget["status"] = "within_budget"
+    if budget["status"] in ("over_budget", "unverifiable"):
+        ok = False
+    return {
+        "ok": ok,
+        "catalog_loaded": models_loaded,
+        "steps": [asdict(r) for r in reports],
+        "total_known_credits": known,
+        "unknown_cost_steps": unknown,
+        "budget": budget,
+        "submits_nothing": True,
+    }
+
+
+async def preflight_with_client(
+    client: Any,
+    steps: Sequence[Any],
+    *,
+    max_credits: int | None = None,
+    base_dir: str | Path | None = None,
+    check_local_files: bool = True,
+) -> dict[str, Any]:
+    """``preflight_steps`` with Flow's model catalog and service tier loaded through ``client``.
+
+    Only read-only lookups are made (model catalog, credit balance). If they fail, the plan
+    is still checked offline and the failure is reported under ``catalog_error``.
+    """
+    models: list[ModelVariant] | None = None
+    keys: dict[str, set[str]] | None = None
+    tier: int | None = None
+    catalog_error: dict[str, Any] | None = None
+    try:
+        models = await client.list_models()
+        keys = {}
+        for m in models:
+            keys.setdefault(m.kind, set()).add(m.key)
+        tier = (await client.get_credits()).service_tier
+    except GFlowError as exc:
+        catalog_error = exc.to_error_payload()["error"]
+    report = preflight_steps(
+        steps,
+        models=models,
+        valid_keys=keys,
+        service_tier=tier,
+        max_credits=max_credits,
+        base_dir=base_dir,
+        check_local_files=check_local_files,
+    )
+    report["service_tier"] = tier
+    if catalog_error is not None:
+        report["catalog_error"] = catalog_error
+    return report
+

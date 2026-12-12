@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import time
 from pathlib import Path
 from typing import Any
@@ -15,7 +14,6 @@ from .._proto import (
     parse_generation_response,
     resolve_video_aspect,
     resolve_video_model_key,
-    video_generation_mode,
     resolve_video_resolution,
 )
 
@@ -29,6 +27,7 @@ from ..exceptions import (
     RpcError,
     ValidationError,
 )
+from .._validate import check_edit_request, check_video_request
 from ..types import (
     MediaItem,
 )
@@ -61,25 +60,19 @@ class _VideoMixin(ClientBase):
         timeout: float = 600.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
-        if not 1 <= count <= 4:
-            raise ValidationError("Video generation count must be between 1 and 4.")
-        if references and len(references) > 3:
-            raise ValidationError("reference_media_ids supports at most 3 reference images.")
-        _, is_portrait = resolve_video_aspect(aspect_ratio)
-        resolve_video_resolution(resolution)
-        pre_mode = video_generation_mode(
-            start=bool(start_frame), end=bool(end_frame), references=bool(references)
-        )
         valid_vid_keys = await self._get_valid_model_keys("video")
-        resolved_key, _ = resolve_video_model_key(
+        plan = check_video_request(
             model,
-            mode=pre_mode,
-            is_portrait=is_portrait,
-            duration_seconds=duration_seconds,
+            aspect_ratio=aspect_ratio,
             resolution=resolution,
-            extra_valid_keys=valid_vid_keys,
+            duration_seconds=duration_seconds,
+            count=count,
+            start=bool(start_frame),
+            end=bool(end_frame),
+            n_references=len(references or []),
+            valid_keys=valid_vid_keys,
         )
-        await self._enforce_credit_budget(resolved_key, count=count, max_credits=max_credits)
+        await self._enforce_credit_budget(plan.model_key, count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         start_id = await self._ensure_media_id(pid, start_frame) if start_frame else None
@@ -142,20 +135,17 @@ class _VideoMixin(ClientBase):
         timeout: float = 600.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
-        if references and len(references) > 3:
-            raise ValidationError("reference_media_ids supports at most 3 reference images.")
-        _, is_portrait = resolve_video_aspect(aspect_ratio)
-        resolve_video_resolution(resolution)
         valid_vid_keys = await self._get_valid_model_keys("video")
-        resolved_key, _ = resolve_video_model_key(
+        plan = check_video_request(
             model,
             mode="EXTEND_VIDEO",
-            is_portrait=is_portrait,
-            duration_seconds=duration_seconds,
+            aspect_ratio=aspect_ratio,
             resolution=resolution,
-            extra_valid_keys=valid_vid_keys,
+            duration_seconds=duration_seconds,
+            n_references=len(references or []),
+            valid_keys=valid_vid_keys,
         )
-        await self._enforce_credit_budget(resolved_key, count=1, max_credits=max_credits)
+        await self._enforce_credit_budget(plan.model_key, count=1, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
         resolved_vid_id = await self._ensure_video_media_id(pid, video_media_id)
@@ -214,43 +204,19 @@ class _VideoMixin(ClientBase):
         ``video`` may be an existing Flow video ``media_id`` or a local video file path (auto-uploaded).
         When ``aspect_ratio`` is omitted, the source clip's orientation is preserved automatically.
         """
-        if not prompt.strip():
-            raise ValidationError("prompt must not be empty.")
-        if isinstance(count, bool) or not 1 <= count <= 4:
-            raise ValidationError("Video generation count must be between 1 and 4.")
-        if references and len(references) > 3:
-            raise ValidationError("reference_media_ids supports at most 3 reference images.")
-        if isinstance(fps, bool) or fps <= 0:
-            raise ValidationError("fps must be a positive integer.")
-        if start_time_seconds is not None:
-            if isinstance(start_time_seconds, bool) or not math.isfinite(float(start_time_seconds)):
-                raise ValidationError("start_time_seconds must be a finite number.")
-            if start_time_seconds < 0:
-                raise ValidationError("start_time_seconds must be >= 0.")
-        if end_time_seconds is not None:
-            if isinstance(end_time_seconds, bool) or not math.isfinite(float(end_time_seconds)):
-                raise ValidationError("end_time_seconds must be a finite number.")
-            eff_s = float(start_time_seconds) if start_time_seconds is not None else 0.0
-            if end_time_seconds <= eff_s:
-                raise ValidationError("end_time_seconds must be greater than start_time_seconds.")
-            span = float(end_time_seconds) - eff_s
-            if span < MIN_EDIT_VIDEO_SECONDS or span > MAX_EDIT_VIDEO_SECONDS:
-                raise ValidationError(
-                    f"Edit clip window must be between {int(MIN_EDIT_VIDEO_SECONDS)} and "
-                    f"{int(MAX_EDIT_VIDEO_SECONDS)} seconds (got {span:.2f}s)."
-                )
-
-        resolve_video_resolution(resolution)
-        if aspect_ratio is not None and aspect_ratio.strip():
-            resolve_video_aspect(aspect_ratio)
-
         valid_vid_keys = await self._get_valid_model_keys("video")
-        resolved_key, _ = resolve_video_model_key(
+        resolved_key = check_edit_request(
             model,
-            mode="EDIT_VIDEO",
+            prompt=prompt,
             resolution=resolution,
+            aspect_ratio=aspect_ratio,
+            count=count,
+            fps=fps,
+            n_references=len(references or []),
+            start_time_seconds=start_time_seconds,
+            end_time_seconds=end_time_seconds,
             service_tier=self._cached_service_tier,
-            extra_valid_keys=valid_vid_keys,
+            valid_keys=valid_vid_keys,
         )
         await self._enforce_credit_budget(resolved_key, count=count, max_credits=max_credits)
 

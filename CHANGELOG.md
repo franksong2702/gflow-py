@@ -9,6 +9,22 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Added
+
+- **Preflight planning** (#40, P1): `gflow batch plan.json --dry-run` and the MCP tool
+  `flow_preflight(steps=[...])` check every step and price it from Flow's model catalog
+  without uploading, opening a browser, submitting or spending credits. Reports per-step
+  errors (with field and fix), the resolved mode and model key, `estimated_credits` with its
+  basis, unknown prices, and a budget status (`GFLOW_MAX_CREDITS`, or `max_credits` on the MCP tool).
+  `--offline` skips the read-only catalog lookup.
+
+### Changed
+
+- The SDK, `gflow batch` and preflight now share one request validator (`gflow._validate`),
+  so planning and submitting can't disagree. As a result, batch `count` must be an integer
+  1–4 (a decimal string such as `"2"` still works; `2.0` and `true` are rejected), and SDK
+  `count=True` is no longer treated as 1.
+
 ## [0.3.0] - 2026-12-11
 
 Reliability release for agents: no silent input loss, no double submissions after an

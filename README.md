@@ -173,6 +173,8 @@ Every command supports `--json` for deterministic agent parsing, `-p / --profile
 
 Batch `generate_image` and `generate_video` use the same numbering for a file output. With `--resume`, all requested files must be nonempty to skip the step. A partial set stops the batch before resubmission. Restore missing files or set `"skip_existing": false` on that step to regenerate the set (which can cost credits).
 
+Check and price the plan first with `gflow batch plan.json --dry-run` (MCP: `flow_preflight`). It validates every step and estimates credits from Flow's model catalog without uploading or submitting anything, and exits `2` if a step would fail.
+
 For multi-shot storyboards, bundle uploads, chained keyframes, and start+end videos into **one warm browser session** via `gflow batch` (supports `"$step_id"` and `"$prev"` variable substitution in `base_image`, `start_frame`, `end_frame`, `refs`, and `video_media_id`, or `-` for stdin):
 
 ```json

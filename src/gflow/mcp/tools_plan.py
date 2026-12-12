@@ -1,0 +1,46 @@
+"""Planning MCP tools: check and price a multi-step plan before spending credits."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .._budget import resolve_max_credits
+from ..preflight import preflight_steps, preflight_with_client
+from ._errors import structured_tool
+from ._toolctx import ToolContext
+
+
+def register(ctx: ToolContext) -> None:
+    """Register this group's tools on ``ctx.mcp`` (called from ``create_server``)."""
+    mcp = ctx.mcp
+    manager = ctx.manager
+
+    @mcp.tool()
+    @structured_tool
+    async def flow_preflight(
+        steps: list[dict[str, Any]],
+        max_credits: int | None = None,
+        offline: bool = False,
+    ) -> dict[str, Any]:
+        """Check and price a plan of Flow operations **without uploading, submitting or spending credits**.
+
+        `steps` uses the `gflow batch` manifest step schema, e.g.
+        `{"op": "generate_video", "step_id": "shot1", "model": "omni", "duration": 5,
+        "start_frame": "$kf1", "end_frame": "$kf2", "prompt": "..."}`. Supported ops: create_project, edit, edit_video, extend, extend_video, frame_save, generate_image, generate_video, upload, upload_image, upload_video.
+        Later steps may reference earlier outputs as `$step_id` or `$prev`.
+
+        Returns per step: `ok`, resolved `mode` and `model_key`, `estimated_credits` with its
+        `cost_basis` (`catalog`, `no_generation`, `price_unknown`, `unknown`), and actionable
+        `errors` / `warnings`. Totals: `total_known_credits`, `unknown_cost_steps`, and
+        `budget.status` (`not_set`, `within_budget`, `over_budget`, `unverifiable` when a budget
+        is set but some price is unknown). `ok` is false if any step or the budget fails.
+
+        Uses Flow's read-only model catalog for exact model keys and prices unless
+        `offline=true`. `max_credits` defaults to `GFLOW_MAX_CREDITS`. Local file paths are not
+        checked here: the server may not share your filesystem.
+        """
+        cap = resolve_max_credits(max_credits)
+        if offline:
+            return preflight_steps(steps, max_credits=cap, check_local_files=False)
+        client = await manager.get()
+        return await preflight_with_client(client, steps, max_credits=cap, check_local_files=False)
