@@ -90,7 +90,7 @@ def revise(plan: list[Row], old: Row | None, expected_revision: int | None = Non
     if expected_revision is None or any(r["status"] in _BLOCKING for r in previous):
         raise ValidationError("Plan changed. Resolve active or blocked work and provide expected_revision to revise.")
     reusable = {r["fingerprint"]: r for r in previous if r["status"] == "completed"}
-    return {"revision": old["revision"] + 1, "steps": [reusable.get(r["fingerprint"], r) for r in plan]}
+    return {**old, "revision": old["revision"] + 1, "steps": [reusable.get(r["fingerprint"], r) for r in plan]}
 
 
 class BatchStore:
