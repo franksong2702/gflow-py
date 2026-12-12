@@ -8,6 +8,7 @@ from typing import Any
 import click
 from rich.table import Table
 
+from .._validate import check_image_references
 from ..paths import (
     get_default_output_dir,
 )
@@ -259,6 +260,7 @@ def cmd_generate_image(
     """Generate Nano Banana images from text and optional reference images."""
     async def _do() -> list[dict[str, Any]]:
         state.check_write(render=True)
+        check_image_references(model, len(refs))
         async with state.make_client() as client:
             items = await client.generate_image(
                 project,
