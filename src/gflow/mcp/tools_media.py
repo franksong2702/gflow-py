@@ -13,6 +13,7 @@ import httpx
 from ..exceptions import NotFoundError, ValidationError
 from ..media_probe import measure_mp4_dimensions
 from ._errors import structured_tool
+from ._jobs import UNCERTAIN_STATUS
 from ._ssrf import ImageFetchError, fetch_public_image, fetch_public_media
 from ._toolctx import ToolContext
 from .server import (MAX_INLINE_IMAGE_BYTES, MAX_URL_FETCH_IMAGE_BYTES, MAX_INLINE_VIDEO_BYTES, MAX_URL_FETCH_VIDEO_BYTES, DEFAULT_SOFT_WAIT_SECONDS, _FILE_PATH_DISABLED, _VIDEO_FILE_PATH_DISABLED, _detect_and_validate_image_bytes, _decode_base64_image, _detect_and_validate_video_bytes, _decode_base64_video, _serialize_media)
@@ -409,6 +410,9 @@ def register(ctx: ToolContext) -> None:
             record = jobs.lookup(job_id=job_id, idempotency_key=idempotency_key)
             resolved_job_id = str(record["job_id"])
             if record.get("kind") == "scene_export":
+                return record
+            if record.get("status") == UNCERTAIN_STATUS:
+                # Submission outcome unknown: there are no media IDs to poll. Reconcile instead.
                 return record
             if not media_ids:
                 media_ids = list(record.get("media_ids") or [])
