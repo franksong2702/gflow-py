@@ -264,6 +264,31 @@ before restarting in that case.
   - `"file_transfer_active": true`
   - `"download_link_ttl_seconds": 86400`
 
+### Resumable Scene Builder export
+
+Use one MCP writer per home. Inspect clip order and trims with `flow_scene_get`.
+Choose one stable key per cut. Call `flow_scene_export_step` with the full
+lowercase project UUID, scene ID, `idempotency_key` and `start=true` once.
+This snapshots the current clip list and submits one render. A missing clip
+media ID blocks the entire request. The key is claimed before dispatch.
+The upstream handle stays in the private job store until the render settles.
+
+- On `running` or `timed_out`, wait at least `retry_after_seconds`. Repeat
+  the **same** arguments with `start=false` (the default) to poll once.
+  The same procedure works after restart or a lost reply. Polling never
+  starts a render. Respect any account pause or longer server cooldown.
+- On `completed`, retain the job ID and checksum. Use `flow_inspect_export`
+  to check the managed copy. With file transfer enabled the response
+  includes a fresh download link. An MP4 container check alone cannot
+  establish decode quality.
+- Stop on `failed`, `uncertain` or a missing job. An interrupted start can
+  leave a key claimed without a handle. Check the project and local outputs
+  before deciding whether to start a new cut. Records are subject to job
+  retention (7 days or 2,000 jobs). Never automatically replace a key.
+- Use a new key for a deliberate timeline revision. Keeping a key keeps its
+  original cut. The synchronous `flow_scene_export_mp4` is separate and
+  cannot resume this operation.
+
 ### Offline checks for scene exports
 
 Call `flow_inspect_export(job_id=...)` with the ID of a completed Scene Builder

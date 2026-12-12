@@ -27,6 +27,10 @@ def register(ctx: ToolContext) -> None:
     _run_media_generation_job = ctx.run_media_generation_job
     _confine_output_path = ctx.confine_output_path
 
+    from ._scene_export import register_export_step
+
+    register_export_step(ctx)
+
     # ── 5. Scene Builder Storyboarding & MP4 Export Tools ────────────────────
 
     @mcp.tool()
@@ -218,6 +222,8 @@ def register(ctx: ToolContext) -> None:
                 )
             ),
         )
+        if record.get("profile", ctx.resolved_profile) != ctx.resolved_profile:
+            raise ValidationError("Export belongs to another profile.")
         result = {
             **record,
             "idempotent_replay": replayed,

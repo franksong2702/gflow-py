@@ -164,6 +164,12 @@ gflow scene reorder <scene_id> --from-index 2 --to-index 1
 gflow scene export <scene_id> -o ./final_cut.mp4
 ```
 
+For resumable export use `flow_scene_export_step` with the full project UUID,
+scene ID and a stable idempotency key per cut. Set `start=true` once. After a
+restart or lost response, use the same key with `start=false`. Wait for the
+returned retry interval between polls. Stop on uncertain, failed or missing
+jobs and reconcile before requesting another render.
+
 For a completed MCP Scene Builder export, pass its returned `job_id` to
 `flow_inspect_export` for local decode, dimensions, duration, audio and black/still
 frame flags. Treat the flags as review cues and preserve the original export.
