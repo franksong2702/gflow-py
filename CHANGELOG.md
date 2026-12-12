@@ -11,6 +11,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- Caller-driven `flow_batch_submit` and `flow_batch_resume` for image and video generation (#66).
 - Profile-scoped batch checkpoints and read-only MCP `flow_batch_status` (#65).
 
 ## [0.4.0] - 2026-12-12
