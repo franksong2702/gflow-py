@@ -16,14 +16,12 @@ from .._proto import (
     parse_generation_response,
     parse_poll_image_status_resp,
     parse_upsample_image_sync_resp,
-    resolve_image_aspect,
-    resolve_image_model_key,
 )
 
 from ..exceptions import (
     GenerationError,
-    ValidationError,
 )
+from .._validate import check_image_request
 from ..types import (
     DecomposedLayer,
     MediaItem,
@@ -53,11 +51,12 @@ class _ImageMixin(ClientBase):
         timeout: float = 180.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
-        if not 1 <= count <= 4:
-            raise ValidationError("Image generation count must be between 1 and 4.")
-        resolve_image_aspect(aspect_ratio)
-        valid_img_keys = await self._get_valid_model_keys("image")
-        model_key = resolve_image_model_key(model, extra_valid_keys=valid_img_keys)
+        model_key = check_image_request(
+            model,
+            aspect_ratio=aspect_ratio,
+            count=count,
+            valid_keys=await self._get_valid_model_keys("image"),
+        )
         await self._enforce_credit_budget(model_key, count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)

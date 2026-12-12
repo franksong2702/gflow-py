@@ -1,0 +1,146 @@
+"""Pure request validation shared by the SDK, CLI batch, MCP tools and preflight.
+
+Everything here is side-effect free: no network, browser, upload or credit spend. The SDK
+calls these checks right before submitting, and ``gflow.preflight`` calls the same functions
+to plan a whole batch up front, so the two can never disagree about what is accepted.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Collection
+from dataclasses import dataclass
+
+from ._proto import (
+    resolve_image_aspect,
+    resolve_image_model_key,
+    resolve_video_aspect,
+    resolve_video_model_key,
+    resolve_video_resolution,
+    video_generation_mode,
+)
+from .exceptions import ValidationError
+
+MAX_COUNT = 4
+MAX_REFERENCES = 3
+MIN_EDIT_VIDEO_SECONDS = 3.0
+MAX_EDIT_VIDEO_SECONDS = 15.0
+
+
+@dataclass(frozen=True)
+class VideoPlan:
+    """What a video request resolves to before anything is uploaded or submitted."""
+
+    mode: str
+    model_key: str
+    is_portrait: bool
+
+
+def check_count(count: object, *, what: str = "Video generation") -> int:
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
+        raise ValidationError(f"{what} count must be between 1 and {MAX_COUNT}.")
+    return count
+
+
+def check_references(n_references: int) -> None:
+    if n_references > MAX_REFERENCES:
+        raise ValidationError(f"reference_media_ids supports at most {MAX_REFERENCES} reference images.")
+
+
+def check_video_request(
+    model: str,
+    *,
+    aspect_ratio: str,
+    resolution: str,
+    duration_seconds: int,
+    count: int = 1,
+    start: bool = False,
+    end: bool = False,
+    n_references: int = 0,
+    mode: str | None = None,
+    valid_keys: Collection[str] | None = None,
+) -> VideoPlan:
+    """Validate a text/frames/references video request, or an extension when ``mode="EXTEND_VIDEO"``."""
+    check_count(count)
+    check_references(n_references)
+    _, is_portrait = resolve_video_aspect(aspect_ratio)
+    resolve_video_resolution(resolution)
+    if mode is None:
+        mode = video_generation_mode(start=start, end=end, references=n_references > 0)
+    model_key, _ = resolve_video_model_key(
+        model,
+        mode=mode,
+        is_portrait=is_portrait,
+        duration_seconds=duration_seconds,
+        resolution=resolution,
+        extra_valid_keys=set(valid_keys) if valid_keys is not None else None,
+    )
+    return VideoPlan(mode=mode, model_key=model_key, is_portrait=is_portrait)
+
+
+def check_edit_window(start_time_seconds: float | None, end_time_seconds: float | None) -> None:
+    if start_time_seconds is not None:
+        if isinstance(start_time_seconds, bool) or not math.isfinite(float(start_time_seconds)):
+            raise ValidationError("start_time_seconds must be a finite number.")
+        if start_time_seconds < 0:
+            raise ValidationError("start_time_seconds must be >= 0.")
+    if end_time_seconds is not None:
+        if isinstance(end_time_seconds, bool) or not math.isfinite(float(end_time_seconds)):
+            raise ValidationError("end_time_seconds must be a finite number.")
+        eff_s = float(start_time_seconds) if start_time_seconds is not None else 0.0
+        if end_time_seconds <= eff_s:
+            raise ValidationError("end_time_seconds must be greater than start_time_seconds.")
+        span = float(end_time_seconds) - eff_s
+        if span < MIN_EDIT_VIDEO_SECONDS or span > MAX_EDIT_VIDEO_SECONDS:
+            raise ValidationError(
+                f"Edit clip window must be between {int(MIN_EDIT_VIDEO_SECONDS)} and "
+                f"{int(MAX_EDIT_VIDEO_SECONDS)} seconds (got {span:.2f}s)."
+            )
+
+
+def check_edit_request(
+    model: str,
+    *,
+    prompt: str,
+    resolution: str,
+    aspect_ratio: str | None = None,
+    count: int = 1,
+    fps: int = 24,
+    n_references: int = 0,
+    start_time_seconds: float | None = None,
+    end_time_seconds: float | None = None,
+    service_tier: int | None = None,
+    valid_keys: Collection[str] | None = None,
+) -> str:
+    """Validate an Omni video edit and return the resolved model key."""
+    if not prompt.strip():
+        raise ValidationError("prompt must not be empty.")
+    check_count(count)
+    check_references(n_references)
+    if isinstance(fps, bool) or fps <= 0:
+        raise ValidationError("fps must be a positive integer.")
+    check_edit_window(start_time_seconds, end_time_seconds)
+    resolve_video_resolution(resolution)
+    if aspect_ratio is not None and aspect_ratio.strip():
+        resolve_video_aspect(aspect_ratio)
+    model_key, _ = resolve_video_model_key(
+        model,
+        mode="EDIT_VIDEO",
+        resolution=resolution,
+        service_tier=service_tier,
+        extra_valid_keys=set(valid_keys) if valid_keys is not None else None,
+    )
+    return model_key
+
+
+def check_image_request(
+    model: str,
+    *,
+    aspect_ratio: str,
+    count: int = 1,
+    valid_keys: Collection[str] | None = None,
+) -> str:
+    """Validate a Nano Banana image request and return the resolved model key."""
+    check_count(count, what="Image generation")
+    resolve_image_aspect(aspect_ratio)
+    return resolve_image_model_key(model, extra_valid_keys=set(valid_keys) if valid_keys is not None else None)

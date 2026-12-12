@@ -11,7 +11,9 @@ from typing import Any
 import click
 
 from ..client import FlowClient
+from .._budget import resolve_max_credits
 from ..exceptions import GFlowError, ValidationError
+from ..preflight import _generation_count, _video_duration, preflight_steps, preflight_with_client
 from ..paths import (
     _atomic_write_json,
     get_active_profile,
@@ -55,25 +57,6 @@ def _batch_file_sig(path_like: str | Path) -> str | None:
         return None
 
 
-def _video_duration(step: dict[str, Any]) -> int:
-    value = step.get("duration", step.get("duration_seconds", 8))
-    if isinstance(value, str) and value.strip().isdecimal():
-        value = int(value)
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValidationError("Video duration must be a positive integer in seconds.")
-    return value
-
-
-def _generation_count(step: dict[str, Any]) -> int:
-    try:
-        count = int(step.get("count", 1))
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValidationError("Batch generation count must be between 1 and 4.") from exc
-    if not 1 <= count <= 4:
-        raise ValidationError("Batch generation count must be between 1 and 4.")
-    return count
-
-
 def _has_complete_output(path: Path, count: int) -> bool:
     if path.is_dir():
         return False
@@ -85,6 +68,65 @@ def _has_complete_output(path: Path, count: int) -> bool:
             "Restore the missing files or set skip_existing=false on this step to regenerate all outputs."
         )
     return all(complete)
+
+
+def _load_manifest(manifest_path: str) -> dict[str, Any]:
+    try:
+        raw_text = (
+            sys.stdin.read()
+            if manifest_path.strip() == "-"
+            else Path(manifest_path).expanduser().read_text(encoding="utf-8")
+        )
+        manifest = json.loads(raw_text)
+    except (OSError, ValueError) as exc:
+        raise ValidationError(f"Invalid batch manifest {manifest_path!r}: {exc}") from exc
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("steps"), list) or not manifest["steps"]:
+        raise ValidationError("Batch manifest must be a JSON object with a non-empty 'steps' list.")
+    return manifest
+
+
+def _dry_run(state: CliState, manifest_path: str, offline: bool) -> None:
+    """Plan the manifest without uploading, submitting or spending credits."""
+    manifest = _load_manifest(manifest_path)
+    base_dir = Path.cwd() if manifest_path.strip() == "-" else Path(manifest_path).expanduser().resolve().parent
+    max_credits = resolve_max_credits(None)
+
+    async def _plan() -> dict[str, Any]:
+        if offline:
+            return preflight_steps(manifest["steps"], max_credits=max_credits, base_dir=base_dir)
+        async with state.make_client() as client:
+            return await preflight_with_client(client, manifest["steps"], max_credits=max_credits, base_dir=base_dir)
+
+    report = _run(_plan())
+    if state.as_json:
+        _emit_json(report)
+    else:
+        _print_plan(report)
+    if not report["ok"]:
+        sys.exit(2)
+
+
+def _print_plan(report: dict[str, Any]) -> None:
+    head = "[bold green]Plan OK[/bold green]" if report["ok"] else "[bold red]Plan has problems[/bold red]"
+    console.print(f"{head} (nothing was uploaded or submitted)")
+    for row in report["steps"]:
+        sid = f" [{row['step_id']}]" if row.get("step_id") else ""
+        cost = row["estimated_credits"] if row["estimated_credits"] is not None else "?"
+        key = f" {row['model_key']}" if row.get("model_key") else ""
+        mark = "✓" if row["ok"] else "✗"
+        console.print(f"  {mark} #{row['index']} {row['op']}{sid}{key}  credits: {cost}")
+        for err in row["errors"]:
+            console.print(f"      [red]error:[/red] {err['message']}")
+        for warn in row["warnings"]:
+            console.print(f"      [yellow]warning:[/yellow] {warn}")
+    unknown = report["unknown_cost_steps"]
+    console.print(
+        f"Known cost: {report['total_known_credits']} credits"
+        + (f"; unknown for steps {unknown}" if unknown else "")
+        + f"; budget: {report['budget']['status']}"
+    )
+    if report.get("catalog_error"):
+        console.print(f"[yellow]Model catalog unavailable:[/yellow] {report['catalog_error'].get('message')}")
 
 
 @cli.command("batch")
@@ -101,30 +143,37 @@ def _has_complete_output(path: Path, count: int) -> bool:
     show_default=True,
     help="Skip already-rendered output files and reuse cached step_id media IDs from sidecar state.",
 )
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Check and price every step without uploading, submitting or spending credits. Exits 2 if a step would fail.",
+)
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="With --dry-run: skip the read-only model-catalog lookup (costs are then reported as unknown).",
+)
 @click.pass_obj
-def cmd_batch(state: CliState, manifest_path: str, project: str | None, resume: bool) -> None:
+def cmd_batch(
+    state: CliState, manifest_path: str, project: str | None, resume: bool, dry_run: bool, offline: bool
+) -> None:
     """Execute multiple uploads and chained generations sequentially in ONE warm browser session.
 
     Pass a JSON manifest file path (or '-' for stdin) containing ``{"steps": [...]}``.
     Steps can set ``"step_id": "kf1"`` and later steps can reference ``"$kf1"`` or ``"$prev"``
     in ``base_image``, ``start_frame``, ``end_frame``, ``refs``, or ``video_media_id``.
     Pass ``--resume`` (or ``"resume": true`` in manifest) for step-level idempotent resume.
+    Pass ``--dry-run`` to check and price the plan first without submitting anything.
     """
+    if dry_run:
+        _dry_run(state, manifest_path, offline)
+        return
+    if offline:
+        raise click.UsageError("--offline only applies together with --dry-run.")
     prof = get_active_profile(state.profile)
 
     async def _do() -> dict[str, Any]:
-        try:
-            raw_text = (
-                sys.stdin.read()
-                if manifest_path.strip() == "-"
-                else Path(manifest_path).expanduser().read_text(encoding="utf-8")
-            )
-            manifest = json.loads(raw_text)
-        except (OSError, ValueError) as exc:
-            raise ValidationError(f"Invalid batch manifest {manifest_path!r}: {exc}") from exc
-
-        if not isinstance(manifest, dict) or not isinstance(manifest.get("steps"), list) or not manifest["steps"]:
-            raise ValidationError("Batch manifest must be a JSON object with a non-empty 'steps' list.")
+        manifest = _load_manifest(manifest_path)
 
         steps: list[Any] = manifest["steps"]
         step_vars: dict[str, str] = {}

@@ -28,8 +28,7 @@ ALLOWED_VIDEO_MIMES = frozenset(
         "video/x-msvideo",
     }
 )
-MIN_EDIT_VIDEO_SECONDS = 3.0
-MAX_EDIT_VIDEO_SECONDS = 15.0
+from .._validate import MAX_EDIT_VIDEO_SECONDS, MIN_EDIT_VIDEO_SECONDS  # noqa: F401  (re-exported)
 
 
 
