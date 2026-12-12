@@ -7,6 +7,7 @@ from typing import Any, Literal
 from .._budget import resolve_max_credits
 from ..capabilities import capabilities, capabilities_with_client
 from ..preflight import preflight_steps, preflight_with_client
+from ._batch import BatchStore
 from ._errors import structured_tool
 from ._toolctx import ToolContext
 
@@ -67,3 +68,9 @@ def register(ctx: ToolContext) -> None:
             return preflight_steps(steps, max_credits=cap, check_local_files=False)
         client = await manager.get()
         return await preflight_with_client(client, steps, max_credits=cap, check_local_files=False)
+
+    @mcp.tool()
+    @structured_tool
+    async def flow_batch_status(project_id: str, batch_key: str) -> dict[str, Any]:
+        """Read the local checkpoint only. Never poll Flow, submit work or spend credits."""
+        return BatchStore(ctx.resolved_profile, project_id, batch_key).status()
