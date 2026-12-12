@@ -57,6 +57,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
+      - name: FFmpeg (media inspection tests)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - name: Install
         run: uv sync --python ${{ matrix.python }} --extra mcp --extra browser --extra dev
       - name: Pytest
