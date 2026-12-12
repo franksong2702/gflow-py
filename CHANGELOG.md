@@ -9,18 +9,17 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
 ### Added
 
 - Compare Flow Agent and Gemini API project continuity, billing and reliability evidence (#114).
-
 - Separate CLI batch executions and MCP plan completion, including explicit resolutions and incomplete observations, in local usage reports (#113).
 
 ### Fixed
 
 - Allow the first report to wait briefly for initialization and the CLI to flush its final batch observation before exit.
-
 - Bound RPC and upload authentication retries, honor bootstrap throttling and defer background renewal during active session work (#111, #112).
-
 - Persist CLI risk challenges across CLI and MCP, stop background renewal while risk-paused, and preserve the upstream error even if marker storage fails (#108).
 - Count rejected attempts in completion rates. Inspect local stops with `gflow mcp status`. Local history now distinguishes recovery paths, headed browser launches and public risk codes (#109).
 
@@ -277,7 +276,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/franksong2702/gflow-py/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/franksong2702/gflow-py/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/franksong2702/gflow-py/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/franksong2702/gflow-py/compare/v0.5.0...v0.6.0

@@ -20,6 +20,11 @@ Offset 1 selects the previous period. Check status and advice, then consult
 never authorize a retry. A null credit difference is unknown. Never attribute
 net balance movement to one job or make a paid call to fill missing data.
 
+In v0.8.0, inspect `workflows.cli` for command exits and `workflows.mcp` for
+plan outcomes. A returned CLI command may still have pending media. Check
+`missing_start` and pending or dropped writes. The unassisted proxy cannot
+identify who resumed a plan. Keep the original batch key across restarts.
+
 ## 1. Session, Profiles & Project Context
 
 Always verify authentication and set or pass a project before generating assets:
