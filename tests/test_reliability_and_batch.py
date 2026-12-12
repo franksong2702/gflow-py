@@ -381,6 +381,7 @@ async def test_rotate_cookies_mtime_dedup_and_http_429_backoff(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
     storage = tmp_path / "storage_state.json"
     storage.write_text(
         json.dumps(
@@ -606,6 +607,8 @@ async def test_keepalive_401_self_heals_or_trips_circuit_breaker_until_relogin(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
+    monkeypatch.setenv("GFLOW_AUTO_RECOVER", "1")
     import os
     from gflow import FlowClient
     from gflow.auth import (

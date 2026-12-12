@@ -9,6 +9,14 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Changed
+
+- Session rotation and automatic repair now default to off (#119). Expired sessions stop with `AUTH_EXPIRED` without auth replay. **Migration** — set `GFLOW_KEEPALIVE=1` and `GFLOW_AUTO_RECOVER=1` in each relevant process to opt back into both. Ordinary Flow HTTP requests remain possible with both off.
+
+### Added
+
+- Local session policy in CLI and MCP status, plus profile-local transport events in stats. Set `GFLOW_STATS=0` to disable collection (#119).
+
 ## [0.8.1] - 2026-12-12
 
 ### Changed

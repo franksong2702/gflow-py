@@ -23,6 +23,7 @@ from .._proto import (
     parse_video_upload_response,
 )
 
+from .._session_policy import auto_recover_enabled
 from ..exceptions import (
     AuthError,
     GenerationError,
@@ -68,6 +69,8 @@ class _MediaMixin(ClientBase):
             try:
                 return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn)
             except AuthError:
+                if not auto_recover_enabled():
+                    raise
                 recovered_jar = await self._recover_session()
                 await self._rpc.replace_cookies(recovered_jar)
                 return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn)

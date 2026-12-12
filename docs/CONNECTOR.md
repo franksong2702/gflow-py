@@ -92,12 +92,19 @@ All values below are exact enforced server constants or empirically verified ups
 ## 3. Session Auto-Renewal Mechanism & Empirical `AUTH_EXPIRED` Verification
 
 ### How Automatic Session Renewal Works
+
+Both features are off by default. The first section below applies only with
+`GFLOW_KEEPALIVE=1`, the second only with `GFLOW_AUTO_RECOVER=1`. Even during
+recovery, rotation requires `GFLOW_KEEPALIVE=1`. With recovery disabled,
+expired auth stops the operation immediately. Inspect MCP settings locally
+with `flow_scheduler_status`. See [session controls](../README.md#session-controls).
+
 1. **Proactive Background Cookie Rotation (Every `9 minutes` / `540 seconds`)**:
    - `gflow-mcp` runs a background keepalive loop (`DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 540`) that sends `POST https://accounts.google.com/RotateCookies` using `SID` / `__Secure-1PSID` / `__Secure-1PSIDTS`, hot-swaps fresh `__Secure-1PSIDTS` and `SIDCC` cookies in memory, and atomically persists `storage_state.json` (`0600`).
    - Live telemetry (`last_rotation_succeeded_at`, `next_scheduled_rotation_at`, `rotation_attempt_count`, `rotation_success_count`, `last_rotation_status`) is returned on every `flow_account_usage()` call under `session_renewal`.
 2. **Reactive 3-Rung Self-Healing (On Any `ServiceLogin` Redirect / HTTP `401` / gRPC `16`)**:
-   - **Rung 1**: Reload `storage_state.json` from disk + execute immediate `RotateCookies` POST and verify `WIZ_global_data.SNlM0e` against `https://flow.google.com/?pli=1`.
-   - **Rung 2**: For `default`, sync fresher co-located `~/.notebooklm/profiles/default/storage_state.json` if valid + `RotateCookies`.
+   - **Rung 1**: Reload `storage_state.json` from disk + optionally execute a `RotateCookies` POST and verify `WIZ_global_data.SNlM0e` against `https://flow.google.com/?pli=1`.
+   - **Rung 2**: For `default`, sync fresher co-located `~/.notebooklm/profiles/default/storage_state.json` if valid (rotation only when enabled).
    - **Rung 3**: Open a visible browser using the persistent profile. No display means no browser recovery. A risk stop blocks automatic renewal and background keepalive.
 3. **Deterministic Fail-Fast When Renewal Fails (`AUTH_EXPIRED`)**:
    - If all renewal rungs fail (e.g., Google session revoked or password changed), `gflow-mcp` **never hangs and never fails silently** — it immediately returns structured error `error_code: "AUTH_EXPIRED"` (`retriable: false`) with `error.details.relogin_command = "gflow login"` instructing the operator to run `gflow login` on the server host.
@@ -131,7 +138,7 @@ Every failed tool call returns `isError=True` with deterministic JSON:
 
 | `error_code` | `retriable` | Client / HTTP / gRPC Triggers | Upstream `PublicAitkError` (`_.pta`) Enum Codes | Caller Action |
 | --- | --- | --- | --- | --- |
-| **`AUTH_EXPIRED`** | `false` | Google `ServiceLogin` redirect, HTTP `401`/`403`, or Boq gRPC `16` (`UNAUTHENTICATED`) after all 3 auto-renewal rungs fail | — | **Stop immediately**; alert operator to run `gflow login` on the server host |
+| **`AUTH_EXPIRED`** | `false` | Google `ServiceLogin` redirect, HTTP `401`/`403`, or Boq gRPC `16` (`UNAUTHENTICATED`) when recovery is disabled or exhausted | — | **Stop immediately**; alert operator to run `gflow login` on the server host |
 | **`QUOTA_EXCEEDED`** | `false` | Boq gRPC `8` (`RESOURCE_EXHAUSTED` credit/quota), `google.rpc.ErrorInfo` credit/paygate exhaustion, or poll failure due to insufficient AI credits | `2` (`USER_QUOTA_REACHED`), `32` (`PER_MODEL_DAILY_QUOTA_REACHED`), `34` (`PER_MODEL_DAILY_QUOTA_REACHED_UPGRADEABLE`), `48` (`WORKSPACE_ACCOUNT_QUOTA_REACHED`), `57` (`APPLET_STORAGE_QUOTA_EXCEEDED`), `70` (`VERTEX_QUOTA_EXHAUSTED`), `71` (`VERTEX_QUOTA_EXHAUSTED_ADMIN`) | **Stop immediately**; alert operator that AI credits (`nzlxg`) or daily model quota are exhausted |
 | **`INVALID_INPUT`** | `false` | Unknown/unsupported `model` (`flow_generate_video`, `flow_extend_video`, `flow_generate_image`, `flow_upsample_video`), invalid `aspect_ratio` / `resolution` / `duration_seconds` / `count`, missing active `project_id`, bad base64, unsupported image magic bytes or size (`> 15 MiB` inline / `> 20 MiB` URL), HTTP `400`, Boq gRPC `3` (`INVALID_ARGUMENT`), or safety/policy rejection | `1` (`UNSAFE_GENERATION`), `7` (`NON_ENGLISH_PROMPT`), `8` (`UNSAFE_IMAGE_UPLOAD`), `11` (`MODEL_ACCESS_DENIED`), `12` (`PROMINENT_PEOPLE_FILTER_FAILED`), `14` (`VIOLENCE_FILTER`), `15` (`DANGER_FILTER`), `16` (`SEXUAL`), `17`–`25` (minor/sexual/prominent-people/photoreal upload & input filters), `26` (`UNKNOWN_IMAGE_FILE_FORMAT`), `31` (`IMAGE_TOO_LARGE`), `33` (`AUDIO_FILTERED`), `41` (`IP_INPUT_IMAGE`), `44` (`IMAGE_TOO_SMALL`), `45`–`47`, `53`, `55`, `56`, `59`–`75` (excl. quota/rate/risk/5xx) | **Do not blind-retry**; fix model name, parameter bounds, image format/size, or prompt wording |
 | **`RISK_CHALLENGED`** | `false` | Upstream anti-automation / Enterprise reCAPTCHA risk challenge or account suspension | `49` (`UNUSUAL_ACTIVITY`), `50` (`UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC`), `76` (`USER_BANNED`) | **Stop automated retries immediately**; let the session cool down or verify interactively in a normal browser |

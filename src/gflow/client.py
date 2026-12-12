@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 
 from ._mcp_pause import check_profile
-from ._recaptcha import RecaptchaTokenProvider
+from ._recaptcha import RecaptchaTokenProvider, _resolve_headless
 from ._rpc import FlowHttpRpc
 from .auth import (
     DEFAULT_RECENT_ROTATION_DEDUP_SECONDS,
@@ -31,6 +31,7 @@ from .exceptions import (
     ProfileLockedError,
     AuthError,
 )
+from ._session_policy import auto_recover_enabled, keepalive_enabled
 from ._stats import event
 from .paths import get_active_profile, get_storage_state_path
 from .types import (
@@ -78,6 +79,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
             browser_engine=browser_engine,
         )
         self._recovery_lock = asyncio.Lock()
+        self._rpc._profile = profile
         self._rpc._on_auth_expired = self._recover_session
         self._scene_meta_cache: dict[str, tuple[str, str]] = {}
         self._cached_model_keys: dict[str, set[str]] | None = None
@@ -85,6 +87,8 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
         self._cached_service_tier: int | None = None
 
     async def _recover_session(self) -> httpx.Cookies:
+        if not auto_recover_enabled():
+            raise AuthError("Automatic session recovery is disabled. Run gflow login.")
         async with self._recovery_lock, ProfileLease(self._storage_state_path, purpose="session-recovery", wait_seconds=0):
             check_profile(self._profile)
             # Release our own warm browser (and its browser_profile lease) first so the
@@ -109,6 +113,8 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
         (sibling sync / persistent `browser_profile` SSO re-mint); if recovery also fails, trips
         a circuit-breaker backoff so background keepalive stops hammering Google until re-login.
         """
+        if not keepalive_enabled():
+            return False
         try:
             async with ProfileLease(self._storage_state_path, purpose="session-keepalive", wait_seconds=0):
                 return await self._rotate_locked(min_fresh_age_seconds)
@@ -123,6 +129,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
                 return False
             rotated = await rotate_google_cookies(
                 self._storage_state_path,
+                profile=self._profile,
                 min_fresh_age_seconds=min_fresh_age_seconds,
                 respect_cooldown=True,
             )
@@ -130,6 +137,9 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
                 await self._rpc.replace_cookies(rotated)
                 return True
             if get_last_rotation_http_status(self._storage_state_path) in (401, 403):
+                if not auto_recover_enabled():
+                    record_auth_expired_cooldown(self._storage_state_path)
+                    raise AuthError("Session expired. Run gflow login.")
                 await self._recaptcha.reset()
                 try:
                     recovered = await recover_google_session(
@@ -157,11 +167,14 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
         headless_recaptcha: bool | None = None,
         browser_engine: str | None = None,
     ) -> FlowClient:
+        _resolve_headless(headless_recaptcha)
         resolved_profile = get_active_profile(profile)
         path = get_storage_state_path(resolved_profile, explicit_storage=storage_path)
         try:
             cookies = load_cookies_from_storage(path)
         except AuthError:
+            if not auto_recover_enabled():
+                raise
             cookies = httpx.Cookies()
         rpc = FlowHttpRpc(cookies, timeout=timeout)
         return cls(
@@ -174,7 +187,11 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
         )
 
     async def __aenter__(self) -> FlowClient:
-        await self._rpc.bootstrap()
+        try:
+            await self._rpc.bootstrap()
+        except BaseException:
+            await self.close()
+            raise
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:

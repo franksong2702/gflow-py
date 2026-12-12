@@ -289,7 +289,8 @@ async def test_p0_1_and_p0_2_remote_upload_and_byte_exact_download(monkeypatch, 
 # ── P0-3: Automatic Google Session Renewal & Immediate `AUTH_EXPIRED` ─────────
 
 
-async def test_p0_3_session_auto_renewal_and_early_auth_expired() -> None:
+async def test_p0_3_session_auto_renewal_and_early_auth_expired(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GFLOW_AUTO_RECOVER", "1")
     calls = {"html": 0, "recover": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -671,6 +672,7 @@ async def test_addendum_account_usage_telemetry_limits_and_docs_resources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify live session_renewal telemetry, verified_limits, and MCP doc resources."""
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
     monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
     mock = HardenedMockClient()
     ft = FileTransferConfig(

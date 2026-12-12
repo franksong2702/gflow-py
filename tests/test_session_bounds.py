@@ -13,6 +13,7 @@ from gflow.exceptions import AuthError, RateLimitedError, RpcError
 @pytest.mark.parametrize("upload", [True, False])
 @pytest.mark.parametrize("retry", [True, False])
 async def test_repeated_401_is_bounded(monkeypatch, upload, retry):
+    monkeypatch.setenv("GFLOW_AUTO_RECOVER", "1")
     recover = AsyncMock(return_value=httpx.Cookies())
     rpc = FlowHttpRpc(httpx.Cookies(), on_auth_expired=recover)
     wiz = SimpleNamespace(xsrf_token="test", session_id="s", build_label="b")
@@ -49,6 +50,8 @@ async def test_bootstrap_upstream_stop_is_not_login_expiry(monkeypatch, status, 
 
 
 async def test_foreground_excludes_other_client_renewal(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
+    monkeypatch.setenv("GFLOW_AUTO_RECOVER", "1")
     from gflow.client import FlowClient
     from gflow.exceptions import ProfileLockedError
 
@@ -76,6 +79,7 @@ async def test_foreground_excludes_other_client_renewal(tmp_path, monkeypatch):
 
 
 async def test_rotation_does_not_overwrite_new_login(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
     from gflow.auth import rotate_google_cookies
 
     path = tmp_path / "storage_state.json"
@@ -101,6 +105,7 @@ async def test_rotation_does_not_overwrite_new_login(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name != "posix", reason="requires flock")
 async def test_keepalive_defers_across_processes(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
     import sys
     from gflow.client import FlowClient
 
@@ -133,6 +138,8 @@ async def test_keepalive_defers_across_processes(tmp_path, monkeypatch):
 
 
 async def test_throttled_rotation_stops_before_other_recovery(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
+    monkeypatch.setenv("GFLOW_AUTO_RECOVER", "1")
     from gflow import auth
 
     path = tmp_path / "session"

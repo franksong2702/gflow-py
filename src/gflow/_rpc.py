@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from ._session_policy import auto_recover_enabled
+from ._stats import event
 from .exceptions import (
     ERR_INVALID_INPUT,
     ERR_UPSTREAM_ERROR,
@@ -408,6 +410,7 @@ class FlowHttpRpc:
         user_agent: str = _DEFAULT_UA,
         on_auth_expired: AuthRecoveryHook | None = None,
     ) -> None:
+        self._profile: str | None = None
         self._user_agent = user_agent
         self._timeout = timeout
         self._on_auth_expired = on_auth_expired
@@ -416,10 +419,14 @@ class FlowHttpRpc:
         self._wiz: WizSession | None = None
         self._req_counter = random.randint(10000, 90000)
 
+    async def _record_request(self, request: httpx.Request) -> None:
+        event(self._profile, "request_httpx_read" if request.method == "GET" else "request_httpx_post")
+
     def _build_http_client(self, cookies: httpx.Cookies) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             cookies=cookies,
             follow_redirects=True,
+            event_hooks={"request": [self._record_request]},
             timeout=self._timeout,
             headers={
                 "User-Agent": self._user_agent,
@@ -471,13 +478,14 @@ class FlowHttpRpc:
         m_rc = re.search(r'"xZbWve":"([^"]+)"', html)
 
         session_dead = (
-            "accounts.google.com" in url_str
+            resp.status_code in (401, 403)
+            or "accounts.google.com" in url_str
             or "ServiceLogin" in url_str
             or not m_at
             or not m_bl
         )
         if session_dead:
-            if _allow_recover and self._on_auth_expired is not None:
+            if _allow_recover and auto_recover_enabled() and self._on_auth_expired is not None:
                 recovered_jar = await self._on_auth_expired()
                 await self.replace_cookies(recovered_jar)
                 return await self.bootstrap(force=True, _allow_recover=False)
@@ -540,7 +548,7 @@ class FlowHttpRpc:
                 retriable=True,
             ) from exc
 
-        if resp.status_code in (401, 403) and retry_on_xsrf:
+        if resp.status_code in (401, 403) and retry_on_xsrf and auto_recover_enabled():
             await self.bootstrap(force=True)
             return await self.call(
                 rpc_id,
@@ -548,9 +556,9 @@ class FlowHttpRpc:
                 source_path=source_path,
                 retry_on_xsrf=False,
             )
-        if resp.status_code == 401:
+        if resp.status_code in (401, 403):
             raise AuthError(
-                "AUTH_EXPIRED: Google Flow rejected session credentials (HTTP 401). Run 'gflow login'."
+                f"AUTH_EXPIRED: Google Flow rejected session credentials (HTTP {resp.status_code}). Run 'gflow login'."
             )
         if resp.status_code == 429:
             raise RateLimitedError.from_http(rpc_id, resp.headers.get("Retry-After"))
@@ -567,7 +575,7 @@ class FlowHttpRpc:
         try:
             return self._parse_batchexecute(rpc_id, resp.text)
         except AuthError:
-            if retry_on_xsrf and self._on_auth_expired is not None:
+            if retry_on_xsrf and auto_recover_enabled() and self._on_auth_expired is not None:
                 recovered_jar = await self._on_auth_expired()
                 await self.replace_cookies(recovered_jar)
                 await self.bootstrap(force=True, _allow_recover=False)
@@ -628,7 +636,7 @@ class FlowHttpRpc:
                 retriable=True,
             ) from exc
 
-        if r_start.status_code in (401, 403) and retry_on_xsrf:
+        if r_start.status_code in (401, 403) and retry_on_xsrf and auto_recover_enabled():
             await self.bootstrap(force=True)
             return await self.upload_video_scotty(
                 project_id,
@@ -639,9 +647,9 @@ class FlowHttpRpc:
                 trim_end_seconds=trim_end_seconds,
                 retry_on_xsrf=False,
             )
-        if r_start.status_code == 401:
+        if r_start.status_code in (401, 403):
             raise AuthError(
-                "AUTH_EXPIRED: Google Flow rejected session credentials on Scotty video upload (HTTP 401). Run 'gflow login'."
+                f"AUTH_EXPIRED: Google Flow rejected session credentials on Scotty video upload (HTTP {r_start.status_code}). Run 'gflow login'."
             )
         if r_start.status_code == 429:
             raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
@@ -720,9 +728,9 @@ class FlowHttpRpc:
                     retriable=True,
                 ) from exc
 
-            if resp.status_code == 401:
+            if resp.status_code in (401, 403):
                 raise AuthError(
-                    "AUTH_EXPIRED: Google Flow rejected session credentials during Scotty video upload (HTTP 401)."
+                    f"AUTH_EXPIRED: Google Flow rejected session credentials during Scotty video upload (HTTP {resp.status_code})."
                 )
             if resp.status_code == 429:
                 raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
