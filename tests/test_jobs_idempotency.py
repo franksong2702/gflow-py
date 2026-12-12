@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from gflow.exceptions import ERR_INVALID_INPUT, ValidationError
+from gflow.exceptions import ERR_INVALID_INPUT, NotFoundError, ValidationError
 from gflow.mcp._jobs import JobStore
 from gflow.mcp.server import _params_fingerprint
 
@@ -211,3 +211,31 @@ def test_in_flight_coalescing_checks_fingerprint(tmp_path: Path) -> None:
         assert not store._in_flight_fp
 
     asyncio.run(main())
+
+
+async def test_lookup_requires_exact_key_even_after_restart(tmp_path: Path) -> None:
+    path = tmp_path / "jobs.json"
+    store = JobStore(path)
+    submit = _Submitter()
+    first, _ = await store.submit_or_reuse(op=OP, idempotency_key="scene:take", submit_fn=submit)
+    with pytest.raises(NotFoundError):
+        store.lookup(idempotency_key="take")
+
+    second, _ = await store.submit_or_reuse(op=OP, idempotency_key="take", submit_fn=submit)
+    for reader in (store, JobStore(path)):
+        assert reader.lookup(idempotency_key="scene:take") == first
+        assert reader.lookup(idempotency_key=" take ") == second
+
+
+async def test_lookup_ambiguous_key_requires_job_id(tmp_path: Path) -> None:
+    path = tmp_path / "jobs.json"
+    store = JobStore(path)
+    submit = _Submitter()
+    video, _ = await store.submit_or_reuse(op=OP, idempotency_key="shared", submit_fn=submit)
+    image, _ = await store.submit_or_reuse(op="generate_image", idempotency_key="shared", submit_fn=submit)
+    for reader in (store, JobStore(path)):
+        with pytest.raises(ValidationError, match="job_id") as exc:
+            reader.lookup(idempotency_key="shared")
+        _assert_invalid_input(exc.value)
+        for record in (video, image):
+            assert reader.lookup(job_id=record["job_id"]) == record
