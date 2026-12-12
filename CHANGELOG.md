@@ -9,11 +9,28 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
+Run named image and video steps under one stable batch key. Check progress
+locally and resume one step at a time after interruptions. Keep the original
+manifest and use one MCP server per `GFLOW_HOME`.
+
 ### Added
 
 - `flow_batch_resolve` verifies recovered assets or explicitly reopens a blocked step without replaying the batch (#71).
 - Caller-driven `flow_batch_submit` and `flow_batch_resume` for image and video generation (#66).
 - Profile-scoped batch checkpoints and read-only MCP `flow_batch_status` (#65).
+
+### Recovery and limits
+
+- Mixed outcomes retain successful media IDs. Use `found` with `accept_partial=true`
+  after inspecting the outputs. Only confirmed total failure permits whole-step retry.
+- Verify recovered assets against the project, kind, readiness and count. Missing
+  ownership triggers a read-only project membership check. Reject IDs already
+  used by another step. Resume by saved media IDs if the local job was pruned.
+- Resolution never generates. A subsequent resume may spend credits. The credit
+  guard applies per invocation. Cumulative budgets (#67), cancellation and
+  additional operation types (#68) remain follow-ups.
 
 ## [0.4.0] - 2026-12-12
 
@@ -199,7 +216,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/franksong2702/gflow-py/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/franksong2702/gflow-py/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/franksong2702/gflow-py/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/franksong2702/gflow-py/compare/v0.2.0...v0.2.1
