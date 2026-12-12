@@ -182,3 +182,33 @@ def test_permanent_lock_counts_drop_without_retrying_generation():
         assert "incomplete" in result["advice"][0]
     finish("a")
     assert stats.report("shared")["outcomes"] == {"completed": 1}
+
+
+def test_first_report_waits_for_schema_without_delaying_risk_event(monkeypatch):
+    import threading
+
+    path = get_profile_dir("shared") / "stats.sqlite3"
+    writer = stats._writer(path)
+    commit = writer._commit
+    created = threading.Event()
+    release = threading.Event()
+
+    def slow(write):
+        path.touch(mode=0o600)
+        created.set()
+        assert release.wait(5)
+        commit(write)
+
+    monkeypatch.setattr(writer, "_commit", slow)
+    stats.event("shared", "paused_risk")
+    assert created.wait(5)
+    timer = threading.Timer(0.15, release.set)
+    timer.start()
+    try:
+        result = stats.report("shared")
+        assert result["status"] == "ok"
+        assert result["events"] == {"paused_risk": 1}
+        assert result["pending_writes"] == result["dropped_writes"] == 0
+    finally:
+        release.set()
+        timer.join()

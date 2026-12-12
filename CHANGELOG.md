@@ -17,6 +17,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
+- Give the first local stats report a bounded wait for database initialization without delaying submissions.
+
 - Bound RPC and upload authentication retries, honor bootstrap throttling and defer background renewal during active session work (#111, #112).
 
 - Persist CLI risk challenges across CLI and MCP, stop background renewal while risk-paused, and preserve the upstream error even if marker storage fails (#108).
