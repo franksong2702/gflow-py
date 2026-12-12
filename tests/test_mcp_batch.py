@@ -164,3 +164,17 @@ async def test_pruned_job_polls_saved_ids_without_resubmission(batch, tmp_path):
     assert result["steps"][0]["job_id"] == job
     client.poll_media.assert_awaited_with(["a"], wait=False)
     client.generate_image.assert_awaited_once()
+
+
+async def test_upstream_not_found_does_not_trigger_second_poll(batch):
+    from gflow.exceptions import NotFoundError
+
+    client, steps = batch
+    client.poll_media.side_effect = [[MediaItem("a", "proj", status="running")], NotFoundError("not indexed")]
+    call = endpoint(client)
+    await call("submit", steps)
+    with pytest.raises(ToolError, match="NOT_FOUND"):
+        await call("resume", steps)
+    assert client.poll_media.await_count == 2
+    assert (await call("status"))["status"] == "running"
+    client.generate_image.assert_awaited_once()
