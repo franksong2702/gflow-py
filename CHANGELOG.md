@@ -11,6 +11,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- MCP persists risk and quota pauses by profile until explicit operator recovery
+  with `gflow mcp resume`. Concurrent polls share a read across ID permutations.
 - MCP generation now reserves output capacity, shares concurrent media polls and
   honors upstream cooldowns and account stops. Risk pauses cover all Flow writes.
   Check `flow_scheduler_status` locally for uncertain jobs and remaining cooldown.

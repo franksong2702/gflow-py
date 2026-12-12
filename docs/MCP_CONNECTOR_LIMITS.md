@@ -41,8 +41,10 @@ Remote VM callers can upload keyframes, reference images, and own 3–15s video 
 ### Local MCP scheduler
 
 One server coordinates its active profile. `GFLOW_MCP_MAX_PENDING_OUTPUTS` defaults
-to **4** (positive integer). This local policy is independent of the request token
-bucket and remains active when that bucket is disabled.
+to **4** (positive integer). Images and videos share this conservative local pool.
+The video concurrency observation below only covers video renders. It does not
+establish a combined upstream limit. The local pool remains active when the
+separate request token bucket is disabled.
 
 - Generation, edit, extend and video upscale reserve the requested count before
   submission. Returned media IDs occupy slots until a poll observes a download or
@@ -59,7 +61,8 @@ bucket and remains active when that bucket is disabled.
   job later. Any retry advice applies only to polling. Do not resubmit.
 - If full, check `flow_scheduler_status` for reserved and pending outputs and
   `pending_job_ids`. Poll those jobs with `flow_poll_media` after the suggested wait.
-  Concurrent polls with the same ordered IDs share one read. Missing rows and
+  Concurrent polls for the same set of IDs share one read. Each caller gets
+  its own order and duplicates back, omitting missing IDs. Missing rows and
   previews do not release slots. There is no background polling, queue or automatic
   retry. Replays of an existing job never consume another slot.
 - Upstream rate limits pause new writes and media polling for the
@@ -71,13 +74,30 @@ bucket and remains active when that bucket is disabled.
   (at most 900 seconds), then recheck local status. The server enforces the full
   `cooldown_remaining_seconds`. Quota exhaustion blocks generation and renders.
   Risk challenges block all Flow writes (including preissued signed uploads)
-  and media polling. Local scheduler
-  status stays available. For either account stop, have the operator resolve
-  the cause before restarting MCP. Never switch accounts to retry.
-- These controls apply to new admissions in this process. They do not cancel
-  calls already admitted, govern CLI or unrelated reads, or
-  survive restart. Reconcile retained jobs after restart before submitting work.
-  Expired reservations do not establish that a job failed.
+  and media polling. Local scheduler status stays available.
+- These checks apply to new MCP admissions. Already admitted calls, the CLI
+  and unrelated reads are outside their scope. Reservations and timed cooldowns
+  are process-local. Reconcile retained jobs after a restart before submitting work.
+
+### Operator recovery after a risk or quota stop
+
+Risk and quota stops survive MCP restarts. Each profile stores separate empty
+`mcp-risk.pause` and `mcp-quota.pause` markers under `GFLOW_HOME/profiles/<profile>/`.
+They never expire automatically. A risk stop takes precedence when both exist.
+
+1. Inspect `flow_scheduler_status`. Stop automation and ask the operator to verify
+   the account issue has been resolved. Never switch profiles to work around a stop.
+2. On the MCP host, use the same `GFLOW_HOME` and profile as the server. After
+   verifying recovery, the operator can run
+   `gflow -p work mcp resume --reason risk --confirm` (replace `work` with the
+   affected profile). Use `--reason quota` for a verified quota recovery.
+3. Check status again. Only the selected marker is cleared. No restart, network
+   call or automatic submission occurs. No MCP tool clears a pause.
+
+If `pause_storage_error` is true, check profile directory access. An unreadable
+marker blocks writes and polling. A failed marker write leaves an in-memory stop
+that cannot survive a restart. Resolve the account issue and restore storage access
+before restarting in that case.
 
 ### Transport and upstream limits
 

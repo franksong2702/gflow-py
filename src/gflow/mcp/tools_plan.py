@@ -18,6 +18,12 @@ def register(ctx: ToolContext) -> None:
 
     @mcp.tool()
     @structured_tool
+    async def flow_scheduler_status() -> dict[str, Any]:
+        """Inspect local generation capacity, cooldown and pending job IDs without contacting Flow."""
+        return ctx.scheduler.status()
+
+    @mcp.tool()
+    @structured_tool
     async def flow_capabilities(
         kind: Literal["image", "video"] | None = None,
         offline: bool = True,

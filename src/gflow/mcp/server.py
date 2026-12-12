@@ -464,7 +464,7 @@ def create_server(
         auth=auth,
     )
     rate_limiter = GenerationRateLimiter.from_env()
-    scheduler = GenerationScheduler(rate_limiter, jobs=jobs)
+    scheduler = GenerationScheduler(rate_limiter, jobs=jobs, profile=resolved_profile)
     mcp._gflow_rate_limiter = rate_limiter  # type: ignore[attr-defined]
 
     if file_transfer is not None:

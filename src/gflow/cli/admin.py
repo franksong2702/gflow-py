@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import click
 
+from .._mcp_pause import PAUSES, PauseStore
 from ..paths import (
     get_active_profile,
     list_profiles,
@@ -119,7 +120,7 @@ def cmd_skill_uninstall(state: CliState, target: str) -> None:
 
 @cli.group("mcp")
 def grp_mcp() -> None:
-    """Configure local stdio MCP integration for Antigravity, Claude Desktop, or Cursor."""
+    """Manage MCP integrations and local operator recovery."""
 
 
 @grp_mcp.command("install")
@@ -136,3 +137,23 @@ def cmd_mcp_install(state: CliState, target: str) -> None:
         _emit_json({"target": target, "config_path": str(cfg_path)})
     else:
         console.print(f"[bold green]Registered gflow-mcp ({target}):[/bold green] {cfg_path}")
+
+
+@grp_mcp.command("resume")
+@click.option("--reason", type=click.Choice(list(PAUSES)), required=True)
+@click.option("--confirm", is_flag=True, required=True, help="Confirm the underlying issue is resolved.")
+@click.pass_obj
+def cmd_mcp_resume(state: CliState, reason: str, confirm: bool) -> None:
+    """Clear only the specified profile pause after operator verification. No jobs are submitted."""
+    profile = get_active_profile(state.profile)
+    try:
+        store = PauseStore(profile)
+        cleared = store.clear(reason)
+        remaining = store.active()
+    except OSError as exc:
+        raise click.ClickException("Cannot access the profile's MCP pause markers.") from exc
+    if state.as_json:
+        _emit_json({"profile": profile, "reason": reason, "cleared": cleared, "remaining": remaining})
+    else:
+        outcome = "cleared" if cleared else "not present"
+        click.echo(f"{profile} {reason} marker {outcome}. Remaining pause: {remaining or 'none'}.")

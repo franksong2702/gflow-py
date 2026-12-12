@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
+from .._mcp_pause import PAUSES, PauseStore
 from ..client import FlowClient
 from ..exceptions import (
     GFlowError, NotFoundError, ProfileLockedError, QuotaExceededError, RateLimitedError,
@@ -26,7 +27,7 @@ DEFAULT_COOLDOWN_SECONDS = 30
 class GenerationScheduler:
     def __init__(
         self, limiter: GenerationRateLimiter, *, jobs: JobStore | None = None,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.monotonic, profile: str | None = None,
     ) -> None:
         self._limiter = limiter
         self._clock = clock
@@ -39,7 +40,28 @@ class GenerationScheduler:
         self._pending: dict[str, tuple[str, float]] = {}
         self._reads: dict[tuple[str, ...], asyncio.Task[list[MediaItem]]] = {}
         self._until = 0.0
-        self._stop: type[RiskChallengedError] | type[QuotaExceededError] | None = None
+        self._pauses = PauseStore(profile) if profile else None
+        self._memory_stop: str | None = None
+
+    def _pause_state(self) -> tuple[str | None, bool]:
+        try:
+            stored = self._pauses.active() if self._pauses else None
+        except OSError:
+            # An unreadable marker could be a risk stop. Never admit a write.
+            return "risk", True
+        reason = next((r for r in PAUSES if r in (stored, self._memory_stop)), None)
+        return reason, bool(self._pauses and self._memory_stop)
+
+    def _pause(self, reason: str, exc: GFlowError) -> None:
+        if self._pauses:
+            try:
+                self._pauses.record(reason)
+                return
+            except OSError:
+                # Keep the upstream signal and fail closed in this process.
+                exc.details["pause_storage_error"] = True
+        if self._memory_stop != "risk":
+            self._memory_stop = reason
 
     def _resolved(self, job: str) -> bool:
         if self._jobs is None:
@@ -65,6 +87,7 @@ class GenerationScheduler:
         for job, (_, seen) in list(self._uncertain.items()):
             if now - seen >= self._ttl or self._resolved(job):
                 del self._uncertain[job]
+        reason, storage_error = self._pause_state()
         held = sum(count for count, _ in self._uncertain.values())
         return {
             "pending_ttl_seconds": self._ttl,
@@ -75,14 +98,16 @@ class GenerationScheduler:
             "reserved_outputs": self._reserved,
             "pending_outputs": len(self._pending) + held,
             "pending_job_ids": sorted({job for job, _ in self._pending.values()}),
-            "paused_reason": self._stop.error_code if self._stop else None,
+            "paused_reason": PAUSES[reason].error_code if reason else None,
+            "pause_storage_error": storage_error,
             **self._cooldown(),
         }
 
     def _check(self, count: int = 0) -> None:
         state = self.status()
-        if self._stop and (count or self._stop is RiskChallengedError):
-            raise self._stop("Paused until operator resolves the account issue and restarts MCP.", details=state)
+        for error in PAUSES.values():
+            if state["paused_reason"] == error.error_code and (count or error is RiskChallengedError):
+                raise error("Paused. Ask the operator to resolve the issue and clear the MCP pause.", details=state)
         if state["retry_after_seconds"]:
             raise RateLimitedError("Respect the upstream cooldown before polling or submitting.", details=state)
         if count > self._limit:
@@ -95,9 +120,9 @@ class GenerationScheduler:
 
     def _observe(self, exc: GFlowError) -> None:
         if isinstance(exc, RiskChallengedError):
-            self._stop = RiskChallengedError
-        elif isinstance(exc, QuotaExceededError) and not self._stop:
-            self._stop = QuotaExceededError
+            self._pause("risk", exc)
+        elif isinstance(exc, QuotaExceededError):
+            self._pause("quota", exc)
         elif isinstance(exc, RateLimitedError) and not isinstance(exc, ProfileLockedError):
             delay = exc.details.get("retry_after_seconds")
             raw = delay if isinstance(delay, int) and delay > 0 else None
@@ -147,13 +172,16 @@ class GenerationScheduler:
             self._pending[mid] = (job_id, self._clock())
 
     async def poll(self, client: FlowClient, ids: list[str]) -> list[MediaItem]:
-        key = tuple(ids)
+        requested = [mid.strip() for mid in ids if mid.strip()]
+        key = tuple(sorted(set(requested)))
         if key not in self._reads:
             task = asyncio.create_task(self._read(client, key))
             self._reads[key] = task
             # Observe exceptions even if every caller disconnects.
             task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
-        return await asyncio.shield(self._reads[key])
+        items = await asyncio.shield(self._reads[key])
+        by_id = {item.id: item for item in items}
+        return [by_id[mid] for mid in requested if mid in by_id]
 
     async def _read(self, client: FlowClient, key: tuple[str, ...]) -> list[MediaItem]:
         try:
