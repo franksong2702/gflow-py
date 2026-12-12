@@ -222,6 +222,8 @@ def register(ctx: ToolContext) -> None:
                 )
             ),
         )
+        if record.get("profile", ctx.resolved_profile) != ctx.resolved_profile:
+            raise ValidationError("Export belongs to another profile.")
         result = {
             **record,
             "idempotent_replay": replayed,

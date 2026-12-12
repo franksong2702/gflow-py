@@ -7,16 +7,17 @@ import base64
 import hashlib
 import math
 import os
+import re
 import tempfile
 import time
 from typing import Any
-from uuid import UUID
 
 from .._proto import build_export_scene_start_req
 from ..exceptions import GFlowError, GenerationError, NotFoundError, RateLimitedError, ValidationError
-from ..media_probe import detect_video_mime, measure_mp4_dimensions
+from ..media_probe import _iter_boxes, detect_video_mime, measure_mp4_dimensions
 from ._errors import structured_tool
 from ._fileroutes import get_exports_dir, prune_expired_exports
+from ._jobs import JOB_RETENTION_SECONDS, _outcome_unknown
 from ._toolctx import ToolContext
 from .server import _params_fingerprint
 
@@ -35,6 +36,10 @@ def public_export(ctx: ToolContext, record: Row) -> Row:
     result = {k: record[k] for k in fields if k in record}
     if record["status"] in ("running", "timed_out"):
         result["retry_after_seconds"] = max(0, math.ceil(record.get("poll_after", 0) - _now()))
+    if record.get("export_filename"):
+        path = get_exports_dir() / record["export_filename"]
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != record["file_size_bytes"]:
+            raise NotFoundError("Managed export missing or changed. Check the original cut before starting again.")
     if record.get("export_filename") and ctx.file_transfer:
         result.update(ctx.file_transfer.download_link_for_export(record["export_filename"]))
     return result
@@ -52,7 +57,18 @@ async def _start(ctx: ToolContext, pid: str, sid: str, key: str, fingerprint: st
                         project_id=pid, scene_id=sid)
             ctx.scheduler.check_mutation()
             await ctx.jobs.claim_export(jid, key, fingerprint, meta)
-            handle = await client._start_scene_export(pid, request)
+            try:
+                handle = await client._start_scene_export(pid, request)
+            except Exception as exc:
+                if isinstance(exc, GFlowError):
+                    exc.details["job_id"] = jid
+                    if exc.next_action == "retry":
+                        exc.next_action, exc.retriable = "reconcile", False
+                    # guard() already retains ambiguous submissions.
+                    if not _outcome_unknown(exc):
+                        ctx.scheduler.track(jid, ["export:" + jid])
+                    raise
+                raise GenerationError("Start outcome unknown. Check the existing export.", retriable=False) from exc
             ctx.scheduler.track(jid, ["export:" + jid])
             return dict(meta, status="running", export_handle=handle, poll_after=_now() + _INTERVAL)
 
@@ -81,21 +97,22 @@ def _save(jid: str, data: bytes) -> Row:
     if detect_video_mime(data) != ("video/mp4", ".mp4"):
         raise GenerationError("Export did not return MP4 content. Check the existing export.")
     dimensions = measure_mp4_dimensions(data)
+    if not dimensions or not any(t == b"mdat" and end > start for t, start, end in _iter_boxes(data, 0, len(data))):
+        raise GenerationError("Incomplete MP4. Check the existing export.")
     prune_expired_exports()
     dest = get_exports_dir() / f"gflow_scene_{jid}.mp4"
-    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
-        try:
+    tmp = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+    try:
+        with tmp:
             tmp.write(data)
-            tmp.close()
-            os.replace(tmp.name, dest)
-        finally:
-            if os.path.exists(tmp.name):
-                os.unlink(tmp.name)
+        os.replace(tmp.name, dest)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
     return dict(
         status="completed", export_handle=None, export_filename=dest.name, saved_path=str(dest),
         sha256=hashlib.sha256(data).hexdigest(), file_size_bytes=len(data),
-        measured_width=dimensions[0] if dimensions else None, measured_height=dimensions[1] if dimensions else None,
-        dimensions_source="measured_mp4" if dimensions else None,
+        measured_width=dimensions[0], measured_height=dimensions[1], dimensions_source="measured_mp4",
     )
 
 
@@ -116,7 +133,8 @@ async def _poll(ctx: ToolContext, record: Row) -> Row:
     if record["status"] not in ("running", "timed_out") or _now() < record["poll_after"]:
         return record
     ctx.scheduler.check_mutation()
-    await ctx.jobs.update_job(jid, {"poll_after": _now() + _INTERVAL})
+    if not await ctx.jobs.update_job(jid, {"poll_after": _now() + _INTERVAL}):
+        raise NotFoundError("Export no longer retained. Check the original job.")
     try:
         update = await _read(ctx, record)
     except RateLimitedError as exc:
@@ -144,7 +162,8 @@ def register_export_step(ctx: ToolContext) -> None:
         A poll never starts a render. Stop on failed or uncertain and check the project.
         """
         key, sid, pid = idempotency_key.strip(), scene_id.strip(), project_id.strip()
-        if not key or not sid or str(UUID(pid)) != pid:
+        valid_project = re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", pid)
+        if not key or not sid or not valid_project:
             raise ValidationError("Provide a full project UUID, scene ID and stable idempotency key.")
         if key in active:
             raise GFlowError("Export is advancing. Wait before checking it again.", next_action="wait")
@@ -165,6 +184,8 @@ async def _step(ctx: ToolContext, pid: str, sid: str, key: str, start: bool) -> 
         record = await _start(ctx, pid, sid, key, fingerprint)
     elif record.get("profile") != ctx.resolved_profile or record.get("params_fingerprint") != fingerprint:
         raise ValidationError("Export key belongs to another profile, project, scene or export mode.")
+    elif time.time() - record["created_at_epoch"] > JOB_RETENTION_SECONDS:
+        raise NotFoundError("Export expired. Check the original job.")
     elif not start:
         record = await _poll(ctx, record)
     return public_export(ctx, record)

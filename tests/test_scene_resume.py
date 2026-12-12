@@ -71,7 +71,8 @@ async def test_restart_poll_only_order_and_trims(studio, tmp_path, monkeypatch):
     with pytest.raises(ToolError):
         await connect("other")()
     monkeypatch.setattr("gflow.mcp._scene_export._now", lambda: 10**10)
-    mp4 = b"\x00\x00\x00\x10ftypisom0000"
+    from test_media_probe import build_mp4
+    mp4 = build_mp4(720, 1280)
     client._rpc.call.return_value = [3, None, None, None, base64.b64encode(mp4).decode()]
     result = await again()
     assert result["status"] == "completed" and result["job_id"] == started["job_id"]
@@ -81,6 +82,10 @@ async def test_restart_poll_only_order_and_trims(studio, tmp_path, monkeypatch):
     assert client._rpc.call.await_count == 2
     client.get_scene.assert_awaited_once()
     assert HANDLE not in (tmp_path / "jobs.json").read_text()
+    (tmp_path / "exports" / result["export_filename"]).unlink()
+    with pytest.raises(ToolError, match="missing or changed"):
+        await again(start=True)
+    assert client._rpc.call.await_count == 2
 
 
 async def test_start_is_claimed_before_dispatch_and_lost_response_stays_blocked(studio, tmp_path):
@@ -92,8 +97,11 @@ async def test_start_is_claimed_before_dispatch_and_lost_response_stays_blocked(
         raise RpcError("lost")
 
     client._rpc.call.side_effect = lost
-    with pytest.raises(ToolError):
-        await connect()(start=True)
+    initial = connect()
+    with pytest.raises(ToolError, match="reconcile"):
+        await initial(start=True)
+    capacity = await initial.server.call_tool("flow_scheduler_status", {})
+    assert capacity.structured_content["pending_outputs"] == 1
     step = connect()
     assert (await step())["status"] == "uncertain"
     assert (await step(start=True))["status"] == "uncertain"
@@ -136,3 +144,43 @@ async def test_simultaneous_polls_only_read_once_and_bad_download_is_not_final(s
     assert any(isinstance(r, ToolError) for r in results)
     assert client._rpc.call.await_count == 2
     assert (await step(start=True))["status"] == "running"
+
+
+async def test_restarted_export_keeps_capacity_until_settled(studio, monkeypatch):
+    client, connect = studio
+    started = await connect()(start=True)
+    again = connect()
+    async def status():
+        return (await again.server.call_tool("flow_scheduler_status", {})).structured_content
+
+    assert (await status())["pending_job_ids"] == [started["job_id"]]
+    monkeypatch.setattr("gflow.mcp._scene_export._now", lambda: 10**10)
+    client._rpc.call.return_value = [5]
+    assert (await again())["status"] == "failed"
+    assert (await status())["pending_outputs"] == 0
+
+
+async def test_export_download_inspect_and_replay_without_render(studio, tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("FFmpeg and FFprobe required for synthetic media")
+
+    clip = tmp_path / "cut.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=8:duration=1",
+                    "-c:v", "mpeg4", str(clip)], check=True, timeout=15)
+    client, connect = studio
+    started = await connect()(start=True)
+    monkeypatch.setattr("gflow.mcp._scene_export._now", lambda: 10**10)
+    client._rpc.call.return_value = [3, None, None, None, "https://example.org/temporary"]
+    client._rpc.download_bytes = AsyncMock(return_value=(clip.read_bytes(), "video/mp4"))
+    done = await connect()()
+    assert done["status"] == "completed" and done["job_id"] == started["job_id"]
+    again = connect()
+    result = await again.server.call_tool("flow_inspect_export", {"job_id": done["job_id"]})
+    assert result.structured_content["decoded"] and result.structured_content["width"] == 96
+    assert result.structured_content["flags"] == []
+    assert (await again(start=True))["sha256"] == done["sha256"]
+    assert client._rpc.call.await_count == 2
+    client._rpc.download_bytes.assert_awaited_once()
+    assert "temporary" not in (tmp_path / "jobs.json").read_text()

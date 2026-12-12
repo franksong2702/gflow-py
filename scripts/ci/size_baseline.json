@@ -6,7 +6,6 @@
   },
   "complex_functions": [
     "src/gflow/_client/media.py::upload_video",
-    "src/gflow/_client/scene.py::export_scene_mp4",
     "src/gflow/_client/video.py::edit_video",
     "src/gflow/_client/video.py::poll_media",
     "src/gflow/_proto/builders.py::build_generate_video_req",

@@ -137,6 +137,16 @@ class JobStore:
         """A shielded submission can outlive the caller that started it."""
         return self._idem_composite(op, key) in self._in_flight
 
+    def outstanding_exports(self, profile: str) -> list[tuple[str, str, float]]:
+        """Pending render capacity survives server restarts, subject to the original TTL."""
+        now = time.time()
+        return [
+            (jid, row["status"], max(0.0, now - row["created_at_epoch"]))
+            for jid, row in self._jobs.items()
+            if row.get("step_export") and row.get("profile") == profile
+            and row.get("status") in ("running", UNCERTAIN_STATUS)
+        ]
+
     def by_operation(self, op: str, key: str) -> dict[str, Any] | None:
         """Resolve an exact operation/key pair, even when other operations share the key."""
         jid = self._idem_index.get(self._idem_composite(op, key))
@@ -303,7 +313,7 @@ class JobStore:
                 "updated_at_epoch": int(time.time()),
             }
             self._prune_and_persist_unlocked()
-            return dict(self._jobs[job_id])
+            return dict(self._jobs[job_id]) if job_id in self._jobs else None
 
     def lookup(
         self,
