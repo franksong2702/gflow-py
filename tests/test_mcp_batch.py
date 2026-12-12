@@ -512,3 +512,156 @@ async def test_budget_no_charge_rejection_and_free_recovery(batch):
     result = await call("resume", steps)
     assert result["budget"]["estimated_committed"] == 0
     assert client.generate_image.await_args.kwargs["max_credits"] == 0
+
+
+async def test_cancel_reopen_keeps_jobs_and_blocks_future_work(batch):
+    client, steps = batch
+    call = endpoint(client)
+    await call("submit", steps)
+    client.poll_media.side_effect = None
+    client.poll_media.return_value = [MediaItem("b", "proj", status="running")]
+    running = await call("resume", steps)
+    stopped = await call("cancel", expected_revision=1)
+    assert stopped["status"] == "cancelled" and stopped["steps"] == running["steps"]
+    again = endpoint(client)
+    assert await again("resume", steps) == stopped
+    assert await again("submit", steps) == stopped
+    with pytest.raises(ToolError, match="revision"):
+        await again("cancel", expected_revision=1, reopen=True)
+    opened = await again("cancel", expected_revision=2, reopen=True)
+    assert opened["status"] == "running" and opened["revision"] == 3
+    client.poll_media.return_value = [MediaItem("b", "proj", media_type="video", video_url="ready")]
+    assert (await again("resume", steps))["current_step"] == "third"
+    client.generate_video.assert_awaited_once()
+    client.generate_image.assert_awaited_once()
+
+
+async def test_cancel_pending_and_profile_pause_are_independent(batch):
+    client, steps = batch
+    call = endpoint(client)
+    await call("submit", steps)
+    await call("cancel", expected_revision=1)
+    assert (await call("resume", steps))["status"] == "cancelled"
+    PauseStore("work").record("risk")
+    await call("cancel", expected_revision=2, reopen=True)
+    with pytest.raises(ToolError, match="RISK_CHALLENGED"):
+        await call("resume", steps)
+    client.generate_video.assert_not_called()
+
+
+VIDEO_ID = "00000000-0000-0000-0000-000000000001"
+
+
+async def test_frame_extend_edit_restart_and_revise(batch):
+    client, _ = batch
+    steps = [
+        dict(step_id="still", op="frame_save", video_media_id=VIDEO_ID, at=1.5),
+        dict(step_id="next", op="extend_video", model="omni", prompt="pan", duration=4,
+             refs=["$still"], video_media_id=VIDEO_ID),
+        dict(step_id="cut", op="edit_video", prompt="rain", video_media_id="$next",
+             start_time_seconds=0, end_time_seconds=4),
+    ]
+    client.get_media = AsyncMock(side_effect=lambda mid: MediaItem(mid, "proj", media_type="video", video_url="ok"))
+    client.save_video_frame = AsyncMock(return_value=MediaItem("still", "proj", media_type="image", image_url="ok"))
+    client.extend_video = AsyncMock(return_value=[MediaItem("clip", "proj", status="running")])
+    client.edit_video = AsyncMock(return_value=[MediaItem("cut", "proj", status="running")])
+    assert (await endpoint(client)("submit", steps))["current_step"] == "next"
+    client.save_video_frame.assert_awaited_once_with("proj", VIDEO_ID, timestamp_seconds=1.5)
+    call = endpoint(client)
+    assert (await call("resume", steps))["current_step"] == "cut"
+    assert client.extend_video.await_args.kwargs["references"] == ["still"]
+    assert client.extend_video.await_args.kwargs["duration_seconds"] == 4
+    assert (await call("resume", steps))["status"] == "completed"
+    assert client.edit_video.await_args.args[1] == "clip"
+    assert client.edit_video.await_args.kwargs["end_time_seconds"] == 4
+    steps[0]["at"] = 2
+    revised = await call("resume", steps, expected_revision=1)
+    assert [r["status"] for r in revised["steps"]] == ["completed", "pending", "pending"]
+
+
+async def test_frame_lost_response_requires_resolution(batch):
+    client, _ = batch
+    steps = [dict(step_id="first", op="frame_save", video_media_id=VIDEO_ID)]
+    client.get_media = AsyncMock(return_value=MediaItem(VIDEO_ID, "proj", media_type="video", video_url="ok"))
+    client.save_video_frame = AsyncMock(side_effect=GenerationError("lost"))
+    call = endpoint(client)
+    with pytest.raises(ToolError, match="lost"):
+        await call("submit", steps, max_credits=0)
+    assert (await endpoint(client)("resume", steps))["status"] == "uncertain"
+    client.get_media.return_value = MediaItem("a", "proj", media_type="image", image_url="ok")
+    assert (await call("resolve", **decision("found", media_ids=["a"])))["status"] == "completed"
+    client.save_video_frame.assert_awaited_once()
+
+
+@pytest.mark.parametrize("source", ["local.mp4", "$first", "$missing", "https://example.org/video"])
+async def test_invalid_video_source_rejects_entire_plan(batch, source):
+    client, steps = batch
+    with pytest.raises(ToolError, match="INVALID_INPUT"):
+        await endpoint(client)("submit", [steps[0], dict(step_id="f", op="frame_save", video_media_id=source)])
+    client.generate_image.assert_not_called()
+
+
+async def test_foreign_video_rejected_before_generation(batch):
+    client, _ = batch
+    client.get_media = AsyncMock(return_value=MediaItem(VIDEO_ID, "other", media_type="video", video_url="ok"))
+    with pytest.raises(ToolError, match="different project"):
+        await endpoint(client)("submit", [dict(step_id="e", op="edit_video", video_media_id=VIDEO_ID, prompt="fog")])
+    client.edit_video.assert_not_called()
+
+
+async def test_capped_edit_uses_current_tier_key(batch):
+    from gflow.types import ModelVariant
+
+    client, _ = batch
+    client.get_media = AsyncMock(return_value=MediaItem(VIDEO_ID, "proj", media_type="video", video_url="ready"))
+    client.list_models = AsyncMock(return_value=[
+        ModelVariant(key=key, family_id="x", family_title="x", kind="video", credits_by_tier={1: cost})
+        for key, cost in [("macaron_cookie_edit", 1), ("macaron_cookie_edit_entry", 5)]
+    ])
+    client.get_credits = AsyncMock(return_value=MagicMock(service_tier=1))
+    with pytest.raises(ToolError, match="budget"):
+        await endpoint(client)("submit", [dict(step_id="e", op="edit_video", video_media_id=VIDEO_ID,
+                                                prompt="fog")], max_credits=2)
+    client.edit_video.assert_not_called()
+
+
+async def test_batch_ids_do_not_resolve_to_local_files(batch, tmp_path, monkeypatch):
+    from gflow._client.media import _MediaMixin
+    from gflow.mcp.tools_batch import _arguments
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / VIDEO_ID).write_bytes(b"local")
+    args = _arguments(dict(op="extend_video", video_media_id=VIDEO_ID, refs=[VIDEO_ID]), [])
+    client, _ = batch
+    assert await _MediaMixin._ensure_video_media_id(client, "proj", args["video_media_id"]) == VIDEO_ID
+    assert await _MediaMixin._ensure_media_id(client, "proj", args["reference_media_ids"][0]) == VIDEO_ID
+    client.upload_image.assert_not_called()
+    client.upload_video.assert_not_called()
+
+
+async def test_restricted_mcp_restart_preserves_cancellation_and_budget(batch):
+    from fastmcp import Client
+
+    client, steps = batch
+    client.close = AsyncMock()
+    quotes(client, 3, 3)
+    args = dict(project_id="proj", batch_key="movie")
+    plan = dict(**args, steps=steps[::2])
+
+    def connect():
+        return Client(create_server(profile="work", client_factory=lambda: client, restricted=True))
+
+    async with connect() as mcp:
+        await mcp.call_tool("flow_batch_submit", dict(**plan, max_credits=6))
+        await mcp.call_tool("flow_batch_cancel", dict(**args, expected_revision=1))
+    async with connect() as mcp:
+        stopped = await mcp.call_tool("flow_batch_resume", plan)
+        assert stopped.structured_content["status"] == "cancelled"
+        assert stopped.structured_content["budget"]["estimated_committed"] == 3
+        await mcp.call_tool("flow_batch_cancel", dict(**args, expected_revision=2, reopen=True))
+        client.generate_image.assert_awaited_once()
+        done = await mcp.call_tool("flow_batch_resume", plan)
+        assert done.structured_content["status"] == "completed"
+        assert done.structured_content["budget"]["estimated_committed"] == 6
+        await mcp.call_tool("flow_batch_resume", plan)
+    assert client.generate_image.await_count == client.list_models.await_count == 2

@@ -145,6 +145,7 @@ def _validate_generation(
     rep: StepReport,
     step: Mapping[str, Any],
     valid_keys: Mapping[str, Collection[str] | None],
+    service_tier: int | None,
 ) -> None:
     op = rep.op
     refs = step.get("refs", step.get("references")) or []
@@ -201,6 +202,7 @@ def _validate_generation(
             aspect_ratio=step.get("aspect") or step.get("aspect_ratio"),
             count=rep.count,
             n_references=n_refs,
+            service_tier=service_tier,
             start_time_seconds=step.get("start_time_seconds"),
             end_time_seconds=step.get("end_time_seconds"),
             valid_keys=valid_keys.get("video"),
@@ -215,6 +217,7 @@ def _check_step(
     seen_ids: set[str],
     has_prev: bool,
     valid_keys: Mapping[str, Collection[str] | None],
+    service_tier: int | None,
     base_dir: Path | None,
 ) -> StepReport:
     if not isinstance(step, dict) or not isinstance(step.get("op"), str):
@@ -238,7 +241,7 @@ def _check_step(
         rep.estimated_credits, rep.cost_basis = 0, "no_generation"
         return rep
     try:
-        _validate_generation(rep, step, valid_keys)
+        _validate_generation(rep, step, valid_keys, service_tier)
     except GFlowError as exc:
         rep.fail(str(exc))
     return rep
@@ -270,7 +273,8 @@ def preflight_steps(
     has_prev = False
     for index, step in enumerate(steps):
         rep = _check_step(
-            index, step, seen_ids=seen_ids, has_prev=has_prev, valid_keys=keys, base_dir=root if check_local_files else None
+            index, step, seen_ids=seen_ids, has_prev=has_prev, valid_keys=keys,
+            service_tier=service_tier, base_dir=root if check_local_files else None
         )
         if rep.ok:
             _price(rep, models, service_tier)

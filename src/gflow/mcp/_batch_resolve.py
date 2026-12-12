@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..exceptions import NotFoundError, ValidationError
-from ._batch import BatchStore, Row
+from ._batch import BatchStore, Row, output_kind
 from ._toolctx import ToolContext
 
 
@@ -34,14 +34,17 @@ async def _verify(ctx: ToolContext, project_id: str, row: Row, ids: list[str], p
         raise ValidationError("Provide distinct, nonempty media IDs.")
     if len(ids) > row["count"] or (len(ids) < row["count"] and not partial):
         raise ValidationError("Output count mismatch. Accept fewer results only with accept_partial=true.")
-    expected = "image" if row["op"] == "generate_image" else "video"
+    await verify_ready(ctx, project_id, output_kind(row["op"]), ids)
+
+
+async def verify_ready(ctx: ToolContext, project_id: str, expected: str, ids: list[str]) -> None:
     unscoped = set()
     for mid in ids:
         # Share the existing risk and cooldown checks without reserving render slots.
         with ctx.scheduler.mutation():
             item = await (await ctx.manager.get()).get_media(mid)
         if item.id != mid or item.media_type != expected:
-            raise ValidationError("Media ID or kind does not match the blocked step.")
+            raise ValidationError("Media ID or kind does not match the expected asset.")
         if not item.project_id:
             unscoped.add(mid)
         elif item.project_id != project_id:
@@ -81,6 +84,8 @@ async def resolve(
     record = store.load()
     if not record:
         raise NotFoundError("No batch for this profile, project and key.")
+    if record.get("cancelled"):
+        raise ValidationError("Reopen the cancelled batch before resolving.")
     row = _blocked(ctx, record, step_id, expected_revision, action)
     job_id = row.get("job_id")
     if action == "found":

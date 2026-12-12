@@ -69,12 +69,29 @@ For example, these three steps animate a generated frame and create a separate p
 - To revise a settled plan, supply edited steps and the current
   `expected_revision` to resume. Only unchanged completed steps are reused.
   A changed input invalidates its dependents. Use `flow_get_media` for fresh links.
-- Both ops accept `prompt`, `model`, `count`, `aspect_ratio` and `refs` (list).
+- To stop future advances use `flow_batch_cancel(project_id, batch_key,
+  expected_revision)`. It preserves the current job, assets and budget. Already
+  submitted work can still finish and cost credits. If an advance is in progress,
+  wait for it to settle and read status. While cancelled, submit and resume
+  only report status. Use `flow_poll_media` with the retained job ID if needed.
+  To continue, use the same cancel tool with `reopen=true` and the latest
+  revision. This only unlocks the batch. Resolve account pauses separately,
+  then resume with the original manifest.
+- Both generation ops accept `prompt`, `model`, `count`, `aspect_ratio` and `refs` (list).
   Images also accept `base_image`, videos accept `start_frame`, `end_frame`,
   `resolution` and `duration`. Video defaults match preflight (fast, 8 seconds).
   References must be media UUIDs or earlier single-output images (`$step_id`
-  or `$prev`). Uploads, local paths, extensions and edits are outside this subset.
-  `GFLOW_MAX_CREDITS` applies per call. Optionally set `max_credits` on the first
+  or `$prev`). Uploads and local paths are excluded.
+- For `frame_save`, `extend_video` and `edit_video`, set `video_media_id` to
+  a UUID or a previous single video such as `$clip`. The server verifies the
+  source against the project before use. Omit `count`. Frame saving accepts
+  `at` in seconds (default 0), produces one reusable image and needs no
+  prompt. If its result is uncertain, inspect project media and resolve it.
+  Extension and editing require a prompt and support model, aspect_ratio,
+  resolution and image refs. Set `model="omni"` and `duration` for Omni
+  extension. Editing defaults to Omni and accepts `start_time_seconds`
+  and `end_time_seconds`.
+- `GFLOW_MAX_CREDITS` applies per call. Optionally set `max_credits` on the first
   `flow_batch_submit` for an immutable cumulative ceiling. The server refreshes
   catalog and tier before each new generation and refuses unknown or excessive
   estimates. Status reports `budget.estimated_committed` and per-attempt entries.

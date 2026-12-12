@@ -10,6 +10,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 ## [Unreleased]
 
 - Optional cumulative estimated credit cap for MCP batches, including retries and revisions (#67).
+- Stop or reopen batches locally and chain video frame saves, extensions and edits (#68).
 
 ## [0.5.0] - 2026-12-12
 
