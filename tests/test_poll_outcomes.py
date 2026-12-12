@@ -6,8 +6,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gflow.client import FlowClient
+from gflow._proto import parse_media_item
 from gflow.exceptions import (
-    AuthError, NotFoundError, QuotaExceededError, RateLimitedError, RiskChallengedError,
+    AuthError, GenerationError, NotFoundError, QuotaExceededError, RateLimitedError, RiskChallengedError,
 )
 from gflow.mcp._jobs import JobStore
 from gflow.mcp.server import create_server
@@ -77,3 +78,25 @@ async def test_mcp_waits_for_all_assets(tmp_path, monkeypatch):
     for expected in ["running", "running", "completed"]:
         result = await poll(media_ids=["a", "b"], wait=False)
         assert result["status"] == expected
+
+
+@pytest.mark.parametrize("hydrate", [False, True])
+async def test_mixed_outcomes_split_completed_and_failed_ids(monkeypatch, hydrate):
+    done = MediaItem("good", "proj", image_url="ready")
+    failed = MediaItem("bad", "proj", status="failed")
+    summary = [done, MediaItem("bad", "proj", status="running") if hydrate else failed]
+    client = _client(monkeypatch, summary, AsyncMock(return_value=failed))
+
+    with pytest.raises(GenerationError) as err:
+        await FlowClient.poll_media(client, ["good", "bad"])
+    assert err.value.details["completed_media_ids"] == ["good"]
+    assert err.value.details["failed_media_ids"] == ["bad"]
+    assert set(err.value.details["settled_media_ids"]) == {"good", "bad"}
+
+
+def test_get_media_image_project_slot():
+    # Sanitized projection of a 2026-12-12 live GET_MEDIA image. Only the first
+    # three field types and outer array layout are retained. No asset data.
+    entry = ["media", "project", "workflow", None, None, [], []]
+    item = parse_media_item(entry)
+    assert item is not None and item.project_id == "project" and item.id == "media"

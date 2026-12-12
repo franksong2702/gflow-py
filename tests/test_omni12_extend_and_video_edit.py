@@ -265,6 +265,7 @@ def test_parse_uploaded_video_scotty_and_live_as29s_payload() -> None:
     ]
     ready = parse_media_item(live_as29s)
     assert ready is not None
+    assert ready.project_id == live_as29s[1]
     assert ready.media_type == "video"
     assert ready.status == "completed"
     assert (ready.width, ready.height) == (1280, 720)

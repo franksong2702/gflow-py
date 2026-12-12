@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from fastmcp.exceptions import ToolError
 
 from ..exceptions import GFlowError, NotFoundError, ValidationError
 from ..preflight import _ref_token, _video_duration
 from ._batch import BatchStore, Row, digest, plan_steps, revise
+from ._batch_resolve import resolve
 from ._errors import structured_tool
 from ._toolctx import ToolContext
 
@@ -48,6 +49,12 @@ def _capture(row: Row, result: Row) -> None:
     if not ids or status not in {"completed", "running", "failed"}:
         status = "uncertain"
     row.update(status=status, job_id=result.get("job_id"), media_ids=ids)
+    if status == "failed":
+        items = result.get("items") or []
+        _record_outcomes(row, {
+            "failed_media_ids": [i["media_id"] for i in items if i.get("status") == "failed"],
+            "completed_media_ids": [i["media_id"] for i in items if i.get("download_url")],
+        })
 
 
 async def _submit(ctx: ToolContext, store: BatchStore, record: Row, row: Row, args: Row) -> None:
@@ -63,6 +70,7 @@ async def _submit(ctx: ToolContext, store: BatchStore, record: Row, row: Row, ar
         job = _lookup(ctx, key)
         if job:
             _capture(row, job)
+            _capture_failure(row, exc)
         else:
             error = json.loads(str(exc))["error"]
             row["status"] = "pending" if error.get("charged") == "no" else "uncertain"
@@ -81,20 +89,48 @@ async def _recover(ctx: ToolContext, store: BatchStore, record: Row, row: Row) -
         _capture(row, job)
         store.save(record)
     if row["status"] == "running":
-        tool = await ctx.mcp.get_tool("flow_poll_media")
-        if tool is None:
-            raise ValidationError("Polling tool unavailable.")
-        # JobStore retention is shorter than checkpoint retention. Only a
-        # missing local job permits fallback, never an upstream read error.
         try:
-            ctx.jobs.lookup(job_id=row["job_id"])
-        except NotFoundError:
-            result = await getattr(tool, "fn")(media_ids=row["media_ids"], wait=False)
-            result = {**result, "job_id": row["job_id"]}
-        else:
-            result = await getattr(tool, "fn")(job_id=row["job_id"], wait=False)
+            result = await _poll_saved(ctx, row)
+        except ToolError as exc:
+            _capture_failure(row, exc)
+            store.save(record)
+            raise
         _capture(row, result)
         store.save(record)
+
+
+def _capture_failure(row: Row, exc: ToolError) -> None:
+    # The SDK raises on failed media instead of returning a failed row.
+    details = json.loads(str(exc))["error"].get("details", {})
+    if set(details.get("settled_media_ids", [])).intersection(row["media_ids"]):
+        _record_outcomes(row, details)
+
+
+def _record_outcomes(row: Row, details: Row) -> None:
+    """A settled output can be a success. Only proven total failure allows retry."""
+    ids = list(dict.fromkeys(row["media_ids"]))
+    failed = [m for m in ids if m in details.get("failed_media_ids", [])]
+    completed = [m for m in ids if m in details.get("completed_media_ids", [])]
+    row.update(
+        failed_media_ids=failed, completed_media_ids=completed,
+        status="failed" if not completed and len(failed) == len(ids) == row["count"] else "uncertain",
+    )
+
+
+async def _poll_saved(ctx: ToolContext, row: Row) -> Row:
+    tool = await ctx.mcp.get_tool("flow_poll_media")
+    if tool is None:
+        raise ValidationError("Polling tool unavailable.")
+    # JobStore retention is shorter than checkpoint retention. Only a
+    # missing local job permits fallback, never an upstream read error.
+    try:
+        ctx.jobs.lookup(job_id=row["job_id"])
+    except NotFoundError:
+        result = await getattr(tool, "fn")(media_ids=row["media_ids"], wait=False)
+        result = {**result, "job_id": row["job_id"]}
+    else:
+        result = await getattr(tool, "fn")(job_id=row["job_id"], wait=False)
+    return result
 
 
 async def _advance(ctx: ToolContext, store: BatchStore, project: str, record: Row, steps: list[Row]) -> Row:
@@ -105,7 +141,9 @@ async def _advance(ctx: ToolContext, store: BatchStore, project: str, record: Ro
         if row["status"] == "pending":
             args = _arguments(steps[i], rows[:i])
             args["project_id"] = project
-            row["idempotency_key"] = "batch_" + digest([store.identity, record["revision"], row["fingerprint"]])
+            row["idempotency_key"] = "batch_" + digest(
+                [store.identity, record["revision"], row["fingerprint"], row.get("attempt", 0)]
+            )
             await _submit(ctx, store, record, row, args)
         elif row["status"] in {"submitting", "running"}:
             await _recover(ctx, store, record, row)
@@ -152,7 +190,29 @@ def register(ctx: ToolContext) -> None:
         project_id: str, batch_key: str, steps: list[dict[str, Any]], expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Resend the manifest to poll a running step or submit one pending step (may spend credits).
-        Use flow_batch_status for a read-only check. Stop on uncertain or failed results.
+        Use flow_batch_status for a read-only check. Use flow_batch_resolve for uncertain or failed steps.
         A changed manifest is rejected without the current expected_revision. Changed steps and their dependents rerun.
         """
         return await run(project_id, batch_key, steps, True, expected_revision)
+
+    @ctx.mcp.tool()
+    @structured_tool
+    async def flow_batch_resolve(
+        project_id: str, batch_key: str, step_id: str, expected_revision: int,
+        action: Literal["found", "missing", "retry"], media_ids: list[str] | None = None,
+        accept_partial: bool = False,
+    ) -> dict[str, Any]:
+        """Resolve the current blocked step without submitting. Check project media first.
+        For uncertain or orphaned submitting steps, use found with verified output IDs
+        (accept_partial=true explicitly accepts fewer), or missing only after confirming
+        no work exists. Use retry only when all outputs failed. Mixed outcomes are uncertain. Missing and retry allow a later
+        flow_batch_resume to spend credits. Always use the latest revision.
+        """
+        store = BatchStore(ctx.resolved_profile, project_id, batch_key)
+        if store.identity in active:
+            raise ValidationError("Batch is advancing. Read flow_batch_status first.")
+        active.add(store.identity)
+        try:
+            return await resolve(ctx, store, project_id, step_id, expected_revision, action, media_ids, accept_partial)
+        finally:
+            active.remove(store.identity)

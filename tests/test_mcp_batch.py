@@ -39,10 +39,10 @@ def batch(tmp_path, monkeypatch):
 def endpoint(client):
     server = create_server(profile="work", client_factory=lambda: client)
 
-    async def call(action, steps=None, **kwargs):
+    async def call(tool_name, steps=None, **kwargs):
         if steps is not None:
             kwargs["steps"] = steps
-        return await (await server.get_tool("flow_batch_" + action)).fn(
+        return await (await server.get_tool("flow_batch_" + tool_name)).fn(
             project_id="proj", batch_key="movie", **kwargs,
         )
 
@@ -112,8 +112,12 @@ async def test_duplicate_during_submit_and_cancelled_waiter(batch):
         await first
     with pytest.raises(ToolError, match="reconcile"):
         await call("resume", steps)
+    with pytest.raises(ToolError, match="in flight"):
+        await call("resolve", **decision("missing"))
     release.set()
     await asyncio.sleep(0)
+    with pytest.raises(ToolError, match="durable job"):
+        await call("resolve", **decision("missing"))
     assert (await call("resume", steps))["current_step"] == "second"
     client.generate_image.assert_awaited_once()
 
@@ -178,3 +182,239 @@ async def test_upstream_not_found_does_not_trigger_second_poll(batch):
     assert client.poll_media.await_count == 2
     assert (await call("status"))["status"] == "running"
     client.generate_image.assert_awaited_once()
+
+
+def decision(action, **kwargs):
+    return dict(step_id="first", expected_revision=1, action=action, **kwargs)
+
+
+async def test_found_verifies_each_output_and_supplies_downstream_reference(batch):
+    client, steps = batch
+    client.generate_image.side_effect = GenerationError("response lost")
+    call = endpoint(client)
+    with pytest.raises(ToolError):
+        await call("submit", steps)
+    client.get_media = AsyncMock(return_value=MediaItem("asset", "proj", media_type="image", image_url="ready"))
+    result = await call("resolve", **decision("found", media_ids=["asset"]))
+    assert result["revision"] == 2 and result["current_step"] == "second"
+    client.generate_video.assert_not_called()
+    await endpoint(client)("resume", steps, expected_revision=2)
+    assert client.generate_video.await_args.kwargs["start_frame"] == "asset"
+    client.generate_image.assert_awaited_once()
+
+
+@pytest.mark.parametrize("item", [
+    MediaItem("asset", "other", media_type="image", image_url="ready"),
+    MediaItem("asset", "proj", media_type="video", video_url="ready"),
+    MediaItem("other", "proj", media_type="image", image_url="ready"),
+    MediaItem("asset", "proj", media_type="image", status="failed"),
+    MediaItem("asset", "proj", media_type="image", status="running"),
+    MediaItem("asset", "proj", media_type="image", thumbnail_url="preview"),
+])
+async def test_found_rejects_wrong_or_unready_media_without_mutating(batch, item):
+    client, steps = batch
+    client.generate_image.side_effect = GenerationError("lost")
+    call = endpoint(client)
+    with pytest.raises(ToolError):
+        await call("submit", steps)
+    before = await call("status")
+    client.get_media = AsyncMock(return_value=item)
+    with pytest.raises(ToolError, match="INVALID_INPUT"):
+        await call("resolve", **decision("found", media_ids=["asset"]))
+    assert await call("status") == before
+
+
+async def test_partial_requires_explicit_consent(batch):
+    client, steps = batch
+    steps = [dict(steps[0], count=2)]
+    call = endpoint(client)
+    assert (await call("submit", steps))["status"] == "uncertain"
+    for ids in [[], ["a"], ["a", "a"], ["a", "b", "c"]]:
+        with pytest.raises(ToolError):
+            await call("resolve", **decision("found", media_ids=ids))
+    client.get_media.assert_not_called()
+    client.get_media = AsyncMock(return_value=MediaItem("a", "proj", media_type="image", image_url="ready"))
+    final = await call("resolve", **decision("found", media_ids=["a"], accept_partial=True))
+    assert final["status"] == "completed" and final["steps"][0]["accepted_partial"]
+    client.generate_image.assert_awaited_once()
+
+
+async def test_missing_releases_capacity_and_uses_fresh_key_once(batch, monkeypatch):
+    monkeypatch.setenv("GFLOW_MCP_MAX_PENDING_OUTPUTS", "1")
+    client, steps = batch
+    call = endpoint(client)
+    client.generate_image.side_effect = [GenerationError("lost"), [MediaItem("new", "proj")]]
+    with pytest.raises(ToolError):
+        await call("submit", steps)
+    original = (await call("status"))["steps"][0]["idempotency_key"]
+    with pytest.raises(ToolError):
+        await call("resolve", **decision("retry"))
+    pending = await call("resolve", **decision("missing"))
+    assert pending["steps"][0]["attempt"] == 1
+    assert pending["status"] == "pending" and pending["revision"] == 2
+    client.generate_image.assert_awaited_once()
+    with pytest.raises(ToolError, match="Stale revision"):
+        await call("resolve", **decision("missing"))
+    with pytest.raises(ToolError, match="Stale revision"):
+        await call("resume", steps, expected_revision=1)
+    result = await call("resume", steps, expected_revision=2)
+    assert result["steps"][0]["idempotency_key"] != original
+    assert result["current_step"] == "second"
+    assert await call("submit", steps) == result
+    assert client.generate_image.await_count == 2
+
+
+async def test_failed_retry_keeps_unrelated_results_and_invalidates_dependents(batch):
+    client, steps = batch
+    call = endpoint(client)
+    for action in ("submit", "resume", "resume"):
+        await call(action, steps)
+    store = BatchStore("work", "proj", "movie")
+    record = store.load()
+    record["steps"][0]["status"] = "failed"
+    store.save(record)
+    with pytest.raises(ToolError):
+        await call("resolve", **decision("missing"))
+    changed = [steps[0], steps[1], dict(steps[2], prompt="unrelated edit")]
+    with pytest.raises(ToolError, match="Resolve"):
+        await call("resume", changed, expected_revision=1)
+    result = await call("resolve", **decision("retry"))
+    assert [row["status"] for row in result["steps"]] == ["pending", "pending", "completed"]
+    assert result["steps"][2] == record["steps"][2]
+    await call("resume", steps)
+    final = await call("resume", steps)
+    assert [r["media_ids"] for r in final["steps"]] == [["a2"], ["b2"], ["c"]]
+    assert client.generate_video.await_args.kwargs["start_frame"] == "a2"
+
+
+@pytest.mark.parametrize("on_submit", [True, False])
+async def test_sdk_terminal_failure_becomes_retryable_by_explicit_resolution(batch, on_submit):
+    client, steps = batch
+    call = endpoint(client)
+    failure = GenerationError("render failed", details={"settled_media_ids": ["a"], "failed_media_ids": ["a"]})
+    client.poll_media.side_effect = [failure] if on_submit else [[MediaItem("a", "proj", status="running")], failure]
+    if not on_submit:
+        await call("submit", steps)
+    with pytest.raises(ToolError):
+        await call("submit" if on_submit else "resume", steps)
+    assert (await call("status"))["status"] == "failed"
+    assert (await call("resume", steps))["status"] == "failed"
+    assert (await call("resolve", **decision("retry")))["status"] == "pending"
+    client.generate_image.assert_awaited_once()
+
+
+async def test_orphaned_submitting_requires_explicit_resolution(batch):
+    from gflow.mcp._batch import plan_steps, revise
+
+    client, steps = batch
+    call = endpoint(client)
+    store = BatchStore("work", "proj", "movie")
+    record = revise(plan_steps(steps), None)
+    record["steps"][0].update(status="submitting", idempotency_key="lost")
+    store.save(record)
+    assert (await call("resolve", **decision("missing")))["revision"] == 2
+    client.generate_image.assert_not_called()
+
+
+async def test_registered_resolve_serializes_with_resume(batch):
+    client, steps = batch
+    server = create_server(profile="work", client_factory=lambda: client, restricted=True)
+    args = dict(project_id="proj", batch_key="movie")
+    client.generate_image.side_effect = GenerationError("unknown")
+    with pytest.raises(ToolError):
+        await server.call_tool("flow_batch_submit", {**args, "steps": steps})
+    start, finish = asyncio.Event(), asyncio.Event()
+
+    async def verify(mid):
+        start.set()
+        await finish.wait()
+        return MediaItem(mid, "proj", media_type="image", image_url="ready")
+
+    client.get_media = AsyncMock(side_effect=verify)
+    params = {**args, **decision("found", media_ids=["a"])}
+    task = asyncio.create_task(server.call_tool("flow_batch_resolve", params))
+    await asyncio.wait_for(start.wait(), 3)
+    try:
+        with pytest.raises(ToolError, match="advancing"):
+            await server.call_tool("flow_batch_resolve", {**args, **decision("missing")})
+        with pytest.raises(ToolError, match="advancing"):
+            await server.call_tool("flow_batch_resume", {**args, "steps": steps})
+    finally:
+        finish.set()
+    result = await task
+    assert result.structured_content["current_step"] == "second"
+    client.generate_image.assert_awaited_once()
+    client.generate_video.assert_not_called()
+
+
+@pytest.mark.parametrize("raised", [True, False])
+@pytest.mark.parametrize("all_failed", [True, False])
+async def test_mixed_results_can_keep_success_without_repaying(batch, raised, all_failed):
+    client, steps = batch
+    steps = [dict(steps[0], count=2)]
+    call = endpoint(client)
+    good = MediaItem("a", "proj", media_type="image", image_url="ready")
+    bad = MediaItem("b", "proj", status="failed")
+    outputs = [MediaItem("a", "proj", status="failed") if all_failed else good, bad]
+    client.generate_image.side_effect = [outputs]
+    if raised:
+        client.poll_media.side_effect = GenerationError("failure", details={
+            "settled_media_ids": ["a", "b"], "failed_media_ids": ["a", "b"] if all_failed else ["b"],
+            "completed_media_ids": [] if all_failed else ["a"],
+        })
+        with pytest.raises(ToolError):
+            await call("submit", steps)
+    else:
+        client.poll_media.side_effect = [outputs]
+        await call("submit", steps)
+    state = await call("status")
+    if all_failed:
+        assert state["status"] == "failed"
+        assert (await call("resolve", **decision("retry")))["status"] == "pending"
+    else:
+        assert state["status"] == "uncertain"
+        assert state["steps"][0]["completed_media_ids"] == ["a"]
+        assert state["steps"][0]["failed_media_ids"] == ["b"]
+        with pytest.raises(ToolError):
+            await call("resolve", **decision("retry"))
+        client.get_media = AsyncMock(return_value=good)
+        await call("resolve", **decision("found", media_ids=["a"], accept_partial=True))
+        assert (await call("resume", steps))["status"] == "completed"
+    client.generate_image.assert_awaited_once()
+
+
+@pytest.mark.parametrize("member", [True, False])
+async def test_missing_project_requires_membership(batch, member):
+    from gflow.types import ProjectContents
+
+    client, steps = batch
+    call = endpoint(client)
+    client.generate_image.side_effect = GenerationError("lost")
+    with pytest.raises(ToolError):
+        await call("submit", [dict(steps[0], count=2)])
+    items = [MediaItem(i, None, media_type="image", image_url="ready") for i in ("a", "b")]
+    client.get_media = AsyncMock(side_effect=items)
+    client.get_project_contents = AsyncMock(return_value=ProjectContents(
+        project_id="proj", media=items if member else items[:1],
+    ))
+    args = decision("found", media_ids=["a", "b"])
+    if member:
+        assert (await call("resolve", **args))["status"] == "completed"
+    else:
+        with pytest.raises(ToolError, match="membership"):
+            await call("resolve", **args)
+        assert (await call("status"))["revision"] == 1
+    client.get_project_contents.assert_awaited_once_with("proj")
+
+
+async def test_found_rejects_another_steps_media_before_network(batch):
+    client, steps = batch
+    call = endpoint(client)
+    steps = [steps[0], steps[2]]
+    await call("submit", steps)
+    client.generate_image.side_effect = GenerationError("lost")
+    with pytest.raises(ToolError):
+        await call("resume", steps)
+    with pytest.raises(ToolError, match="another step"):
+        await call("resolve", step_id="third", expected_revision=1, action="found", media_ids=["a"])
+    client.get_media.assert_not_called()
