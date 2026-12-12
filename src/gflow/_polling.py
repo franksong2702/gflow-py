@@ -5,7 +5,7 @@ DEFAULT_POLL_INTERVAL = 10.0
 
 
 def poll_delays(initial: float = DEFAULT_POLL_INTERVAL) -> Iterator[float]:
-    delay = max(0.0, initial)
+    delay = max(1.0, initial)
     ceiling = max(30.0, delay)
     while True:
         yield delay

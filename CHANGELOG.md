@@ -15,6 +15,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
+- Generation tools stop waiting for polls at 50s including pacing and submission, returning the saved job for later polling. Submission itself can take longer. SDK poll intervals below 1s now start at 1s and back off (#121).
+
 - With recovery disabled, MCP picks up a replacement login file on the next session call without restarting or replaying the failed operation (#119).
 
 ### Added

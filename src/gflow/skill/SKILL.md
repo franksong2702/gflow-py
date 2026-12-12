@@ -28,7 +28,9 @@ identify who resumed a plan. Keep the original batch key across restarts.
 Run one MCP server per `GFLOW_HOME`. Share one HTTP server across clients.
 Default MCP capacity is one pending output. Use count 1 unless the operator
 has explicitly configured more capacity. Allow 30–35 seconds between guarded
-writes in one session and respect polling backoff. Do not speed up retries.
+writes in one session and respect polling backoff. Do not speed up retries. Generation polling stops at 50s including submission.
+Submission can take longer. Use a stable idempotency key from the first call and
+poll by key after a timeout. Empty items with a running job do not justify resubmission.
 
 Use CLI batch `--resume` from the first run and keep its sidecar. Checkpoints
 are scoped to the profile, project and effective inputs. Changing them can

@@ -123,9 +123,9 @@ def register(ctx: ToolContext) -> None:
         - Start + End Frame Interpolation: `start_frame_media_id` + `end_frame_media_id` (`3..10s` on `omni`, `8s` on Veo 3.1)
         - Multi-Reference R2V: `reference_media_ids` (1..3 media IDs)
 
-        Always persists and returns `job_id` before polling. If rendering exceeds `wait_timeout_seconds`
-        (default 25s, max 35s), returns `status='running'` + `job_id` cleanly so client connections
-        never time out; call `flow_poll_media(job_id=...)` to fetch the finished `download_link`.
+        Persists the job before polling. Polling (default 25s, max 35s) stops when the generation
+        call reaches 50s including submission. Submission itself may take longer. For a running
+        job, use `flow_poll_media(job_id=...)` to fetch the finished `download_link`.
         Use `idempotency_key` to reuse an in-flight or retained job with matching parameters.
         """
         if not prompt.strip():

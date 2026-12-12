@@ -386,3 +386,57 @@ async def test_image_wait_backs_off_and_caps(monkeypatch):
     client = SimpleNamespace(_rpc=AsyncMock())
     assert await FlowClient.poll_image_status(client, ["m"], wait=True) == [ready]
     assert [call.args[0] for call in sleep.await_args_list] == [10, 15, 22.5, 30, 30]
+
+
+@pytest.mark.parametrize("initial", [-1, 0, 0.1])
+def test_small_intervals_back_off(initial):
+    from itertools import islice
+    from gflow._polling import poll_delays
+
+    assert list(islice(poll_delays(initial), 3)) == [1, 1.5, 2.25]
+
+
+async def test_slow_submission_returns_durable_job_before_poll(service, monkeypatch):
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr("gflow.mcp.server.time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    async def submit(*args, **kwargs):
+        clock.now += 51
+        return [MediaItem("m", None, status="running")]
+
+    service.client.generate_video.side_effect = submit
+    service.client.poll_media = AsyncMock(return_value=[MediaItem("m", None, video_url="ready")])
+    args = dict(prompt="test", wait=True, idempotency_key="slow")
+    job = await service.call("generate_video", **args)
+    assert job["status"] == "running" and job["items"] == []
+    assert job["media_ids"] == ["m"]
+    assert job["job_id"] == service.jobs.lookup(idempotency_key="slow")["job_id"]
+    service.client.poll_media.assert_not_awaited()
+    assert (await service.call("poll_media", job_id=job["job_id"]))["status"] == "completed"
+    assert (await service.call("generate_video", **args))["idempotent_replay"]
+    service.client.generate_video.assert_awaited_once()
+
+
+async def test_budget_expiry_leaves_shared_read_intact(service, monkeypatch):
+    release = asyncio.Event()
+
+    async def slow_read(*args, **kwargs):
+        await release.wait()
+        return [MediaItem("m", None, video_url="ready")]
+
+    service.client.poll_media = AsyncMock(side_effect=slow_read)
+    monkeypatch.setattr("gflow.mcp.server.GENERATION_RESPONSE_BUDGET_SECONDS", 0.2)
+    job = await service.call("generate_video", prompt="test", wait=True, idempotency_key="key")
+    assert job["status"] == "running" and job["media_ids"] == ["m"]
+    service.client.poll_media.assert_awaited_once()
+    # Release only when the next caller enters the same scheduler read.
+    poll = GenerationScheduler.poll
+
+    async def resume(self, client, ids):
+        release.set()
+        return await poll(self, client, ids)
+
+    monkeypatch.setattr(GenerationScheduler, "poll", resume)
+    assert (await service.call("poll_media", job_id=job["job_id"]))["status"] == "completed"
+    service.client.poll_media.assert_awaited_once()
+    service.client.generate_video.assert_awaited_once()
