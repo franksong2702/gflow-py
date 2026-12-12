@@ -9,6 +9,12 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
+Reliability release for agents: no silent input loss, no double submissions after an
+unknown outcome, and previews never reported as finished results. **Contains breaking
+changes to video inputs**; see *Changed*.
+
 ### Changed
 
 - **Breaking (video): unsupported inputs are now rejected instead of silently dropped** (#47).
@@ -136,6 +142,7 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/franksong2702/gflow-py/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/franksong2702/gflow-py/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/franksong2702/gflow-py/releases/tag/v0.2.0
