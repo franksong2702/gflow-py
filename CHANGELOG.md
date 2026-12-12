@@ -9,6 +9,22 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP: a submission that failed with an unknown outcome (`next_action: "reconcile"` or
+  `charged: "yes"`) no longer frees its `idempotency_key`. Retrying with the same key used to
+  submit the paid request again; it now returns the same `reconcile` error, and
+  `flow_poll_media` reports the job as `"uncertain"`. Use a new key after reconciling (#48).
+- MCP: `flow_poll_media(idempotency_key=...)` matches the key exactly and rejects a key used
+  by several operations, instead of matching by suffix or picking one at random (#37).
+- CLI and batch: `-n 2 -d -o shot.png` keeps every result (`shot.png`, `shot_2.png`, ...)
+  instead of overwriting one file, and `batch --resume` only skips a step whose full
+  output set exists (#38).
+
+### Documentation
+
+- MCP: single-writer limit per `GFLOW_HOME`, and how to check an uncertain submission (#39).
+
 ## [0.2.1] - 2026-12-11
 
 First release published to PyPI (`pip install gflow-py`).

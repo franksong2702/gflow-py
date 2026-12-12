@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from ..exceptions import NotFoundError, ValidationError
+from ..exceptions import ERR_UPSTREAM_ERROR, GFlowError, NotFoundError, ValidationError
 from ..paths import _atomic_write_json, get_home_dir
 
 JOB_RETENTION_SECONDS = 7 * 86400  # 7 days
@@ -24,6 +24,16 @@ STALE_RUNNING_JOB_SECONDS = 2 * 3600  # 2 hours max wall-clock before an unpolle
 MAX_STORED_JOBS = 2000
 
 _IdemKey = tuple[str, str]  # (operation, trimmed idempotency key)
+
+# Status of a record whose submission may have been accepted upstream although the call
+# failed (lost response, timeout after submit, ...). Its idempotency key stays claimed, so
+# a retry with the same key cannot pay for the same work twice.
+UNCERTAIN_STATUS = "uncertain"
+
+
+def _outcome_unknown(exc: GFlowError) -> bool:
+    """True when the error says the work may have been accepted and must be reconciled."""
+    return exc.charged == "yes" or exc.next_action == "reconcile"
 
 
 class JobStore:
@@ -156,6 +166,7 @@ class JobStore:
                             incoming=fingerprint,
                             job_id=jid,
                         )
+                        self._raise_if_uncertain(self._jobs[jid])
                         return dict(self._jobs[jid]), True
                 existing_task = self._in_flight.get(comp_key)
                 if existing_task is not None:
@@ -172,7 +183,12 @@ class JobStore:
 
                 async def _runner() -> dict[str, Any]:
                     try:
-                        created_meta = await submit_fn(job_id)
+                        try:
+                            created_meta = await submit_fn(job_id)
+                        except GFlowError as exc:
+                            if comp_key is not None and _outcome_unknown(exc):
+                                await self._record_uncertain(job_id, op, cleaned_key, fingerprint, comp_key, exc)
+                            raise
                         record: dict[str, Any] = {
                             "job_id": job_id,
                             "op": op,
@@ -207,6 +223,48 @@ class JobStore:
         assert task is not None
         rec = await asyncio.shield(task)
         return dict(rec), False
+
+    async def _record_uncertain(
+        self,
+        job_id: str,
+        op: str,
+        key: str | None,
+        fingerprint: str | None,
+        comp_key: _IdemKey,
+        exc: GFlowError,
+    ) -> None:
+        """Persist a claimed-but-unconfirmed submission under its idempotency key."""
+        record: dict[str, Any] = {
+            "job_id": job_id,
+            "op": op,
+            "idempotency_key": key,
+            "params_fingerprint": fingerprint,
+            "created_at_epoch": int(time.time()),
+            "status": UNCERTAIN_STATUS,
+            "next_action": "reconcile",
+            "error": exc.to_error_payload().get("error", {"message": str(exc)}),
+        }
+        async with self._lock:
+            self._jobs[job_id] = record
+            self._idem_index[comp_key] = job_id
+            self._prune_and_persist_unlocked()
+
+    @staticmethod
+    def _raise_if_uncertain(record: dict[str, Any]) -> None:
+        """Refuse to replay a key whose earlier submission may already have been accepted."""
+        if record.get("status") != UNCERTAIN_STATUS:
+            return
+        raise GFlowError(
+            f"An earlier {record.get('op')!r} submission with idempotency_key "
+            f"{record.get('idempotency_key')!r} has an unknown outcome and may have been charged. "
+            "Check the project's media (flow_project_contents) before submitting again; "
+            "to resubmit, use a new idempotency_key.",
+            error_code=ERR_UPSTREAM_ERROR,
+            retriable=False,
+            charged="maybe",
+            next_action="reconcile",
+            details={"job_id": record.get("job_id"), "previous_error": record.get("error")},
+        )
 
     async def update_job(self, job_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         async with self._lock:
