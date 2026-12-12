@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
 ### Added
 
 - Inspect local generation outcomes, failure and recovery events, observed latency and credit estimates with `gflow --json stats --period week` or `flow_stats`. Reports use existing balance samples and never contact Google (#100, #101, #102).
@@ -250,7 +252,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/franksong2702/gflow-py/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/franksong2702/gflow-py/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/franksong2702/gflow-py/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/franksong2702/gflow-py/compare/v0.3.0...v0.4.0
