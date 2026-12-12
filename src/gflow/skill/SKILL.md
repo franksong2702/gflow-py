@@ -70,6 +70,8 @@ gflow --profile <name> --json batch --resume -P <project_id> ./storyboard_steps.
 
 ### `gflow batch` Manifest Schema (`$step_id` / `$prev` Chaining)
 
+**Choose a mode.** Use `flow_capabilities(kind="video")` or `gflow --json capabilities --kind image` offline. Follow `implemented` limits when they differ from `documented`. If account evidence is needed, request `offline=false` or `--account` once. Check the relevant duration in mixed catalog results. An enabled family alone cannot confirm access or output quality. Avoid test renders for discovery.
+
 **Plan before you spend.** Run `gflow batch plan.json --dry-run` (CLI) or call `flow_preflight(steps=[...])` (MCP) first. It checks every step with the same validators the real run uses, resolves model keys, and prices each step from Flow's model catalog, **without uploading, opening a browser, submitting or spending credits**. Each step reports `ok`, `errors` (with the field and a fix), `warnings` and `estimated_credits` (`cost_basis`: `catalog`, `no_generation`, `price_unknown`, `unknown`). With a budget (`GFLOW_MAX_CREDITS` for the CLI, `max_credits` for MCP), `budget.status` is `within_budget`, `over_budget`, or `unverifiable` when any price is unknown. Fix every error and decide about unknown prices before the real run. Add `--offline` to skip the catalog lookup (costs are then unknown). The CLI exits `2` when the plan has problems.
 
 Each step can declare `"step_id"` and later steps reference `"$<step_id>"` or `"$prev"` in `base_image`, `start_frame`, `end_frame`, `refs`, or `video_media_id`:

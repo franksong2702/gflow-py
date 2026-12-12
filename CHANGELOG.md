@@ -11,6 +11,9 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- `gflow capabilities` and MCP `flow_capabilities` (#56) compare documented generation
+  modes and client validation offline, with an optional read-only account catalog lookup.
+
 - **Preflight planning** (#40, P1): `gflow batch plan.json --dry-run` and the MCP tool
   `flow_preflight(steps=[...])` check every step and price it from Flow's model catalog
   without uploading, opening a browser, submitting or spending credits. Reports per-step
