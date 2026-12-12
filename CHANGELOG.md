@@ -8,6 +8,7 @@ breaking changes; they are always listed under **Changed** with a migration note
 Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
+- `gflow inspect` checks downloaded images and videos offline, reports decode and audio status, and offers representative PNG frames and black/still review flags (#74).
 
 - Optional cumulative estimated credit cap for MCP batches, including retries and revisions (#67).
 - Stop or reopen batches locally and chain video frame saves, extensions and edits (#68).
