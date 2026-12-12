@@ -14,7 +14,8 @@ import json
 import random
 import time
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from ._singleton import server_lease
 from pathlib import Path
 from typing import Any
 
@@ -466,15 +467,21 @@ def create_server(
 
     factory = client_factory or default_client
     manager = _ClientManager(factory, keepalive_interval=effective_keepalive, profile=resolved_profile)
-    jobs = job_store or JobStore()
+    # The packaged entrypoint already holds the lease and passes its store.
+    # Embedded servers using the default store must also protect initial pruning.
+    with server_lease() if job_store is None else nullcontext():
+        jobs = job_store or JobStore()
 
     @asynccontextmanager
     async def lifespan(_server: FastMCP) -> AsyncIterator[dict[str, Any]]:
-        manager.start_background_keepalive()
-        try:
-            yield {"profile": resolved_profile}
-        finally:
-            await manager.close()
+        with server_lease() if job_store is None else nullcontext():
+            if job_store is None:
+                jobs.reload_before_serving()
+            manager.start_background_keepalive()
+            try:
+                yield {"profile": resolved_profile}
+            finally:
+                await manager.close()
 
     mcp = FastMCP(
         name=SERVER_NAME,

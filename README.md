@@ -323,6 +323,8 @@ The image example uses Nano Banana 3. The legacy `pro` image alias selects Nano 
 
 ### Install Agent Skill & Local `stdio` MCP
 
+**One server per `GFLOW_HOME`.** A second HTTP or stdio launcher exits before loading jobs, even with another profile or port. Stop old versions before upgrading. Share one HTTP service across clients. The OS releases the lock on exit, so leave `.mcp-server.lock` in place.
+
 ```bash
 gflow skill install --target all
 gflow mcp install --target antigravity
