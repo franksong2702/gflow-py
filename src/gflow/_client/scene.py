@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 from pathlib import Path
 
 from .._proto import (
@@ -307,6 +308,22 @@ class _SceneMixin(ClientBase):
         )
         return await self.get_scene(pid, scene.id)
 
+    async def _start_scene_export(self, pid: str, request: list[Any]) -> Any:
+        raw = await self._rpc.call(RPC_EXPORT_SCENE_START, request, source_path=f"/project/{pid}")
+        handle = raw[1] if isinstance(raw, list) and len(raw) > 1 else None
+        if not handle:
+            raise GenerationError("Scene export did not return a job handle.")
+        return handle
+
+    async def _poll_scene_export(self, pid: str, handle: Any) -> tuple[Any, str | None]:
+        raw = await self._rpc.call(
+            RPC_EXPORT_SCENE_POLL, jspb_msg({1: handle}), source_path=f"/project/{pid}",
+        )
+        if not isinstance(raw, list) or not raw:
+            return None, None
+        candidate = raw[4] if len(raw) > 4 else None
+        return raw[0], candidate if isinstance(candidate, str) else None
+
     async def export_scene_mp4(
         self,
         project_id: str | None,
@@ -324,30 +341,15 @@ class _SceneMixin(ClientBase):
         if not scene.clips:
             raise ValidationError(f"Scene {scene.id} ({scene.title!r}) has no clips to export.")
 
-        start_raw = await self._rpc.call(
-            RPC_EXPORT_SCENE_START,
-            build_export_scene_start_req(scene.clips),
-            source_path=f"/project/{pid}",
-        )
-        job_handle = start_raw[1] if isinstance(start_raw, list) and len(start_raw) > 1 else None
-        if not job_handle:
-            raise GenerationError(f"Scene export did not return a job handle: {start_raw}")
+        job_handle = await self._start_scene_export(pid, build_export_scene_start_req(scene.clips))
 
         deadline = time.monotonic() + timeout
         mp4_url: str | None = None
         while time.monotonic() < deadline:
             await asyncio.sleep(3.0)
-            poll_raw = await self._rpc.call(
-                RPC_EXPORT_SCENE_POLL,
-                jspb_msg({1: job_handle}),
-                source_path=f"/project/{pid}",
-            )
-            if not isinstance(poll_raw, list):
-                continue
-            state_code = poll_raw[0] if len(poll_raw) > 0 else None
+            state_code, candidate = await self._poll_scene_export(pid, job_handle)
             # Per `TOa` / `Mwb` (`js_5.js`), `f.wf()` (`_.Mu(this, 1)` -> `poll_raw[0]`) == 3 indicates done,
             # and `_.$y(f, 5)` -> `poll_raw[4]` carries the base64 MP4 bytes (or signed URL).
-            candidate = poll_raw[4] if len(poll_raw) > 4 else None
             if (state_code == 3 or state_code is None) and isinstance(candidate, str) and candidate:
                 if candidate.startswith("http"):
                     mp4_url = candidate
@@ -366,7 +368,7 @@ class _SceneMixin(ClientBase):
                 dest.write_bytes(mp4_bytes)
                 return f"file://{dest}", dest
             if state_code in (4, 5, 7):
-                raise GenerationError(f"Scene MP4 export failed (state={state_code}): {poll_raw}")
+                raise GenerationError(f"Scene MP4 export failed (state={state_code}).")
 
         if not mp4_url:
             raise GenerationError(f"Timed out after {timeout:.0f}s exporting scene {scene.id}.")

@@ -137,6 +137,27 @@ class JobStore:
         """A shielded submission can outlive the caller that started it."""
         return self._idem_composite(op, key) in self._in_flight
 
+    def by_operation(self, op: str, key: str) -> dict[str, Any] | None:
+        """Resolve an exact operation/key pair, even when other operations share the key."""
+        jid = self._idem_index.get(self._idem_composite(op, key))
+        return self.lookup(job_id=jid) if jid else None
+
+    async def claim_export(self, jid: str, key: str, fingerprint: str, metadata: dict[str, Any]) -> None:
+        """Inside submit_or_reuse, durably claim the key just before the render RPC."""
+        async with self._lock:
+            comp = self._idem_composite("scene_export", key)
+            if self._in_flight.get(comp) is not asyncio.current_task() or comp in self._idem_index:
+                raise ValidationError("Export key is not owned by this submission.")
+            self._jobs[jid] = {
+                **metadata, "op": "scene_export", "job_id": jid, "idempotency_key": key,
+                "params_fingerprint": fingerprint, "created_at_epoch": int(time.time()),
+                "status": UNCERTAIN_STATUS, "next_action": "reconcile",
+            }
+            self._idem_index[comp] = jid
+            self._prune_and_persist_unlocked()
+            if jid not in self._jobs:
+                raise ValidationError("Cannot retain export claim. Check job storage.")
+
     async def submit_or_reuse(
         self,
         *,
@@ -190,7 +211,7 @@ class JobStore:
                         try:
                             created_meta = await submit_fn(job_id)
                         except GFlowError as exc:
-                            if _outcome_unknown(exc):
+                            if _outcome_unknown(exc) and job_id not in self._jobs:
                                 exc.details["job_id"] = job_id
                                 await self._record_uncertain(job_id, op, cleaned_key, fingerprint, comp_key, exc)
                             raise
