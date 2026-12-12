@@ -212,3 +212,19 @@ def test_first_report_waits_for_schema_without_delaying_risk_event(monkeypatch):
     finally:
         release.set()
         timer.join()
+
+
+def test_cli_final_observation_survives_slow_commit_before_exit(monkeypatch):
+    writer = stats._writer(get_profile_dir("shared") / "stats.sqlite3")
+    stats.workflow("shared", "run", "cli", "started", start=True)
+    commit = writer._commit
+
+    def slow(write):
+        time.sleep(0.15)
+        commit(write)
+
+    monkeypatch.setattr(writer, "_commit", slow)
+    stats.workflow("shared", "run", "cli", "stopped")
+    # A separate reader cannot wait on this process's daemon queue after CLI exit.
+    with closing(sqlite3.connect(writer.path)) as db:
+        assert db.execute("SELECT state FROM workflows").fetchone() == ("stopped",)

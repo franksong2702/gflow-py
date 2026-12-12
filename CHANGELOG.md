@@ -17,7 +17,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
-- Give the first local stats report a bounded wait for database initialization without delaying submissions.
+- Allow the first report to wait briefly for initialization and the CLI to flush its final batch observation before exit.
 
 - Bound RPC and upload authentication retries, honor bootstrap throttling and defer background renewal during active session work (#111, #112).
 

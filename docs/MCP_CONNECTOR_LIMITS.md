@@ -441,7 +441,9 @@ and the latest 20 attempt summaries and 20 non-balance events.
 
 Writes use a bounded FIFO for each profile in each process and SQLite WAL across
 processes. Generation waits up to 40 ms for the queued write, synchronous events
-up to 5 ms. A worker can continue waiting on a database lock (2 s busy timeout).
+up to 5 ms. The CLI waits up to one second for the final batch observation
+after the command returns or stops. A report can wait up to one second for the
+first local commit and up to 50 ms for later writes. A worker can continue waiting on a database lock (2 s busy timeout).
 A full queue (256 entries), persistent locks or storage errors can lose writes.
 Pending work can also be lost if the process exits.
 

@@ -228,7 +228,10 @@ def workflow(
             (key, at, source, state, start, resolution, reused, revision),
         )
 
-    _submit(profile, insert)
+    # A CLI process can exit immediately after its terminal observation.
+    # Let that final queued write finish without blocking the submission path.
+    terminal = source == "cli" and state in {"returned", "stopped"}
+    _submit(profile, insert, wait=1.0 if terminal else 0.04)
 
 
 def _workflows(rows: list[Row]) -> Row:
