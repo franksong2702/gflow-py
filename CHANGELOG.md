@@ -37,6 +37,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 - Polling: auth, quota, rate-limit and risk errors from the per-item detail request stop
   the poll immediately instead of being reported as "running"; each ID is fetched at most
   once per poll round (#45).
+- Polling: a transient network error or 5xx on the per-item detail request no longer aborts
+  a wait; the item counts as not ready that round. Stop signals still propagate.
+- Outcome-unknown submission errors now include `details.rpc_id` and `details.cause_message`
+  for reconciling and debugging.
 - MCP: a submission that failed with an unknown outcome (`next_action: "reconcile"` or
   `charged: "yes"`) no longer frees its `idempotency_key`. Retrying with the same key used to
   submit the paid request again; it now returns the same `reconcile` error, and

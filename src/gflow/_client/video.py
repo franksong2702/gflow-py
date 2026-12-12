@@ -20,11 +20,13 @@ from .._proto import (
 )
 
 from ..exceptions import (
+    ERR_UPSTREAM_ERROR,
     GenerationError,
     NotFoundError,
     QuotaExceededError,
     RateLimitedError,
     RiskChallengedError,
+    RpcError,
     ValidationError,
 )
 from ..types import (
@@ -422,6 +424,24 @@ class _VideoMixin(ClientBase):
             return items if items else [MediaItem(id=mid, project_id=pid, media_type="pending", status="running") for mid in media_ids]
         return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
 
+    async def _poll_detail(self, mid: str, current: MediaItem | None) -> MediaItem:
+        """One detail fetch for a not-yet-ready item during a poll round.
+
+        A missing record (not indexed yet) or a transient upstream failure (network error, 5xx)
+        counts as "not ready this round", so the next round tries again. Stop signals
+        (auth, quota, rate limit, risk) and every other error reach the caller immediately.
+        """
+        try:
+            return await self.get_media(mid)
+        except NotFoundError:
+            pass
+        except RpcError as exc:
+            if not (exc.retriable and exc.error_code == ERR_UPSTREAM_ERROR):
+                raise
+        if current is not None:
+            return current
+        return MediaItem(id=mid, project_id=None, media_type="pending", status="running")
+
     async def poll_media(
         self,
         media_ids: list[str],
@@ -445,12 +465,7 @@ class _VideoMixin(ClientBase):
             for mid in dict.fromkeys(ids):
                 it = by_id.get(mid)
                 if it is None or (it.status != "failed" and not it.download_url):
-                    try:
-                        it = await self.get_media(mid)
-                    except NotFoundError:
-                        # Newly submitted media may not be indexed yet. Other errors must reach the caller.
-                        if it is None:
-                            it = MediaItem(id=mid, project_id=None, media_type="pending", status="running")
+                    it = await self._poll_detail(mid, it)
 
                 if it.status == "failed":
                     err_txt = it.error_message or "upstream failure"
