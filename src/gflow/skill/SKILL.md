@@ -154,6 +154,13 @@ gflow scene reorder <scene_id> --from-index 2 --to-index 1
 gflow scene export <scene_id> -o ./final_cut.mp4
 ```
 
+For a completed MCP Scene Builder export, pass its returned `job_id` to
+`flow_inspect_export` for local decode, dimensions, duration, audio and black/still
+frame flags. Treat the flags as review cues and preserve the original export.
+The check spends zero credits. If the server no longer has a verified copy, ask
+the operator to decide how to recover it. For local PNG previews, download the
+export and run `gflow inspect ./final_cut.mp4 --frames-dir ./review`.
+
 ## 5. Remote HTTP MCP Production Semantics (`gflow-mcp --transport http`)
 
 When driving `gflow-mcp` from a remote VM or `claude.ai` custom connector:

@@ -211,6 +211,22 @@ before restarting in that case.
   - `"file_transfer_active": true`
   - `"download_link_ttl_seconds": 86400`
 
+### Offline checks for scene exports
+
+Call `flow_inspect_export(job_id=...)` with the ID of a completed Scene Builder
+export. The server requires a retained job with the server profile recorded and
+an unexpired managed MP4 whose size and SHA-256 match that job. Exports created
+before profile recording are ineligible. The check runs locally, independently
+of any download link, and spends zero credits. It returns decode status, dimensions,
+duration, audio presence, and sample indexes with `black_sample` and `still_samples`
+review flags. Use `gflow inspect --frames-dir` on a downloaded copy to save PNG previews.
+
+The MCP host needs FFmpeg and FFprobe 5.1+ and filesystem support for safe
+directory-relative opens (macOS/Linux). The limit is 512 MiB per export and one
+inspection at a time per server. If the tool is busy, retry the inspection after
+the current one finishes. Missing, expired or altered files require a separate
+operator decision about recovery.
+
 ### Authentication & Byte-Exact Integrity Verification
 - **Authentication**: Capability-URL authentication via **HMAC-SHA256 signature** embedded in `/files/dl/{token}?download=1`. **No `Authorization` header, cookie, or Google login is needed** — any remote VM can fetch directly with `curl -fsSL "<download_link>" -o out.mp4` or `httpx.get(download_link)`.
 - **Link Validity (TTL)**: **`86,400` seconds (24 hours)** by default (configurable via `GFLOW_MCP_DOWNLOAD_TTL_SECONDS`, minimum `60s`). Every response includes exact ISO-8601 expiration in `download_expires_at`.

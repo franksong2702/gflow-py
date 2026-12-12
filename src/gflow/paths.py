@@ -17,10 +17,12 @@ STORAGE_ENV = "GFLOW_STORAGE_STATE"
 _PROFILE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
 
-def get_home_dir() -> Path:
+def get_home_dir(*, create: bool = True) -> Path:
     """Return the root data directory (`$GFLOW_HOME` or `~/.gflow`)."""
     override = os.environ.get(HOME_ENV, "").strip()
     base = Path(override).expanduser() if override else (Path.home() / ".gflow")
+    if not create:
+        return base
     base.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(base, 0o700)
