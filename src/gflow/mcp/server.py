@@ -61,7 +61,8 @@ MAX_URL_FETCH_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MiB (`20,971,520` bytes) exac
 MAX_INLINE_VIDEO_BYTES = 15 * 1024 * 1024  # 15 MiB decoded bytes for inline JSON-RPC video base64
 MAX_URL_FETCH_VIDEO_BYTES = MAX_VIDEO_UPLOAD_BYTES  # 100 MiB (`104,857,600` bytes) exact Google Flow video cap
 DEFAULT_SOFT_WAIT_SECONDS = 25.0
-MAX_SOFT_WAIT_SECONDS = 35.0  # Stay safely under 45s remote client HTTP timeout
+MAX_SOFT_WAIT_SECONDS = 35.0
+GENERATION_RESPONSE_BUDGET_SECONDS = 50.0  # Leave headroom for 60s connectors.
 
 _FILE_PATH_DISABLED = (
     "file_path is disabled on the remote HTTP transport; use image_base64 or flow_create_upload_link."
@@ -127,7 +128,7 @@ SERVER_INSTRUCTIONS = (
     "while the job is in flight or retained (7 days, up to 2,000 jobs). Poll `flow_poll_media(job_id=...)`. "
     "Check `flow_scheduler_status` locally before submitting more work. Respect retry_after_seconds. "
     "On risk or quota stops, ask the operator for help. Never resubmit a job after a poll error. "
-    "Generation soft-wait covers polling only (default 25s, max 35s). If the response was lost, poll by key "
+    "Generation polling (default 25s, max 35s) also stops after 50s including submission. Submission itself can take longer. If the response was lost, poll by key "
     "and check project media or exports before resubmitting. Missing records can mean duplicate charges on retry.\n"
     "4. Background rotation and reactive recovery are independent opt-ins, both off by default. "
     "On AUTH_EXPIRED stop and ask the operator to run gflow login. "
@@ -558,6 +559,23 @@ def create_server(
             active = None
         return {**params, "project_id": active}
 
+    async def _generation_poll(
+        client: FlowClient, record: dict[str, Any], wait: bool, timeout: float, deadline: float,
+    ) -> tuple[str, list[MediaItem]]:
+        # Only bound the waiter. The job is durable and scheduler.poll shields shared reads.
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            budget = asyncio.timeout(remaining)
+            try:
+                async with budget:
+                    return await _poll_soft(
+                        client, record["media_ids"], wait=wait, wait_timeout_seconds=timeout,
+                    )
+            except TimeoutError:
+                if not budget.expired():
+                    raise
+        return record["status"], []
+
     async def _run_media_generation_job(
         *,
         op: str,
@@ -567,6 +585,7 @@ def create_server(
         submit_coro_fn: Callable[[FlowClient], Any],
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        deadline = time.monotonic() + GENERATION_RESPONSE_BUDGET_SECONDS
         client = await manager.get()
 
         async def _submit(_job_id: str) -> dict[str, Any]:
@@ -592,9 +611,7 @@ def create_server(
             event(resolved_profile, "job_reused")
         media_ids: list[str] = list(record.get("media_ids") or [])
         try:
-            status, items = await _poll_soft(
-                client, media_ids, wait=wait, wait_timeout_seconds=wait_timeout_seconds,
-            )
+            status, items = await _generation_poll(client, record, wait, wait_timeout_seconds, deadline)
         except GFlowError as exc:
             # The submission is durable. Only the subsequent poll may be retried.
             action = _post_submit_action(exc)
@@ -608,7 +625,8 @@ def create_server(
                     "resume_tool": "flow_poll_media", "resubmit": False,
                 },
             ) from exc
-        await jobs.update_job(record["job_id"], {"status": status})
+        if items or status != record["status"]:
+            await jobs.update_job(record["job_id"], {"status": status})
         return {
             "job_id": record["job_id"],
             "status": status,
