@@ -4,15 +4,17 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from fastmcp.exceptions import ToolError
 
 from gflow._recaptcha import _parse_mutation_response
 from gflow.client import FlowClient
 from gflow.exceptions import (
-    ProfileLockedError, QuotaExceededError, RateLimitedError, RiskChallengedError, ValidationError,
+    AuthError, GenerationError, ProfileLockedError, QuotaExceededError, RateLimitedError, RiskChallengedError, ValidationError,
 )
-from gflow.mcp._jobs import JobStore, STALE_RUNNING_JOB_SECONDS
+from gflow.mcp._filelink import FileLinkSigner, FileTransferConfig
+from gflow.mcp._jobs import JobStore
 from gflow.mcp._ratelimit import GenerationRateLimiter
 from gflow.mcp._scheduler import GenerationScheduler
 from gflow.mcp.server import create_server
@@ -69,7 +71,7 @@ async def test_one_read_survives_lost_waiter_and_partial_results(local):
     assert len(await second) == 2
     assert client.poll_media.await_count == 1
     assert scheduler.status()["pending_outputs"] == 2
-    clock.now += STALE_RUNNING_JOB_SECONDS
+    clock.now += 1800
     assert scheduler.status()["pending_outputs"] == 0
 
 
@@ -157,7 +159,8 @@ async def test_mcp_replay_and_poll_after_capacity_rejection(tmp_path, monkeypatc
     with pytest.raises(ToolError) as err:
         await generate(prompt="another", wait=False)
     error = json.loads(str(err.value))["error"]
-    assert error["next_action"] == "reconcile" and not error["retriable"]
+    assert error["next_action"] == "retry_after" and error["retriable"]
+    assert error["details"]["retry_after_seconds"] == 30
     assert error["details"]["job_id"] in (await status())["pending_job_ids"]
     assert (await status())["retry_after_seconds"] > 0
 
@@ -167,3 +170,129 @@ async def test_optional_catalog_never_swallows_stop(signal):
     client = SimpleNamespace(_cached_model_keys=None, list_models=AsyncMock(side_effect=signal("stop")))
     with pytest.raises(signal):
         await FlowClient._get_valid_model_keys(client, "video")
+
+
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    monkeypatch.setenv("GFLOW_MCP_MAX_PENDING_OUTPUTS", "2")
+    jobs = JobStore(tmp_path / "jobs.json")
+    client = MagicMock()
+    client.generate_video = AsyncMock(return_value=[MediaItem("m", None, status="running")])
+    ft = FileTransferConfig(signer=FileLinkSigner(b"x" * 32), base_url="https://example.test")
+    server = create_server(client_factory=lambda: client, job_store=jobs, file_transfer=ft)
+
+    async def call(name, **kwargs):
+        return await (await server.get_tool("flow_" + name)).fn(**kwargs)
+
+    return SimpleNamespace(call=call, client=client, jobs=jobs, ft=ft, server=server)
+
+
+@pytest.mark.parametrize("signal,action", [
+    (AuthError, "reauth"), (QuotaExceededError, "wait"), (RiskChallengedError, "wait"),
+    (RateLimitedError, "retry_after"),
+])
+async def test_post_submit_recovery(service, signal, action):
+    service.client.poll_media = AsyncMock(side_effect=signal("stop", details={"retry_after_seconds": 45}))
+    with pytest.raises(ToolError) as err:
+        await service.call("generate_video", prompt="test", wait=False, idempotency_key="key")
+    error = json.loads(str(err.value))["error"]
+    assert error["next_action"] == action
+    assert "Do not resubmit" in error["message"]
+    assert error["details"]["resume_tool"] == "flow_poll_media"
+    assert error["details"]["resubmit"] is False
+    assert error["details"]["job_id"] == service.jobs.lookup(idempotency_key="key")["job_id"]
+    assert error["details"]["retry_after_seconds"] == 45
+    service.client.generate_video.assert_awaited_once()
+
+
+async def test_mutation_risk_stops_export_edits_and_preissued_link(service):
+    url = service.ft.create_upload_link("project")["upload_url"]
+    service.client.create_project = AsyncMock(side_effect=RiskChallengedError("stop"))
+    with pytest.raises(ToolError, match="RISK_CHALLENGED"):
+        await service.call("project_create")
+    for name, args in [
+        ("scene_export_mp4", {"scene_id": "s"}),
+        ("scene_create", {}), ("scene_rename", {"scene_id": "s", "new_title": "title"}),
+        ("project_delete", {"project_id": "p", "confirm": True}),
+        ("save_video_frame", {"video_media_id": "v"}),
+        ("create_upload_link", {}), ("upload_image", {"image_base64": "a"}),
+        ("generate_video", {"prompt": "test"}),
+    ]:
+        with pytest.raises(ToolError, match="RISK_CHALLENGED"):
+            await service.call(name, **args)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=service.server.http_app())) as client:
+        response = await client.put(url, content=b"\x89PNG\r\n\x1a\nFAKEPNG", headers={"Content-Type": "image/png"})
+    assert response.status_code == 403
+    assert "RISK_CHALLENGED" in response.text
+    service.client.upload_image.assert_not_called()
+    service.client.export_scene_mp4.assert_not_called()
+    service.client.generate_video.assert_not_called()
+    assert (await service.call("scheduler_status"))["paused_reason"] == "RISK_CHALLENGED"
+
+
+async def test_export_reserves_one_and_quota_allows_non_render_writes(service):
+    async def export(*args, **kwargs):
+        assert (await service.call("scheduler_status"))["reserved_outputs"] == 1
+        raise QuotaExceededError("empty")
+
+    service.client.export_scene_mp4 = AsyncMock(side_effect=export)
+    with pytest.raises(ToolError, match="QUOTA_EXCEEDED"):
+        await service.call("scene_export_mp4", scene_id="s")
+    with pytest.raises(ToolError, match="QUOTA_EXCEEDED"):
+        await service.call("generate_video", prompt="test")
+    service.client.rename_project = AsyncMock(return_value=SimpleNamespace(to_dict=lambda: {"title": "new"}))
+    assert await service.call("project_rename", project_id="p", new_title="new") == {"title": "new"}
+
+
+@pytest.mark.parametrize("key", [None, "key"])
+async def test_unknown_submission_holds_full_count_until_resolved(service, key):
+    service.client.generate_video.side_effect = GenerationError("unknown")
+    with pytest.raises(ToolError) as err:
+        await service.call("generate_video", prompt="test", count=2, idempotency_key=key)
+    jid = json.loads(str(err.value))["error"]["details"]["job_id"]
+    assert (await service.call("poll_media", job_id=jid))["status"] == "uncertain"
+    state = await service.call("scheduler_status")
+    assert state["uncertain_job_ids"] == [jid]
+    assert state["pending_outputs"] == state["uncertain_outputs"] == 2
+    with pytest.raises(ToolError, match="RATE_LIMITED"):
+        await service.call("generate_video", prompt="another")
+    service.client.generate_video.assert_awaited_once()
+    await service.jobs.update_job(jid, {"status": "completed"})
+    assert (await service.call("scheduler_status"))["pending_outputs"] == 0
+
+
+async def test_independent_ttl_releases_missing_and_unknown(monkeypatch):
+    monkeypatch.setenv("GFLOW_MCP_PENDING_TTL_SECONDS", "1200")
+    now = 0
+    scheduler = GenerationScheduler(GenerationRateLimiter(capacity=0), clock=lambda: now)
+    scheduler.track("known", ["m"])
+    with pytest.raises(GenerationError):
+        async with scheduler.guard("video", 2, job_id="lost"):
+            raise GenerationError("unknown")
+    now = 1199
+    assert scheduler.status()["pending_outputs"] == 3
+    now += 1
+    assert scheduler.status()["pending_outputs"] == 0
+
+
+async def test_long_hint_limits_sleep_without_early_request(local):
+    scheduler, clock = local
+    with pytest.raises(RateLimitedError) as err:
+        with scheduler.mutation():
+            raise RateLimitedError.from_http("rpc", "86400")
+    assert err.value.details["retry_after_seconds"] == 900
+    assert err.value.details["upstream_retry_after_seconds"] == 86400
+    clock.now += 900
+    client = SimpleNamespace(poll_media=AsyncMock(return_value=[]))
+    with pytest.raises(RateLimitedError):
+        await scheduler.poll(client, ["m"])
+    client.poll_media.assert_not_awaited()
+    assert scheduler.status()["cooldown_remaining_seconds"] == 85500
+    clock.now = 86399
+    with pytest.raises(RateLimitedError):
+        scheduler.check_mutation()
+    assert scheduler.status()["retry_after_seconds"] == 1
+    clock.now += 1
+    await scheduler.poll(client, ["m"])
+    client.poll_media.assert_awaited_once()

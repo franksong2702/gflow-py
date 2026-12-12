@@ -19,6 +19,7 @@ def register(ctx: ToolContext) -> None:
     """Register this group's tools on ``ctx.mcp`` (called from ``create_server``)."""
     mcp = ctx.mcp
     manager = ctx.manager
+    scheduler = ctx.scheduler
     jobs = ctx.jobs
     file_transfer = ctx.file_transfer
     _poll_soft = ctx.poll_soft
@@ -54,12 +55,13 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Create a new Scene Builder timeline, optionally pre-populated with `workflow_id` or `media_id` clips."""
         client = await manager.get()
-        scene = await client.create_scene(
-            project_id,
-            title=title,
-            aspect_ratio=aspect_ratio,
-            clip_ids=clip_ids,
-        )
+        with scheduler.mutation():
+            scene = await client.create_scene(
+                project_id,
+                title=title,
+                aspect_ratio=aspect_ratio,
+                clip_ids=clip_ids,
+            )
         return scene.to_dict()
 
     @mcp.tool()
@@ -73,7 +75,8 @@ def register(ctx: ToolContext) -> None:
         if not new_title.strip():
             raise ValidationError("new_title must not be empty.")
         client = await manager.get()
-        scene = await client.rename_scene(project_id, scene_id, new_title)
+        with scheduler.mutation():
+            scene = await client.rename_scene(project_id, scene_id, new_title)
         return scene.to_dict()
 
     @mcp.tool()
@@ -90,14 +93,15 @@ def register(ctx: ToolContext) -> None:
         if not clip_ids:
             raise ValidationError("clip_ids must not be empty.")
         client = await manager.get()
-        scene = await client.add_scene_clips(
-            project_id,
-            scene_id,
-            clip_ids,
-            position=position,
-            start_time_seconds=start_time_seconds,
-            end_time_seconds=end_time_seconds,
-        )
+        with scheduler.mutation():
+            scene = await client.add_scene_clips(
+                project_id,
+                scene_id,
+                clip_ids,
+                position=position,
+                start_time_seconds=start_time_seconds,
+                end_time_seconds=end_time_seconds,
+            )
         return scene.to_dict()
 
     @mcp.tool()
@@ -110,7 +114,8 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Move a clip from 0-based `from_index` to `to_index` in a Scene Builder timeline."""
         client = await manager.get()
-        scene = await client.reorder_scene_clip(project_id, scene_id, from_index, to_index)
+        with scheduler.mutation():
+            scene = await client.reorder_scene_clip(project_id, scene_id, from_index, to_index)
         return scene.to_dict()
 
     @mcp.tool()
@@ -124,13 +129,14 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Adjust in/out trim timestamps (`start_time_seconds` / `end_time_seconds`) of clip `clip_index`."""
         client = await manager.get()
-        scene = await client.trim_scene_clip(
-            project_id,
-            scene_id,
-            clip_index,
-            start_time_seconds=start_time_seconds,
-            end_time_seconds=end_time_seconds,
-        )
+        with scheduler.mutation():
+            scene = await client.trim_scene_clip(
+                project_id,
+                scene_id,
+                clip_index,
+                start_time_seconds=start_time_seconds,
+                end_time_seconds=end_time_seconds,
+            )
         return scene.to_dict()
 
     @mcp.tool()
@@ -142,7 +148,8 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Remove the clip at 0-based `clip_index` from a Scene Builder timeline."""
         client = await manager.get()
-        scene = await client.remove_scene_clip(project_id, scene_id, clip_index)
+        with scheduler.mutation():
+            scene = await client.remove_scene_clip(project_id, scene_id, clip_index)
         return scene.to_dict()
 
     @mcp.tool()
@@ -169,11 +176,12 @@ def register(ctx: ToolContext) -> None:
             ts = int(time.time())
             export_fname = f"gflow_scene_{scene_id.strip()[:8]}_{ts}_{jid[-6:]}.mp4"
             managed_copy = get_exports_dir() / export_fname
-            upstream_url, saved = await client.export_scene_mp4(
-                project_id,
-                scene_id,
-                output_path=managed_copy,
-            )
+            async with scheduler.guard("flow_scene_export_mp4", job_id=jid):
+                upstream_url, saved = await client.export_scene_mp4(
+                    project_id,
+                    scene_id,
+                    output_path=managed_copy,
+                )
             assert saved is not None
             if output_path is not None:
                 custom_dest = Path(output_path).expanduser()

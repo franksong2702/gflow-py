@@ -22,13 +22,14 @@ from starlette.responses import (
 )
 
 from ..client import ALLOWED_VIDEO_MIMES, MAX_VIDEO_UPLOAD_BYTES, FlowClient
-from ..exceptions import GFlowError, NotFoundError
+from ..exceptions import GFlowError, NotFoundError, RateLimitedError, RiskChallengedError
 from ..media_probe import detect_video_mime
 from ..paths import get_home_dir
 from ._filelink import FileLinkError, FileTransferConfig
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
+    from ._scheduler import GenerationScheduler
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB exact Google Flow upstream image cap (`20,971,520` bytes)
 ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp"})
@@ -107,6 +108,7 @@ def register_file_routes(
     mcp: FastMCP,
     config: FileTransferConfig,
     get_client: Callable[[], Awaitable[FlowClient]],
+    scheduler: GenerationScheduler,
 ) -> None:
     """Mount ``/files/dl/{token}`` and ``/files/ul/{token}`` custom routes on ``mcp``."""
 
@@ -415,19 +417,20 @@ btn.addEventListener('click', async () => {{
                     wait_param = (request.query_params.get("wait") or "1").strip().lower()
                     should_wait = wait_param not in ("0", "false", "no")
                     client = await get_client()
-                    item = await client.upload_video(
-                        project_id,
-                        raw_bytes,
-                        file_name=fname,
-                        mime_type=mime,
-                        trim_start_seconds=trim_start,
-                        trim_end_seconds=trim_end,
-                        wait=False,
-                    )
+                    with scheduler.mutation():
+                        item = await client.upload_video(
+                            project_id,
+                            raw_bytes,
+                            file_name=fname,
+                            mime_type=mime,
+                            trim_start_seconds=trim_start,
+                            trim_end_seconds=trim_end,
+                            wait=False,
+                        )
                     if should_wait and not item.download_url:
                         deadline = time.monotonic() + 25.0
                         while True:
-                            polled = await client.poll_media([item.id], wait=False)
+                            polled = await scheduler.poll(client, [item.id])
                             if polled:
                                 item = polled[0]
                             if item.download_url or time.monotonic() >= deadline:
@@ -475,12 +478,13 @@ btn.addEventListener('click', async () => {{
                 mime = detected_mime
 
                 client = await get_client()
-                item = await client.upload_image(
-                    project_id,
-                    raw_bytes,
-                    file_name=fname,
-                    mime_type=mime,
-                )
+                with scheduler.mutation():
+                    item = await client.upload_image(
+                        project_id,
+                        raw_bytes,
+                        file_name=fname,
+                        mime_type=mime,
+                    )
                 dl_info = config.download_link_for_media(item.id)
                 result = {
                     "media_id": item.id,
@@ -496,6 +500,10 @@ btn.addEventListener('click', async () => {{
                 config.jti_store.commit(jti, float(payload["exp"]), result)
                 committed = True
                 return JSONResponse({"status": "completed", **result}, headers=_CORS_ORIGIN)
+            except RiskChallengedError as exc:
+                return JSONResponse(exc.to_error_payload(), status_code=403, headers=_CORS_ORIGIN)
+            except RateLimitedError as exc:
+                return JSONResponse(exc.to_error_payload(), status_code=429, headers=_CORS_ORIGIN)
             except GFlowError as exc:
                 return PlainTextResponse(
                     f"Google Flow upload error ({exc.error_code}): {exc}",

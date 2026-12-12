@@ -46,20 +46,32 @@ bucket and remains active when that bucket is disabled.
 
 - Generation, edit, extend and video upscale reserve the requested count before
   submission. Returned media IDs occupy slots until a poll observes a download or
-  failure, or two hours pass without an observation. Image upscale and layer
-  decomposition each occupy one slot during the call.
+  failure, or `GFLOW_MCP_PENDING_TTL_SECONDS` elapses without an observation
+  (default 1800 seconds, independent of the two-hour job timeout). Image upscale,
+  layer decomposition and scene export each occupy one slot during the call.
+- Ambiguous submissions hold the full requested count until confirmed terminal
+  or the same TTL expires. These slots are included in `pending_outputs` and
+  listed separately in `uncertain_outputs` and `uncertain_job_ids`. Check project
+  media before deciding what happened. Expiry does not release the idempotency key.
+- For a failed poll on a submitted job, follow `reauth`, `retry_after` or `wait`
+  as directed, then use `flow_poll_media` with the job ID or original key.
+  Any retry advice applies only to polling. Do not resubmit.
 - If full, check `flow_scheduler_status` for reserved and pending outputs and
   `pending_job_ids`. Poll those jobs with `flow_poll_media` after the suggested wait.
   Concurrent polls with the same ordered IDs share one read. Missing rows and
   previews do not release slots. There is no background polling, queue or automatic
   retry. Replays of an existing job never consume another slot.
-- Upstream rate limits pause both new generation and media polling for the
-  HTTP `Retry-After` interval (30 seconds if unavailable). Quota exhaustion blocks
-  new generation. Risk challenges also block media polling. Local scheduler
+- Upstream rate limits pause new writes and media polling for the
+  HTTP `Retry-After` interval (30 seconds if unavailable). The original delay in
+  seconds is `upstream_retry_after_seconds`. Sleep for `retry_after_seconds`
+  (at most 900 seconds), then recheck local status. The server enforces the full
+  `cooldown_remaining_seconds`. Quota exhaustion blocks generation and renders.
+  Risk challenges block all Flow writes (including preissued signed uploads)
+  and media polling. Local scheduler
   status stays available. For either account stop, have the operator resolve
   the cause before restarting MCP. Never switch accounts to retry.
 - These controls apply to new admissions in this process. They do not cancel
-  calls already admitted, govern CLI, uploads, exports or unrelated reads, or
+  calls already admitted, govern CLI or unrelated reads, or
   survive restart. Reconcile retained jobs after restart before submitting work.
   Expired reservations do not establish that a job failed.
 

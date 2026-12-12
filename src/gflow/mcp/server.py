@@ -457,14 +457,14 @@ def create_server(
         auth=auth,
     )
     rate_limiter = GenerationRateLimiter.from_env()
-    scheduler = GenerationScheduler(rate_limiter)
+    scheduler = GenerationScheduler(rate_limiter, jobs=jobs)
     mcp._gflow_rate_limiter = rate_limiter  # type: ignore[attr-defined]
 
     if file_transfer is not None:
         from ._fileroutes import prune_expired_exports, register_file_routes
 
         prune_expired_exports()
-        register_file_routes(mcp, file_transfer, manager.get)
+        register_file_routes(mcp, file_transfer, manager.get, scheduler)
 
     async def _poll_soft(
         client: FlowClient,
@@ -515,7 +515,7 @@ def create_server(
         client = await manager.get()
 
         async def _submit(_job_id: str) -> dict[str, Any]:
-            async with scheduler.guard(f"flow_{op}", (params or {}).get("count", 1)):
+            async with scheduler.guard(f"flow_{op}", (params or {}).get("count", 1), job_id=_job_id):
                 submitted_items: list[MediaItem] = await submit_coro_fn(client)
                 mids = [it.id for it in submitted_items if it.id]
                 scheduler.track(_job_id, mids)
@@ -539,12 +539,17 @@ def create_server(
                 client, media_ids, wait=wait, wait_timeout_seconds=wait_timeout_seconds,
             )
         except GFlowError as exc:
-            # The submission is durable. A failed read must never invite another charge.
+            # The submission is durable. Only the subsequent poll may be retried.
+            action = exc.next_action if exc.next_action in {"wait", "reauth", "retry_after"} else "reconcile"
             raise GFlowError(
-                f"Job submitted. Resume with flow_poll_media after resolving: {exc}",
-                error_code=exc.error_code, retriable=False, charged="maybe",
-                next_action="wait" if exc.next_action == "wait" else "reconcile",
-                details={**exc.details, "job_id": record["job_id"], "media_ids": media_ids},
+                f"Job already submitted. Do not resubmit. Resume with flow_poll_media "
+                f"using job_id={record['job_id']} or the same idempotency_key. {exc}",
+                error_code=exc.error_code, retriable=action == "retry_after" and exc.retriable,
+                charged="maybe", next_action=action,
+                details={
+                    **exc.details, "job_id": record["job_id"], "media_ids": media_ids,
+                    "resume_tool": "flow_poll_media", "resubmit": False,
+                },
             ) from exc
         await jobs.update_job(record["job_id"], {"status": status})
         return {
