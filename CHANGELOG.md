@@ -5,12 +5,12 @@ All notable changes to gflow-py are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may contain
 breaking changes; they are always listed under **Changed** with a migration note.
 
-Every PR adds a line under `## [Unreleased]
-
-- Optional cumulative estimated credit cap for MCP batches, including retries and revisions (#67).
-- Stop or reopen batches locally and chain video frame saves, extensions and edits (#68).`. To release, see [RELEASING.md](RELEASING.md).
+Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
+
+- Optional cumulative estimated credit cap for MCP batches, including retries and revisions (#67).
+- Stop or reopen batches locally and chain video frame saves, extensions and edits (#68).
 
 ## [0.5.0] - 2026-12-12
 
