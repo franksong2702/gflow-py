@@ -456,6 +456,13 @@ class FlowHttpRpc:
                 retriable=True,
             ) from exc
 
+        if resp.status_code == 429:
+            raise RateLimitedError.from_http("bootstrap", resp.headers.get("Retry-After"))
+        if resp.status_code >= 500:
+            raise RpcError(
+                f"Google Flow bootstrap failed with HTTP {resp.status_code}",
+                code=resp.status_code, error_code=ERR_UPSTREAM_ERROR, retriable=True,
+            )
         url_str = str(resp.url)
         html = resp.text
         m_at = re.search(r'"SNlM0e":"([^"]+)"', html)
@@ -542,16 +549,6 @@ class FlowHttpRpc:
                 retry_on_xsrf=False,
             )
         if resp.status_code == 401:
-            if self._on_auth_expired is not None:
-                recovered_jar = await self._on_auth_expired()
-                await self.replace_cookies(recovered_jar)
-                await self.bootstrap(force=True, _allow_recover=False)
-                return await self.call(
-                    rpc_id,
-                    payload,
-                    source_path=source_path,
-                    retry_on_xsrf=False,
-                )
             raise AuthError(
                 "AUTH_EXPIRED: Google Flow rejected session credentials (HTTP 401). Run 'gflow login'."
             )
@@ -643,24 +640,11 @@ class FlowHttpRpc:
                 retry_on_xsrf=False,
             )
         if r_start.status_code == 401:
-            if self._on_auth_expired is not None:
-                recovered_jar = await self._on_auth_expired()
-                await self.replace_cookies(recovered_jar)
-                await self.bootstrap(force=True, _allow_recover=False)
-                return await self.upload_video_scotty(
-                    project_id,
-                    video_bytes,
-                    file_name=file_name,
-                    mime_type=mime_type,
-                    trim_start_seconds=trim_start_seconds,
-                    trim_end_seconds=trim_end_seconds,
-                    retry_on_xsrf=False,
-                )
             raise AuthError(
                 "AUTH_EXPIRED: Google Flow rejected session credentials on Scotty video upload (HTTP 401). Run 'gflow login'."
             )
         if r_start.status_code == 429:
-            raise RateLimitedError("Google Flow rate-limited Scotty video upload (HTTP 429).")
+            raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
         if r_start.status_code == 404:
             raise NotFoundError(f"Google Flow project or video upload endpoint not found (HTTP 404): {project_id}")
         if r_start.status_code in (400, 413, 415):
@@ -741,7 +725,7 @@ class FlowHttpRpc:
                     "AUTH_EXPIRED: Google Flow rejected session credentials during Scotty video upload (HTTP 401)."
                 )
             if resp.status_code == 429:
-                raise RateLimitedError("Google Flow rate-limited Scotty video upload (HTTP 429).")
+                raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
             if resp.status_code in (400, 413, 415):
                 raise ValidationError(
                     f"Google Flow rejected uploaded video (HTTP {resp.status_code}): {resp.text[:300]}",

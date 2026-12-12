@@ -20,7 +20,6 @@ import asyncio
 import json
 import logging
 import os
-import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -132,7 +131,6 @@ class ProfileLease:
             "purpose": self._purpose,
             "profile_dir": str(self._profile_dir),
             "acquired_at": datetime.now(timezone.utc).isoformat(),
-            "argv": sys.argv[:3],
         }
 
     def _try_acquire_once(self) -> tuple[bool, bool, dict[str, Any]]:
@@ -173,8 +171,9 @@ class ProfileLease:
             if same_process
             else (f"PID {holder_pid} ({holder_purpose})" if holder_pid else "another process")
         )
+        subject = "Session file" if self._purpose.startswith("session-") else "Browser profile"
         raise ProfileLockedError(
-            f"Browser profile {self._profile_dir} is currently locked by {who}. "
+            f"{subject} {self._profile_dir} is currently locked by {who}. "
             "Wait for the active command/MCP operation to finish or set "
             f"{LEASE_WAIT_ENV}=30 to wait automatically.",
             details={
