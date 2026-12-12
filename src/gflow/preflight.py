@@ -324,9 +324,10 @@ async def preflight_with_client(
     tier: int | None = None
     catalog_error: dict[str, Any] | None = None
     try:
-        models = await client.list_models()
+        loaded: list[ModelVariant] = list(await client.list_models())
+        models = loaded
         keys = {}
-        for m in models:
+        for m in loaded:
             keys.setdefault(m.kind, set()).add(m.key)
         tier = (await client.get_credits()).service_tier
     except GFlowError as exc:
