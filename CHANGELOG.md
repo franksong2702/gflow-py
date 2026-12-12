@@ -11,6 +11,11 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- `gflow doctor --mcp-hosts`: offline check that the public MCP origins
+  (`GFLOW_MCP_OAUTH_BASE_URL`, `GFLOW_MCP_PUBLIC_URL`) are allowed by FastMCP's Host
+  allowlist (`FASTMCP_HTTP_ALLOWED_HOSTS`), which otherwise answers `421 Misdirected
+  Request` behind Funnel or a reverse proxy. Exits 0 when matched (or when FastMCP < 4.0,
+  which has no Host guard), 2 otherwise. Plain `gflow doctor` reports it as an advisory (#55).
 - **Preflight planning** (#40, P1): `gflow batch plan.json --dry-run` and the MCP tool
   `flow_preflight(steps=[...])` check every step and price it from Flow's model catalog
   without uploading, opening a browser, submitting or spending credits. Reports per-step
@@ -20,6 +25,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Changed
 
+- README remote-MCP example: drop `GFLOW_MCP_ALLOW_EXTERNAL_BIND=1` (the listener stays on
+  loopback, so it isn't needed) and set `FASTMCP_HTTP_ALLOWED_HOSTS`. If you copied the old
+  example, remove that variable: with auth configured it also turned off gflow's own Host
+  guard (#55).
 - The SDK, `gflow batch` and preflight now share one request validator (`gflow._validate`),
   so planning and submitting can't disagree. As a result, batch `count` must be an integer
   1–4 (a decimal string such as `"2"` still works; `2.0` and `true` are rejected), and SDK

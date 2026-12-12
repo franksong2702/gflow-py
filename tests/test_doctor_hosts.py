@@ -103,3 +103,16 @@ async def test_matches_fastmcp_middleware(monkeypatch, entry, expected):
 def test_default_loopback_hosts(monkeypatch, url):
     monkeypatch.setenv(PUBLIC, url)
     assert doctor().exit_code == 0
+
+
+@pytest.mark.parametrize(("installed", "status", "code"), [("3.0.0", "no_host_guard", 0), ("4.0.0", "missing", 2)])
+def test_fastmcp_without_host_guard_is_not_reported_missing(monkeypatch, installed, status, code):
+    monkeypatch.setattr("gflow._hostcheck._fastmcp_version", lambda: installed)
+    monkeypatch.setenv(OAUTH, "https://node.example:8443")
+    result = doctor()
+    assert result.exit_code == code
+    report = json.loads(result.output)
+    assert report["mcp_host_status"] == status
+    if status == "no_host_guard":
+        assert report["fastmcp_version"] == "3.0.0" and "421" in report["mcp_host_hint"]
+

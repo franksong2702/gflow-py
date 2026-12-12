@@ -131,7 +131,7 @@ def cmd_doctor(state: CliState, mcp_hosts: bool) -> None:
     else:
         for k, v in report.items():
             console.print(f"[bold]{k}:[/bold] {escape(str(v))}")
-    if mcp_hosts and hosts["mcp_host_status"] != "matched":
+    if mcp_hosts and hosts["mcp_host_status"] not in ("matched", "no_host_guard"):
         raise click.exceptions.Exit(2)
 
 

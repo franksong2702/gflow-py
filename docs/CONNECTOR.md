@@ -22,7 +22,7 @@ gflow --json doctor --mcp-hosts
 
 - The allowlist is a JSON array of hostnames. FastMCP 4.2.7 and 4.2.9 include loopback names by default and match hosts without ports. Keep `:8443` in the advertised URL and connector address. If `GFLOW_MCP_PUBLIC_URL` uses a separate file host, include that name too. Avoid broad wildcards.
 - The offline check reads only the invoking process's environment. It does not load a service's env file, inspect a running process or contact Flow. Run it with the same URL and allowlist values as the service. A shell export alone cannot change an already running service.
-- Exit 0 (`matched`) means the configured names match. Exit 2 means `missing`, `invalid` or `not_configured`. Ordinary `gflow doctor` reports configured hosts as an advisory alongside its usual checks, which can contact Flow.
+- Exit 0 (`matched`) means the configured names match; `no_host_guard` (also exit 0) means the installed FastMCP is older than 4.0, which has no Host allowlist and cannot return 421 for a forwarded Host. Exit 2 means `missing`, `invalid` or `not_configured`. Ordinary `gflow doctor` reports configured hosts as an advisory alongside its usual checks, which can contact Flow.
 - After applying changes through your service manager, compare an unauthenticated GET of `/mcp` locally and publicly. For this OAuth setup, a `401` challenge is expected. Check that the public `/.well-known/oauth-authorization-server` returns `200`. If `421` persists, compare the Host actually forwarded by the proxy with the service settings. Verify authenticated tool discovery separately.
 
 ## 1. End-to-End Remote Workflow (Zero Human Relay Needed)

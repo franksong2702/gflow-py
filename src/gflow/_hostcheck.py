@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from fnmatch import fnmatchcase
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -41,6 +42,24 @@ def _origin_host(value: str) -> str:
     return host
 
 
+def _fastmcp_version() -> str | None:
+    """Installed FastMCP version, read from package metadata without importing FastMCP."""
+    try:
+        return version("fastmcp")
+    except PackageNotFoundError:
+        return None
+
+
+def _has_host_guard(installed: str | None) -> bool:
+    """FastMCP added its Host allowlist (FASTMCP_HTTP_ALLOWED_HOSTS) in 4.0."""
+    if installed is None:
+        return True  # unknown here: assume the service runs a current FastMCP
+    try:
+        return int(installed.split(".", 1)[0]) >= 4
+    except ValueError:
+        return True
+
+
 def check_mcp_hosts() -> dict[str, Any]:
     """Compare advertised origins to this process's FastMCP host settings."""
     hosts: set[str] = set()
@@ -55,6 +74,16 @@ def check_mcp_hosts() -> dict[str, Any]:
         return {
             "mcp_host_status": "not_configured",
             "mcp_host_hint": f"Run with the service environment containing {_ORIGINS[0]} or {_ORIGINS[1]}.",
+        }
+    installed = _fastmcp_version()
+    if not _has_host_guard(installed):
+        return {
+            "mcp_host_status": "no_host_guard",
+            "fastmcp_version": installed,
+            "mcp_host_hint": (
+                f"FastMCP {installed} has no Host allowlist, so it cannot return 421 for a forwarded Host. "
+                f"Re-run this check after upgrading to FastMCP 4.x, which reads {_ALLOWED}."
+            ),
         }
     try:
         entries = json.loads(os.environ.get(_ALLOWED, "[]"))
