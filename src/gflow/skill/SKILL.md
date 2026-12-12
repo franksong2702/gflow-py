@@ -20,10 +20,20 @@ Offset 1 selects the previous period. Check status and advice, then consult
 never authorize a retry. A null credit difference is unknown. Never attribute
 net balance movement to one job or make a paid call to fill missing data.
 
-In v0.8.0, inspect `workflows.cli` for command exits and `workflows.mcp` for
+In v0.8.1, inspect `workflows.cli` for command exits and `workflows.mcp` for
 plan outcomes. A returned CLI command may still have pending media. Check
 `missing_start` and pending or dropped writes. The unassisted proxy cannot
 identify who resumed a plan. Keep the original batch key across restarts.
+
+Run one MCP server per `GFLOW_HOME`. Share one HTTP server across clients.
+Default MCP capacity is one pending output. Use count 1 unless the operator
+has explicitly configured more capacity. Allow 30–35 seconds between guarded
+writes in one session and respect polling backoff. Do not speed up retries.
+
+Use CLI batch `--resume` from the first run and keep its sidecar. Checkpoints
+are scoped to the profile, project and effective inputs. Changing them can
+spend credits. If a submission is uncertain, check existing media first.
+Never delete a checkpoint or force a fresh run to bypass a stop.
 
 ## 1. Session, Profiles & Project Context
 
@@ -76,7 +86,7 @@ gflow image-layers <image_media_id> --download -o ./layers
 gflow models
 
 # Execute multi-step uploads + chained keyframes/videos in ONE warm browser session (or '-' for stdin)
-# (-P overrides manifest 'project_id'; --resume skips already-rendered outputs & reuses cached step_ids)
+# (-P overrides manifest 'project_id'; --resume reuses matching checkpointed IDs, including without downloads)
 gflow --profile <name> --json batch --resume -P <project_id> ./storyboard_steps.json
 ```
 
