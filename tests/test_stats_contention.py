@@ -182,3 +182,49 @@ def test_permanent_lock_counts_drop_without_retrying_generation():
         assert "incomplete" in result["advice"][0]
     finish("a")
     assert stats.report("shared")["outcomes"] == {"completed": 1}
+
+
+def test_first_report_waits_for_schema_without_delaying_risk_event(monkeypatch):
+    import threading
+
+    path = get_profile_dir("shared") / "stats.sqlite3"
+    writer = stats._writer(path)
+    commit = writer._commit
+    created = threading.Event()
+    release = threading.Event()
+
+    def slow(write):
+        path.touch(mode=0o600)
+        created.set()
+        assert release.wait(5)
+        commit(write)
+
+    monkeypatch.setattr(writer, "_commit", slow)
+    stats.event("shared", "paused_risk")
+    assert created.wait(5)
+    timer = threading.Timer(0.15, release.set)
+    timer.start()
+    try:
+        result = stats.report("shared")
+        assert result["status"] == "ok"
+        assert result["events"] == {"paused_risk": 1}
+        assert result["pending_writes"] == result["dropped_writes"] == 0
+    finally:
+        release.set()
+        timer.join()
+
+
+def test_cli_final_observation_survives_slow_commit_before_exit(monkeypatch):
+    writer = stats._writer(get_profile_dir("shared") / "stats.sqlite3")
+    stats.workflow("shared", "run", "cli", "started", start=True)
+    commit = writer._commit
+
+    def slow(write):
+        time.sleep(0.15)
+        commit(write)
+
+    monkeypatch.setattr(writer, "_commit", slow)
+    stats.workflow("shared", "run", "cli", "stopped")
+    # A separate reader cannot wait on this process's daemon queue after CLI exit.
+    with closing(sqlite3.connect(writer.path)) as db:
+        assert db.execute("SELECT state FROM workflows").fetchone() == ("stopped",)

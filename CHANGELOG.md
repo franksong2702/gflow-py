@@ -11,9 +11,13 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- Compare Flow Agent and Gemini API project continuity, billing and reliability evidence (#114).
+
 - Separate CLI batch executions and MCP plan completion, including explicit resolutions and incomplete observations, in local usage reports (#113).
 
 ### Fixed
+
+- Allow the first report to wait briefly for initialization and the CLI to flush its final batch observation before exit.
 
 - Bound RPC and upload authentication retries, honor bootstrap throttling and defer background renewal during active session work (#111, #112).
 

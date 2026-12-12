@@ -87,6 +87,7 @@ class _Writer:
         self.queue: deque[tuple[Write, threading.Event]] = deque()
         self.dropped = 0
         self.next_purge = 0.0
+        self.initialized = False
 
     def submit(self, write: Write, wait: float) -> None:
         done = threading.Event()
@@ -117,6 +118,8 @@ class _Writer:
             except Exception:
                 failed = True
             with self.lock:
+                if not failed:
+                    self.initialized = True
                 self.dropped += int(failed)
                 self.queue.popleft()
                 done.set()
@@ -154,8 +157,11 @@ class _Writer:
     def counts(self) -> tuple[int, int]:
         with self.lock:
             last = self.queue[-1][1] if self.queue else None
+            # Only readers wait for the first local commit. A DB file may
+            # already exist while the schema is still being created.
+            wait = 0.05 if self.initialized else 1.0
         if last:
-            last.wait(0.05)
+            last.wait(wait)
         with self.lock:
             return len(self.queue), self.dropped
 
@@ -222,7 +228,10 @@ def workflow(
             (key, at, source, state, start, resolution, reused, revision),
         )
 
-    _submit(profile, insert)
+    # A CLI process can exit immediately after its terminal observation.
+    # Let that final queued write finish without blocking the submission path.
+    terminal = source == "cli" and state in {"returned", "stopped"}
+    _submit(profile, insert, wait=1.0 if terminal else 0.04)
 
 
 def _workflows(rows: list[Row]) -> Row:
