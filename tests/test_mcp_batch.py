@@ -145,3 +145,22 @@ async def test_registered_tools_and_partial_output(batch):
     assert result.structured_content["status"] == "uncertain"
     await server.call_tool("flow_batch_resume", {**args, "steps": manifest})
     client.generate_image.assert_awaited_once()
+
+
+async def test_pruned_job_polls_saved_ids_without_resubmission(batch, tmp_path):
+    from gflow.mcp._jobs import JobStore
+
+    client, steps = batch
+    client.poll_media.side_effect = None
+    client.poll_media.return_value = [MediaItem("a", "proj", status="running")]
+    first = await endpoint(client)("submit", steps)
+    job = first["steps"][0]["job_id"]
+    restarted = create_server(profile="work", client_factory=lambda: client,
+                              job_store=JobStore(tmp_path / "empty-jobs.json"))
+    resume = (await restarted.get_tool("flow_batch_resume")).fn
+    client.poll_media.return_value = [MediaItem("a", "proj", image_url="ready")]
+    result = await resume(project_id="proj", batch_key="movie", steps=steps)
+    assert result["current_step"] == "second"
+    assert result["steps"][0]["job_id"] == job
+    client.poll_media.assert_awaited_with(["a"], wait=False)
+    client.generate_image.assert_awaited_once()

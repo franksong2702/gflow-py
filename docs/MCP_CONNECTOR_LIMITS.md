@@ -62,7 +62,12 @@ For example, these three steps animate a generated frame and create a separate p
   poll. A pending step may spend credits on one generation. Wait between polls
   and respect account pauses. Stop at completed, failed or uncertain. If a
   submission lacks a durable job, check project media before taking further
-  action. A lost response never authorizes a new key.
+  action. A lost response never authorizes a new key. If the local job expires
+  (7 days or 2,000 records), resume polls the retained media IDs directly.
+- Until explicit step resolution is available, a blocked step cannot be reset.
+  Check project media first. If you must continue, build a separate plan for
+  only the remaining work with verified media UUIDs. Submitting the entire
+  original plan under a new key can generate and charge for every step again.
 - To revise a settled plan, supply edited steps and the current
   `expected_revision` to resume. Only unchanged completed steps are reused.
   A changed input invalidates its dependents. Use `flow_get_media` for fresh links.

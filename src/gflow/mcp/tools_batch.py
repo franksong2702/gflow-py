@@ -84,7 +84,15 @@ async def _recover(ctx: ToolContext, store: BatchStore, record: Row, row: Row) -
         tool = await ctx.mcp.get_tool("flow_poll_media")
         if tool is None:
             raise ValidationError("Polling tool unavailable.")
-        result = await getattr(tool, "fn")(job_id=row["job_id"], wait=False)
+        # JobStore retention is shorter than checkpoint retention. Only a
+        # missing local job permits fallback, never an upstream read error.
+        try:
+            ctx.jobs.lookup(job_id=row["job_id"])
+        except NotFoundError:
+            result = await getattr(tool, "fn")(media_ids=row["media_ids"], wait=False)
+            result = {**result, "job_id": row["job_id"]}
+        else:
+            result = await getattr(tool, "fn")(job_id=row["job_id"], wait=False)
         _capture(row, result)
         store.save(record)
 
@@ -145,6 +153,6 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Resend the manifest to poll a running step or submit one pending step (may spend credits).
         Use flow_batch_status for a read-only check. Stop on uncertain or failed results.
-        For edits supply the current expected_revision. Changed steps and their dependents rerun.
+        A changed manifest is rejected without the current expected_revision. Changed steps and their dependents rerun.
         """
         return await run(project_id, batch_key, steps, True, expected_revision)
