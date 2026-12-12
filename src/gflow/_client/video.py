@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .._observe import observe, dispatch
 from .._proto import (
     RPC_POLL_STATUS,
     build_generate_video_req,
@@ -40,6 +41,7 @@ from ._base import MIN_EDIT_VIDEO_SECONDS, MAX_EDIT_VIDEO_SECONDS, ClientBase
 class _VideoMixin(ClientBase):
     # ── Video Generation (Text, Start Frame, Start+End, Refs, Extend, Upsample, Omni) ──
 
+    @observe
     async def generate_video(
         self,
         project_id: str | None,
@@ -104,6 +106,7 @@ class _VideoMixin(ClientBase):
             expected_uuids = uuids
             return r_id, r_payload
 
+        dispatch()
         raw = await self._call_guarded("VIDEO_GENERATION", pid, _build_vid)
         items = parse_generation_response(raw)
         media_ids = [it.id for it in items] if items else expected_uuids
@@ -118,6 +121,7 @@ class _VideoMixin(ClientBase):
             timeout=timeout,
         )
 
+    @observe
     async def extend_video(
         self,
         project_id: str | None,
@@ -172,6 +176,7 @@ class _VideoMixin(ClientBase):
             expected_uuids = uuids
             return r_id, r_payload
 
+        dispatch()
         raw = await self._call_guarded("VIDEO_GENERATION", pid, _build_ext)
         items = parse_generation_response(raw)
         media_ids = [it.id for it in items] if items else expected_uuids
@@ -179,6 +184,7 @@ class _VideoMixin(ClientBase):
             return items if items else [MediaItem(id=mid, project_id=pid, media_type="pending", status="running") for mid in media_ids]
         return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
 
+    @observe
     async def edit_video(
         self,
         project_id: str | None,
@@ -324,6 +330,7 @@ class _VideoMixin(ClientBase):
             expected_uuids = uuids
             return r_id, r_payload
 
+        dispatch()
         raw = await self._call_guarded("VIDEO_GENERATION", pid, _build_edit)
         items = parse_generation_response(raw)
         media_ids = [it.id for it in items] if items else expected_uuids
@@ -331,6 +338,7 @@ class _VideoMixin(ClientBase):
             return items if items else [MediaItem(id=mid, project_id=pid, media_type="pending", status="running") for mid in media_ids]
         return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
 
+    @observe
     async def upsample_video(
         self,
         project_id: str | None,
@@ -390,6 +398,7 @@ class _VideoMixin(ClientBase):
             expected_uuids = uuids
             return r_id, r_payload
 
+        dispatch()
         raw = await self._call_guarded("VIDEO_GENERATION", pid, _build_up)
         items = parse_generation_response(raw)
         media_ids = [it.id for it in items] if items else expected_uuids
@@ -415,6 +424,7 @@ class _VideoMixin(ClientBase):
             return current
         return MediaItem(id=mid, project_id=None, media_type="pending", status="running")
 
+    @observe
     async def poll_media(
         self,
         media_ids: list[str],

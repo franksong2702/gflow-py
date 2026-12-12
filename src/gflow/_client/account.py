@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+from .._observe import quote, balance
 from ..capabilities import catalog_status
 from .._budget import (
     enforce_credit_cap,
@@ -61,6 +62,7 @@ class _AccountMixin(ClientBase):
         credits = parse_credits(raw)
         if credits.service_tier is not None:
             self._cached_service_tier = credits.service_tier
+        balance(getattr(self, "_profile", None), raw)
         return credits
 
     async def list_models(self, kind: str | None = None) -> list[ModelVariant]:
@@ -112,6 +114,7 @@ class _AccountMixin(ClientBase):
     ) -> None:
         """Abort before launching browser / minting tokens if estimated spend exceeds max_credits."""
         matches = _dispatch_models(self._cached_models, kind, model_key) if kind else None
+        quote(model_key, matches if matches is not None else self._cached_models, self._cached_service_tier, count, known_unit_cost)
         cap = resolve_max_credits(max_credits)
         if cap is None:
             return
@@ -138,6 +141,7 @@ class _AccountMixin(ClientBase):
                 raise
             except Exception:
                 pass
+        quote(model_key, matches if matches is not None else self._cached_models, self._cached_service_tier, count, known_unit_cost)
         estimated = estimate_credits_from_catalog(
             matches if matches is not None else self._cached_models or [],
             model_key,

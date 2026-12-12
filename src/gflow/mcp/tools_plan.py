@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
+from .._stats import report
+from ..exceptions import ValidationError
 from .._budget import resolve_max_credits
 from ..capabilities import capabilities, capabilities_with_client
 from ..preflight import preflight_steps, preflight_with_client
@@ -16,6 +19,16 @@ def register(ctx: ToolContext) -> None:
     """Register this group's tools on ``ctx.mcp`` (called from ``create_server``)."""
     mcp = ctx.mcp
     manager = ctx.manager
+
+    @mcp.tool()
+    @structured_tool
+    async def flow_stats(period: Literal["day", "week"] = "day", offset: int = 0) -> dict[str, Any]:
+        """Local profile report. Offset 0 is this day or Monday-based week, 1 is previous (max 11).
+        No network. Balance movement is not a per-job charge. Check status before interpreting totals.
+        """
+        if not 0 <= offset <= 11:
+            raise ValidationError("Stats offset must be between 0 and 11.")
+        return await asyncio.to_thread(report, ctx.resolved_profile, period, offset)
 
     @mcp.tool()
     @structured_tool

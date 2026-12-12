@@ -10,6 +10,7 @@ from typing import Any
 
 import click
 
+from .._stats import event
 from ..client import FlowClient
 from .._validate import check_image_options, check_image_references
 from .._budget import resolve_max_credits
@@ -298,6 +299,7 @@ def cmd_batch(
                                 prev_id = produced_id_skip
                                 if step_id:
                                     step_vars[step_id] = produced_id_skip
+                                event(prof, "output_reused")
                                 step_results.append(entry_skip)
                                 continue
 

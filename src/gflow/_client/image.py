@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .._observe import observe, dispatch
 from .._proto import (
     build_decompose_image_layers_req,
     build_generate_image_req,
@@ -35,6 +36,7 @@ from ._base import ClientBase
 class _ImageMixin(ClientBase):
     # ── Image Generation (Nano Banana 3 / Pro / 2.1 / Lite) ──────────────────
 
+    @observe
     async def generate_image(
         self,
         project_id: str | None,
@@ -65,6 +67,7 @@ class _ImageMixin(ClientBase):
         ref_ids = [await self._ensure_media_id(pid, r) for r in (references or [])]
         base_id = await self._ensure_media_id(pid, base_image) if base_image else None
 
+        dispatch()
         raw = await self._call_guarded(
             "IMAGE_GENERATION",
             pid,
@@ -105,6 +108,7 @@ class _ImageMixin(ClientBase):
             timeout=timeout,
         )
 
+    @observe
     async def poll_image_status(
         self,
         workflow_ids: list[str],
@@ -130,6 +134,7 @@ class _ImageMixin(ClientBase):
                 )
             await asyncio.sleep(poll_interval)
 
+    @observe
     async def upsample_image(
         self,
         project_id: str | None,
@@ -149,6 +154,7 @@ class _ImageMixin(ClientBase):
             known_unit_cost=known_cost,
         )
         pid = await self.resolve_project_id(project_id)
+        dispatch()
         raw = await self._call_guarded(
             "IMAGE_GENERATION",
             pid,
@@ -180,6 +186,7 @@ class _ImageMixin(ClientBase):
             "saved_path": str(saved_path) if saved_path else None,
         }
 
+    @observe
     async def decompose_image_layers(
         self,
         project_id: str | None,
@@ -192,6 +199,7 @@ class _ImageMixin(ClientBase):
         """Split one image into full-canvas raster layers (`b7qELb`, 0 Veo credits, paid Google AI plan)."""
         pid = await self.resolve_project_id(project_id)
         mid = await self._ensure_media_id(pid, media_id)
+        dispatch()
         raw = await self._call_guarded(
             "IMAGE_GENERATION",
             pid,

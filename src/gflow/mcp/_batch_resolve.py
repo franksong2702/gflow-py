@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .._stats import event
+
 from ..exceptions import NotFoundError, ValidationError
 from ._batch import BatchStore, Row, output_kind
 from ._toolctx import ToolContext
@@ -105,6 +107,7 @@ async def resolve(
     _invalidate_dependents(record["steps"], step_id)
     record["revision"] += 1
     store.save(record)
+    event(ctx.resolved_profile, "resolved_" + action)
     if job_id:
         ctx.scheduler.release_resolved(job_id)
     return store.status()

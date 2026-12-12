@@ -1,0 +1,257 @@
+"""Offline observations through the real SDK methods with mock transport."""
+
+import asyncio
+import json
+import sqlite3
+from datetime import date, timedelta
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from click.testing import CliRunner
+
+from gflow import _stats
+from gflow.cli.main import cli
+from gflow.client import FlowClient
+from gflow.exceptions import GenerationError, RiskChallengedError, RateLimitedError
+from gflow.mcp.server import create_server
+from gflow.paths import get_profile_dir
+from gflow.types import MediaItem, ModelVariant
+
+
+@pytest.fixture(autouse=True)
+def local(tmp_path, monkeypatch, disable_usage_history):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    monkeypatch.delenv("GFLOW_MAX_CREDITS", raising=False)
+
+
+def client(profile="work"):
+    c = FlowClient(
+        MagicMock(),
+        storage_state_path=get_profile_dir(profile) / "fake",
+        profile=profile,
+    )
+    c._cached_model_keys = {"image": {"BELUGA_THINKING_MED"}}
+    c._catalog_expires = None
+    c._cached_models = [
+        ModelVariant(
+            "BELUGA_THINKING_MED",
+            "x",
+            "x",
+            "image",
+            enabled=True,
+            credits_by_tier={1: 5, 2: 10},
+        )
+    ]
+    c.resolve_project_id = AsyncMock(return_value="secret-project")
+    c._call_guarded = AsyncMock(return_value=[])
+    c._rpc.call = AsyncMock()
+    return c
+
+
+def media(mid, status="completed"):
+    return MediaItem(
+        mid,
+        "secret-project",
+        media_type="image",
+        status=status,
+        prompt="secret-text",
+        image_url="secret-link",
+    )
+
+
+def response(monkeypatch, items):
+    for name in ("image", "video"):
+        monkeypatch.setattr(
+            "gflow._client." + name + ".parse_generation_response", lambda raw: items
+        )
+
+
+async def test_async_resume_privacy_and_balance(monkeypatch):
+    c = client()
+    c._stats_source = "mcp"
+    c._rpc.call.side_effect = [[100, 1], [], [94, 1]]
+    await c.get_credits()
+    response(monkeypatch, [media("secret-id", "running")])
+    await c.generate_image(None, "secret-text", wait=False)
+    assert _stats.report("work")["outcomes"] == {"running": 1}
+    assert _stats.report("work")["credits"]["difference"] is None
+    await c.get_credits()
+    await c.get_credits()
+    assert c._rpc.call.await_count == 3
+    assert c._call_guarded.await_count == 1
+    other = client("other")
+    response(monkeypatch, [media("secret-id")])
+    await other.poll_media(["secret-id"])
+    assert _stats.report("work")["outcomes"] == {"running": 1}
+    again = client()
+    await again.poll_media(["secret-id"])
+    await again.poll_media(["secret-id"])
+    r = _stats.report("work")
+    assert r["attempts"] == 1 and r["outcomes"] == {"completed": 1}
+    assert r["by_source"] == {"mcp": 1} and r["by_model"] == {"3": 1}
+    assert r["mean_completed_ms"] >= 0
+    credits = r["credits"]
+    assert credits["balance_samples"] == 2
+    assert credits["observed_net_decrease"] == 6
+    assert credits["estimated_in_interval"] == credits["estimated_known"] == 5
+    assert credits["difference"] == 1
+    db = get_profile_dir("work") / "stats.sqlite3"
+    assert db.stat().st_mode & 0o077 == 0
+    assert b"secret" not in db.read_bytes()
+    assert "secret" not in json.dumps(r)
+
+
+async def test_wait_partial_and_unpriced(monkeypatch):
+    c = client()
+    c._cached_models[0].credits_by_tier.clear()
+    _stats.event("work", "balance", 20)
+    response(monkeypatch, [media("a"), media("b", "failed")])
+    with pytest.raises(GenerationError):
+        await c.generate_image(None, "test", count=2)
+    _stats.event("work", "balance", 25)
+    r = _stats.report("work")
+    assert r["outcomes"] == {"partial": 1}
+    assert r["credits"]["observed_net_decrease"] == -5
+    assert r["credits"]["unknown_estimates"] == 1
+    assert r["credits"]["difference"] is None
+
+
+@pytest.mark.parametrize(
+    "exc,reason",
+    [
+        (RiskChallengedError, "risk"),
+        (RateLimitedError, "rate_limit"),
+        (TimeoutError, "timeout"),
+    ],
+)
+async def test_error_preserved(exc, reason):
+    c = client()
+    failure = exc("secret")
+    c._call_guarded.side_effect = failure
+    with pytest.raises(exc) as caught:
+        await c.generate_image(None, "secret")
+    assert caught.value is failure
+    r = _stats.report("work")
+    assert r["reasons"] == {reason: 1}
+    assert r["advice"] and "secret" not in json.dumps(r)
+    if reason == "timeout":
+        assert r["outcomes"] == {"uncertain": 1}
+
+
+@pytest.mark.parametrize("mode", ["off", "corrupt", "locked", "symlink"])
+async def test_storage_fault_never_replays(monkeypatch, mode, tmp_path):
+    c = client()
+    path = get_profile_dir("work") / "stats.sqlite3"
+    db = None
+    if mode == "off":
+        monkeypatch.setenv("GFLOW_STATS", "0")
+    elif mode == "corrupt":
+        path.write_bytes(b"broken")
+    elif mode == "locked":
+        db = sqlite3.connect(path)
+        db.execute("BEGIN EXCLUSIVE")
+    else:
+        path.symlink_to(tmp_path / "secret")
+    response(monkeypatch, [media("a")])
+    try:
+        assert await c.generate_image(None, "test", wait=False) == [media("a")]
+        assert c._call_guarded.await_count == 1
+        assert _stats.report("work")["status"] == (
+            "disabled" if mode == "off" else "unavailable"
+        )
+        if mode == "off":
+            assert not path.exists()
+        assert not (tmp_path / "secret").exists()
+    finally:
+        if db:
+            db.close()
+
+
+async def test_cli_matches_restricted_mcp_without_session():
+    assert _stats.report("work")["status"] == "empty"
+    assert not (get_profile_dir("work") / "stats.sqlite3").exists()
+    _stats.event("work", "resolved_found")
+    factory = MagicMock(side_effect=AssertionError("must not open Flow"))
+    server = create_server(profile="work", restricted=True, client_factory=factory)
+    tool = await server.get_tool("flow_stats")
+    data = await tool.fn(period="week")
+    result = CliRunner().invoke(
+        cli, ["--profile", "work", "--json", "stats", "--period", "week"]
+    )
+    assert result.exit_code == 0 and json.loads(result.output) == data
+    assert data["events"] == {"resolved_found": 1}
+    assert date.fromisoformat(data["start"]) == date.today() - timedelta(
+        days=date.today().weekday()
+    )
+    assert (await tool.fn(period="week", offset=1))["events"] == {}
+    factory.assert_not_called()
+
+
+async def test_parallel_context(monkeypatch):
+    response(monkeypatch, [media("a")])
+    a, b = client(), client()
+    a._cached_service_tier = 1
+    b._cached_service_tier = 2
+    await asyncio.gather(
+        a.generate_image(None, "test", wait=False),
+        b.generate_image(None, "test", wait=False),
+    )
+    r = _stats.report("work")
+    assert r["attempts"] == 2 and r["credits"]["estimated_known"] == 15
+
+
+async def test_scheduler_recovery_history():
+    from gflow.mcp._scheduler import GenerationScheduler
+    from gflow.mcp._ratelimit import GenerationRateLimiter
+
+    scheduler = GenerationScheduler(GenerationRateLimiter(), profile="work")
+    with pytest.raises(RiskChallengedError):
+        with scheduler.mutation():
+            raise RiskChallengedError("secret")
+    result = CliRunner().invoke(
+        cli, ["--profile", "work", "mcp", "resume", "--reason", "risk", "--confirm"]
+    )
+    assert result.exit_code == 0
+    r = _stats.report("work")
+    assert [e["kind"] for e in r["recent_events"]] == ["paused_risk", "resumed_risk"]
+    assert r["attempts"] == 0 and r["advice"]
+
+
+async def test_rejected_before_dispatch_and_unknown_model():
+    c = client()
+    with pytest.raises(Exception):
+        await c.generate_image(
+            None, "secret", model="secret-alias", aspect_ratio="secret"
+        )
+    c._call_guarded.assert_not_called()
+    r = _stats.report("work")
+    assert r["outcomes"] == {"rejected": 1}
+    assert r["by_model"] == {"custom": 1} and not r["credits"]["estimated_known"]
+    assert "secret" not in json.dumps(r)
+
+
+async def test_cli_video_poll_failure_and_recovery(monkeypatch):
+    from gflow._proto.models import resolve_video_model_key
+    from gflow.cli.main import CliState
+
+    c = client()
+    key, _ = resolve_video_model_key("fast", mode="TEXT")
+    c._cached_model_keys = {"video": {key}}
+    c._cached_models = [
+        ModelVariant(key, "v", "v", "video", enabled=True, credits_by_tier={1: 7})
+    ]
+    monkeypatch.setattr(FlowClient, "from_storage", lambda **kwargs: c)
+    cli_client = CliState("work", None, True).make_client()
+    response(monkeypatch, [media("secret", "running")])
+    await cli_client.generate_video(None, "private", wait=False)
+    c._rpc.call.side_effect = RateLimitedError("secret")
+    with pytest.raises(RateLimitedError):
+        await cli_client.poll_media(["secret"])
+    assert _stats.report("work")["outcomes"] == {"running": 1}
+    response(monkeypatch, [media("secret")])
+    await client().poll_media(["secret"])
+    r = _stats.report("work")
+    assert r["by_source"] == {"cli": 1} and r["by_model"] == {"fast": 1}
+    assert r["completion_rate"] == 1 and r["events"] == {"rate_limit": 1}
+    assert r["recent"][0]["seconds"] == 8 and r["recent"][0]["estimate"] == 7
