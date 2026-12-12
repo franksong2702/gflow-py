@@ -29,6 +29,8 @@ JOB_RETENTION_SECONDS = 7 * 86400  # 7 days
 STALE_RUNNING_JOB_SECONDS = 2 * 3600  # 2 hours max wall-clock before an unpolled running job is marked timed_out
 MAX_STORED_JOBS = 2000
 
+_IdemKey = tuple[str, str]  # (operation, trimmed idempotency key)
+
 
 class JobStore:
     """File-backed (`0600`) job & idempotency registry with single-flight coalescing."""
@@ -36,14 +38,14 @@ class JobStore:
     def __init__(self, path: Path | None = None) -> None:
         self._path = path or (get_home_dir() / "jobs.json")
         self._lock = asyncio.Lock()
-        self._in_flight: dict[str, asyncio.Task[dict[str, Any]]] = {}
-        self._in_flight_fp: dict[str, str | None] = {}
+        self._in_flight: dict[_IdemKey, asyncio.Task[dict[str, Any]]] = {}
+        self._in_flight_fp: dict[_IdemKey, str | None] = {}
         self._jobs: dict[str, dict[str, Any]] = {}
-        self._idem_index: dict[str, str] = {}
+        self._idem_index: dict[_IdemKey, str] = {}
         self._load()
 
-    def _idem_composite(self, op: str, key: str) -> str:
-        return f"{op}:{key.strip()}"
+    def _idem_composite(self, op: str, key: str) -> _IdemKey:
+        return op, key.strip()
 
     @staticmethod
     def _expire_stale_running_record(rec: dict[str, Any], now: float) -> bool:
@@ -238,9 +240,16 @@ class JobStore:
 
         if idempotency_key:
             ik = idempotency_key.strip()
-            for comp, jid in self._idem_index.items():
-                if comp.endswith(f":{ik}") and jid in self._jobs:
-                    return dict(self._jobs[jid])
+            matches = [
+                jid for (_, key), jid in self._idem_index.items()
+                if key == ik and jid in self._jobs
+            ]
+            if len(matches) > 1:
+                raise ValidationError(
+                    "This idempotency_key matches multiple operations. Poll with the specific job_id."
+                )
+            if matches:
+                return dict(self._jobs[matches[0]])
             raise NotFoundError(f"No job found for idempotency_key {ik!r}.")
 
         raise NotFoundError("Neither job_id nor idempotency_key matched any stored job.")

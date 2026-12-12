@@ -399,7 +399,10 @@ def register(ctx: ToolContext) -> None:
         wait: bool = False,
         timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
     ) -> dict[str, Any]:
-        """Query generation or export job progress by `job_id`, `idempotency_key`, or `media_ids`."""
+        """Query generation or export progress by `job_id`, exact `idempotency_key`, or `media_ids`.
+
+        Use `job_id` if the same key was used for multiple operations.
+        """
         resolved_job_id: str | None = None
         record: dict[str, Any] | None = None
         if job_id or idempotency_key:
