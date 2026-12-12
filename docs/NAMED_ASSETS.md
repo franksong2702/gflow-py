@@ -6,8 +6,9 @@ names and character presets.
 
 1. Call `flow_asset_bind` with the full Flow `project_id`, a local `name`, the full
    `media_id`, and `kind` set to `image` or `video`. Names are case-sensitive and
-   1–64 characters long. Start with an ASCII letter or digit and use only ASCII
-   letters, digits, dots, underscores, and hyphens.
+   1–64 characters long. Start with a Unicode letter or number. Dots, underscores
+   and hyphens are also allowed after the first character. Names use NFC
+   normalization. For example, `主角-正面` and `hero.front` are valid names.
 2. Call `flow_asset_lookup` with the same project UUID and name. Use the returned
    `media_id` as an ordinary UUID in existing tools or batch inputs. Use an image
    UUID in `refs` or `start_frame`, or a video UUID in `video_media_id` for an

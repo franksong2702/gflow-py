@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
+import unicodedata
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from pydantic import StrictInt
 
-from ..exceptions import NotFoundError, ValidationError
+from ..exceptions import ERR_INTERNAL, GFlowError, NotFoundError, ValidationError
 from ..paths import get_profile_dir
 from ._batch_resolve import verify_ready
 from ._errors import structured_tool
@@ -18,7 +21,7 @@ from ._toolctx import ToolContext
 
 _Kind = Literal["image", "video"]
 _UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
-_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
+_NAME = re.compile(r"[^\W_][\w.-]{0,63}")
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS assets (
     profile TEXT NOT NULL,
@@ -52,10 +55,11 @@ def _uuid(value: str, field: str) -> str:
 
 
 def _asset_key(profile: str, project_id: str, name: str) -> _Key:
+    name = unicodedata.normalize("NFC", name)
     if not _NAME.fullmatch(name):
         raise ValidationError(
             "Choose a 1–64 character name starting with a letter or digit and using only "
-            "ASCII letters, digits, dots, underscores or hyphens."
+            "Unicode letters, digits, dots, underscores or hyphens."
         )
     return _Key(profile, _uuid(project_id, "project_id"), name)
 
@@ -103,6 +107,17 @@ def _write(
         return binding
 
 
+async def _local(operation: Callable[..., _Binding], *args: Any) -> _Binding:
+    # A second writer may hold a SQLite lock. Keep the MCP event loop available.
+    try:
+        return await asyncio.to_thread(operation, *args)
+    except (sqlite3.Error, OSError) as exc:
+        raise GFlowError(
+            "Named asset store unavailable. Check the profile directory and read the binding before retrying.",
+            error_code=ERR_INTERNAL, charged="no", retriable=False, next_action="none",
+        ) from exc
+
+
 def register(ctx: ToolContext) -> None:
     profile = ctx.resolved_profile
 
@@ -122,7 +137,7 @@ def register(ctx: ToolContext) -> None:
             raise ValidationError("expected_revision must be a positive integer.")
         await verify_ready(ctx, key.project_id, kind, [media_id])
         path = get_profile_dir(profile) / "named_assets.sqlite3"
-        binding = _write(path, key, media_id, kind, expected_revision)
+        binding = await _local(_write, path, key, media_id, kind, expected_revision)
         return {**key._asdict(), **binding._asdict()}
 
     @ctx.mcp.tool()
@@ -131,7 +146,7 @@ def register(ctx: ToolContext) -> None:
         """Verify an exact local asset name and return the reusable Flow UUID, kind, and binding revision."""
         key = _asset_key(profile, project_id, name)
         path = get_profile_dir(profile, create=False) / "named_assets.sqlite3"
-        binding = _read(path, key)
+        binding = await _local(_read, path, key)
         try:
             await verify_ready(ctx, key.project_id, binding.kind, [binding.media_id])
         except NotFoundError:
@@ -142,6 +157,6 @@ def register(ctx: ToolContext) -> None:
         except ValidationError as exc:
             exc.details["revision"] = binding.revision
             raise
-        if _read(path, key) != binding:
+        if await _local(_read, path, key) != binding:
             raise ValidationError(_STALE)
         return {**key._asdict(), **binding._asdict()}

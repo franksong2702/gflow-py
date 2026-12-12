@@ -178,3 +178,29 @@ async def test_profile_identity_survives_filesystem_path_aliases(service, tmp_pa
         upstream.get_media.return_value = ready(IMAGE)
         result = await mcp.call_tool("flow_asset_lookup", ARGS)
         assert result.structured_content["media_id"] == IMAGE
+
+
+async def test_same_chinese_name_keeps_project_specific_uuids(service):
+    upstream, connect = service
+    async with connect() as mcp:
+        for project, image in [(PROJECT, IMAGE), (OTHER_PROJECT, OTHER_IMAGE)]:
+            upstream.get_media.return_value = ready(image, project)
+            await mcp.call_tool("flow_asset_bind", dict(project_id=project, name="主角-正面", media_id=image, kind="image"))
+    async with connect() as mcp:
+        for project, image in [(PROJECT, IMAGE), (OTHER_PROJECT, OTHER_IMAGE)]:
+            upstream.get_media.return_value = ready(image, project)
+            found = await mcp.call_tool("flow_asset_lookup", dict(project_id=project, name="主角-正面"))
+            assert found.structured_content["media_id"] == image
+
+
+async def test_invalid_asset_db_reports_local_failure_without_charges(service, tmp_path):
+    upstream, connect = service
+    path = tmp_path / "profiles" / "work" / "named_assets.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"not an asset database")
+    async with connect() as mcp:
+        with pytest.raises(ToolError) as exc:
+            await mcp.call_tool("flow_asset_lookup", ARGS)
+        error = json.loads(str(exc.value))["error"]
+        assert error["charged"] == "no" and str(path) not in str(exc.value)
+    upstream.get_media.assert_not_called()
