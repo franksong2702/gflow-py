@@ -398,7 +398,7 @@ class _ClientManager:
 def _serialize_media(item: MediaItem, ft: FileTransferConfig | None) -> dict[str, Any]:
     data = item.to_dict()
     data["media_id"] = item.id
-    if ft is not None and item.id:
+    if ft is not None and item.id and item.download_url:
         data.update(ft.download_link_for_media(item.id))
     return data
 
@@ -471,21 +471,19 @@ def create_server(
     ) -> tuple[str, list[MediaItem]]:
         """Poll media status; if soft timeout expires while still running, return running state cleanly."""
         bounded_timeout = max(1.0, min(float(wait_timeout_seconds), MAX_SOFT_WAIT_SECONDS))
-        if not wait:
+        expected = {mid.strip() for mid in media_ids if mid.strip()}
+        deadline = time.monotonic() + bounded_timeout
+        while True:
             items = await client.poll_media(media_ids, wait=False)
-        else:
-            deadline = time.monotonic() + bounded_timeout
-            while True:
-                items = await client.poll_media(media_ids, wait=False)
-                if items and all(bool(it.download_url) or it.status == "failed" for it in items):
-                    break
-                if time.monotonic() >= deadline:
-                    break
-                await asyncio.sleep(3.0)
-        if items and any(it.status == "failed" for it in items):
-            return "failed", items
-        all_done = bool(items) and all(bool(it.download_url) for it in items)
-        return ("completed" if all_done else "running"), items
+            if any(it.status == "failed" for it in items):
+                return "failed", items
+            ready = {it.id for it in items if it.download_url}
+            if expected and expected <= ready:
+                return "completed", items
+            remaining = deadline - time.monotonic()
+            if not wait or remaining <= 0:
+                return "running", items
+            await asyncio.sleep(min(3.0, remaining))
 
     def _with_effective_project(params: dict[str, Any] | None) -> dict[str, Any] | None:
         """Replace an omitted ``project_id`` with the profile's active project so the idempotency

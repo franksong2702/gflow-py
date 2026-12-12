@@ -20,6 +20,7 @@ from .._proto import (
 
 from ..exceptions import (
     GenerationError,
+    NotFoundError,
     QuotaExceededError,
     RateLimitedError,
     RiskChallengedError,
@@ -444,15 +445,16 @@ class _VideoMixin(ClientBase):
             by_id = {it.id: it for it in polled}
 
             # Hydrate completed items via `as29s` if signed URL isn't populated yet
-            results: list[MediaItem] = []
             all_settled = True
-            for mid in ids:
+            for mid in dict.fromkeys(ids):
                 it = by_id.get(mid)
-                if it is None:
+                if it is None or (it.status != "failed" and not it.download_url):
                     try:
                         it = await self.get_media(mid)
-                    except Exception:
-                        it = MediaItem(id=mid, project_id=None, media_type="pending", status="running")
+                    except NotFoundError:
+                        # Newly submitted media may not be indexed yet. Other errors must reach the caller.
+                        if it is None:
+                            it = MediaItem(id=mid, project_id=None, media_type="pending", status="running")
 
                 if it.status == "failed":
                     err_txt = it.error_message or "upstream failure"
@@ -499,20 +501,11 @@ class _VideoMixin(ClientBase):
                         )
                     raise GenerationError(f"Generation failed for media {mid}: {err_txt}")
                 if not it.download_url:
-                    # Double-check via `as29s` in case poll summary omitted signed URL
-                    try:
-                        full = await self.get_media(mid)
-                        if full.download_url:
-                            it = full
-                    except Exception:
-                        pass
-
-                if not it.download_url:
                     all_settled = False
-                results.append(it)
+                by_id[mid] = it
 
             if not wait or all_settled:
-                return results
+                return [by_id[mid] for mid in ids]
 
             if time.monotonic() >= deadline:
                 raise GenerationError(
