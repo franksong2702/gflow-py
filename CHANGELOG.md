@@ -11,6 +11,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
+- Bound RPC and upload authentication retries, honor bootstrap throttling and defer background renewal during active session work (#111, #112).
+
 - Persist CLI risk challenges across CLI and MCP, stop background renewal while risk-paused, and preserve the upstream error even if marker storage fails (#108).
 - Count rejected attempts in completion rates. Inspect local stops with `gflow mcp status`. Local history now distinguishes recovery paths, headed browser launches and public risk codes (#109).
 

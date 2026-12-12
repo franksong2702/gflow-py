@@ -594,7 +594,7 @@ class RecaptchaTokenProvider:
 
     async def get_token(self, action: str, *, project_id: str | None = None) -> str | None:
         """Mint a fresh Enterprise reCAPTCHA token for `action`, rebuilding once if page staled."""
-        async with self._lock:
+        async with self._lock, ProfileLease(self._storage_state_path, purpose="session-foreground", wait_seconds=0):
             for attempt in range(2):
                 try:
                     await self._pace_unlocked()
@@ -635,7 +635,7 @@ class RecaptchaTokenProvider:
         the `grecaptcha.enterprise` token avoids cross-context `PUBLIC_ERROR_UNUSUAL_ACTIVITY`
         false positives on `VIDEO_GENERATION` and `IMAGE_GENERATION`.
         """
-        async with self._lock:
+        async with self._lock, ProfileLease(self._storage_state_path, purpose="session-foreground", wait_seconds=0):
             for attempt in range(2):
                 dispatched = False
                 sent_rpc_id: str | None = None

@@ -26,7 +26,9 @@ from .auth import (
     recover_google_session,
     rotate_google_cookies,
 )
+from ._lease import ProfileLease
 from .exceptions import (
+    ProfileLockedError,
     AuthError,
 )
 from ._stats import event
@@ -83,7 +85,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
         self._cached_service_tier: int | None = None
 
     async def _recover_session(self) -> httpx.Cookies:
-        async with self._recovery_lock:
+        async with self._recovery_lock, ProfileLease(self._storage_state_path, purpose="session-recovery", wait_seconds=0):
             check_profile(self._profile)
             # Release our own warm browser (and its browser_profile lease) first so the
             # Rung-3 browser_profile re-mint is not silently skipped as a same-process conflict.
@@ -107,6 +109,14 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
         (sibling sync / persistent `browser_profile` SSO re-mint); if recovery also fails, trips
         a circuit-breaker backoff so background keepalive stops hammering Google until re-login.
         """
+        try:
+            async with ProfileLease(self._storage_state_path, purpose="session-keepalive", wait_seconds=0):
+                return await self._rotate_locked(min_fresh_age_seconds)
+        except ProfileLockedError:
+            event(self._profile, "keepalive_deferred")
+            return False
+
+    async def _rotate_locked(self, min_fresh_age_seconds: float) -> bool:
         async with self._recovery_lock:
             check_profile(self._profile)
             if get_auth_expired_cooldown_remaining(self._storage_state_path) > 0.0:

@@ -20,7 +20,7 @@ from ._mcp_pause import check_profile
 from ._stats import event
 from ._recaptcha import _allow_bundled_chromium, _resolve_headless, persistent_launch_extras, require_display
 from ._rpc import FLOW_BASE_URL
-from .exceptions import AuthError, GFlowError, ProfileLockedError
+from .exceptions import AuthError, GFlowError, ProfileLockedError, RateLimitedError, RpcError
 from .paths import (
     _atomic_write_json,
     get_active_profile,
@@ -243,6 +243,14 @@ def _merge_jar_into_storage_file(storage_path: Path, jar: httpx.Cookies) -> None
     _atomic_write_json(storage_path, data, mode=0o600)
 
 
+def _session_version(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
+    except FileNotFoundError:
+        return None
+
+
 async def rotate_google_cookies(
     storage_path: Path,
     *,
@@ -270,6 +278,7 @@ async def rotate_google_cookies(
             pass
 
     try:
+        version = _session_version(storage_path)
         base_jar = source_jar if source_jar is not None else load_cookies_from_storage(storage_path)
     except AuthError:
         return None
@@ -317,6 +326,9 @@ async def rotate_google_cookies(
             _ROTATE_CONSECUTIVE_429.pop(cooldown_key, None)
             _ROTATE_COOLDOWN_UNTIL.pop(cooldown_key, None)
             _ROTATE_AUTH_EXPIRED_STATE.pop(cooldown_key, None)
+            # Non-cooperating writers (e.g. a separate login tool) may have replaced it.
+            if _session_version(storage_path) != version:
+                return load_cookies_from_storage(storage_path)
             rotated_jar = client.cookies
             _merge_jar_into_storage_file(storage_path, rotated_jar)
             return load_cookies_from_storage(storage_path)
@@ -334,12 +346,16 @@ async def _verify_jar_against_flow(jar: httpx.Cookies) -> bool:
             timeout=12.0,
         ) as client:
             resp = await client.get(f"{FLOW_BASE_URL}/?pli=1")
+            if resp.status_code == 429:
+                raise RateLimitedError.from_http("session verification", resp.headers.get("Retry-After"))
+            if resp.status_code >= 500:
+                raise RpcError("Flow session verification unavailable", code=resp.status_code)
             url = str(resp.url)
             if "accounts.google.com" in url or "ServiceLogin" in url:
                 return False
             return '"SNlM0e":"' in resp.text
-    except Exception:
-        return False
+    except httpx.HTTPError as exc:
+        raise RpcError("Flow session verification unavailable") from exc
 
 
 def _is_unauthenticated_flow_url(url: str) -> bool:
@@ -434,6 +450,12 @@ async def _remint_from_browser_profile(
         return None
 
 
+def _check_rotation_limit(path: Path) -> None:
+    remaining = get_rotation_cooldown_remaining(path)
+    if remaining > 0:
+        raise RateLimitedError.from_http("RotateCookies", str(int(remaining) + 1))
+
+
 async def recover_google_session(
     *,
     profile: str,
@@ -452,19 +474,20 @@ async def recover_google_session(
             details={"profile": profile, "relogin_command": relogin_cmd},
         )
 
+    _check_rotation_limit(storage_path)
     # Rung 0: Reload storage_path from disk in case another process already rotated it
     if storage_path.exists():
         try:
             disk_jar = load_cookies_from_storage(storage_path)
             if await _verify_jar_against_flow(disk_jar):
-                rotated = await rotate_google_cookies(storage_path, source_jar=disk_jar)
                 event(profile, "recovery_disk")
-                return rotated or disk_jar
+                return disk_jar
         except AuthError:
             pass
 
         # Rung 1: Direct RotateCookies POST against storage_path
-        rotated = await rotate_google_cookies(storage_path)
+        rotated = await rotate_google_cookies(storage_path, respect_cooldown=True)
+        _check_rotation_limit(storage_path)
         if rotated is not None and await _verify_jar_against_flow(rotated):
             event(profile, "recovery_rotation")
             logger.info("Recovered Google Flow session via RotateCookies (Rung 1).")
@@ -489,11 +512,10 @@ async def recover_google_session(
                             os.chmod(storage_path, 0o600)
                         except OSError:
                             pass
-                        rotated = await rotate_google_cookies(storage_path, source_jar=sib_jar)
                         event(profile, "recovery_sibling")
                         logger.info("Recovered Google Flow session from active sibling profile %s (Rung 2).", candidate)
-                        return rotated or sib_jar
-                except Exception:
+                        return sib_jar
+                except (AuthError, OSError):
                     continue
 
     # Rung 3: Visible browser session recovery
@@ -531,7 +553,8 @@ def import_storage_state(
     load_cookies_from_storage(src)
     dest = get_storage_state_path(profile)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dest)
+    with ProfileLease(dest, purpose="session-import"):
+        shutil.copyfile(src, dest)
     try:
         os.chmod(dest, 0o600)
     except OSError:
@@ -591,7 +614,7 @@ async def login_via_browser(
     else:
         channels_to_try = [browser_channel]
 
-    async with ProfileLease(browser_dir, purpose="login"):
+    async with ProfileLease(dest, purpose="session-login"), ProfileLease(browser_dir, purpose="login"):
         if fresh and browser_dir.exists():
             shutil.rmtree(browser_dir)
             browser_dir.mkdir(parents=True, exist_ok=True)
