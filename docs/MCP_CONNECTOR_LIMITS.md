@@ -174,7 +174,7 @@ If the outcome is still unclear, leave the step blocked.
 ### Local MCP scheduler
 
 One server coordinates its active profile. `GFLOW_MCP_MAX_PENDING_OUTPUTS` defaults
-to **4** (positive integer). Images and videos share this conservative local pool.
+to **1** (positive integer). A request above the limit is rejected before submission. Images and videos share this conservative local pool.
 The video concurrency observation below only covers video renders. It does not
 establish a combined upstream limit. The local pool remains active when the
 separate request token bucket is disabled.

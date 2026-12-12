@@ -355,6 +355,7 @@ async def test_p0_3_session_auto_renewal_and_early_auth_expired() -> None:
 
 
 async def test_p1_4_soft_timeout_disconnect_safety_and_idempotency(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("GFLOW_MCP_MAX_PENDING_OUTPUTS", "2")  # Keep one pending while another disconnects.
     monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "gflow_home"))
     mock = HardenedMockClient()
     mock.poll_ready_after = 3  # first 3 polls stay "running", 4th completes

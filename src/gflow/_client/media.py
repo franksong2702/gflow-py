@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .._polling import DEFAULT_POLL_INTERVAL
+
 import dataclasses
 from collections.abc import Sequence
 import math
@@ -143,7 +145,7 @@ class _MediaMixin(ClientBase):
         trim_start_seconds: float | None = None,
         trim_end_seconds: float | None = None,
         wait: bool = True,
-        poll_interval: float = 2.0,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
         timeout: float = 120.0,
     ) -> MediaItem:
         """Upload own video footage (MP4/MOV/WebM/M4V/3GP/AVI, <= 100 MiB) into Google Flow.

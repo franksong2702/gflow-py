@@ -273,6 +273,7 @@ async def test_unknown_submission_holds_full_count_until_resolved(service, key):
 
 
 async def test_independent_ttl_releases_missing_and_unknown(monkeypatch):
+    monkeypatch.setenv("GFLOW_MCP_MAX_PENDING_OUTPUTS", "3")
     monkeypatch.setenv("GFLOW_MCP_PENDING_TTL_SECONDS", "1200")
     now = 0
     scheduler = GenerationScheduler(GenerationRateLimiter(capacity=0), clock=lambda: now)
@@ -342,3 +343,46 @@ async def test_concurrent_invalid_hint_cannot_replace_valid_cooldown(local):
                 raise RateLimitedError.from_http("rpc", "999999")
     clock.now = 30
     assert scheduler.status()["cooldown_remaining_seconds"] == 570
+
+
+async def test_default_capacity_is_one(monkeypatch):
+    monkeypatch.delenv("GFLOW_MCP_MAX_PENDING_OUTPUTS", raising=False)
+    scheduler = GenerationScheduler(GenerationRateLimiter(capacity=0))
+    assert scheduler.status()["max_outputs"] == 1
+    with pytest.raises(ValidationError):
+        async with scheduler.guard("video", 2, job_id="pair"):
+            pytest.fail("oversized submission")
+    scheduler.track("a", ["m"])
+    with pytest.raises(RateLimitedError):
+        async with scheduler.guard("image", 1, job_id="second"):
+            pytest.fail("capacity already in use")
+
+
+async def test_default_mutation_spacing(monkeypatch, tmp_path):
+    from gflow import _recaptcha
+
+    monkeypatch.delenv("GFLOW_MIN_MUTATION_INTERVAL", raising=False)
+    provider = _recaptcha.RecaptchaTokenProvider(tmp_path / "storage")
+    sleep = AsyncMock()
+    monkeypatch.setattr(_recaptcha.asyncio, "sleep", sleep)
+    monkeypatch.setattr(_recaptcha, "time", SimpleNamespace(monotonic=lambda: 100))
+    monkeypatch.setattr(_recaptcha.random, "uniform", lambda low, high: high)
+    await provider._pace_unlocked()
+    sleep.assert_not_awaited()
+    provider._last_mutation_ts = 97
+    await provider._pace_unlocked()
+    sleep.assert_awaited_once_with(32.0)
+
+
+async def test_image_wait_backs_off_and_caps(monkeypatch):
+    from gflow._client import image
+
+    sleep = AsyncMock()
+    monkeypatch.setattr(image.asyncio, "sleep", sleep)
+    pending = MediaItem("m", "p", status="running")
+    ready = MediaItem("m", "p", image_url="ready")
+    results = iter([[pending]] * 5 + [[ready]])
+    monkeypatch.setattr(image, "parse_poll_image_status_resp", lambda *a, **kw: next(results))
+    client = SimpleNamespace(_rpc=AsyncMock())
+    assert await FlowClient.poll_image_status(client, ["m"], wait=True) == [ready]
+    assert [call.args[0] for call in sleep.await_args_list] == [10, 15, 22.5, 30, 30]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from .._polling import poll_delays
 import hashlib
 import html
 import math
@@ -428,6 +429,7 @@ btn.addEventListener('click', async () => {{
                             wait=False,
                         )
                     if should_wait and not item.download_url:
+                        delays = poll_delays()
                         deadline = time.monotonic() + 25.0
                         while True:
                             polled = await scheduler.poll(client, [item.id])
@@ -435,7 +437,7 @@ btn.addEventListener('click', async () => {{
                                 item = polled[0]
                             if item.download_url or time.monotonic() >= deadline:
                                 break
-                            await asyncio.sleep(2.0)
+                            await asyncio.sleep(min(next(delays), max(0.0, deadline - time.monotonic())))
                     dl_info = config.download_link_for_media(item.id)
                     result = {
                         "media_id": item.id,
