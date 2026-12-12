@@ -183,3 +183,104 @@ def test_partial_quota_keeps_uncertain_stop(client, tmp_path, monkeypatch):
     assert error["next_action"] == "reconcile"
     assert error["details"]["media_ids"] == ["good", "failed"]
     assert client.calls == 1
+
+
+def test_default_file_resume_and_explicit_fresh_run(client, tmp_path):
+    path = tmp_path / "shots.json"
+    plan = {"project_id": "p", "steps": [{"op": "generate_image", "prompt": "private", "count": 2}]}
+    path.write_text(json.dumps(plan))
+    args = ["--json", "batch", str(path)]
+    runner = CliRunner()
+    assert runner.invoke(cli, args).exit_code == 0
+    state = tmp_path / "shots.json.state.json"
+    assert "private" not in state.read_text()
+    assert state.stat().st_mode & 0o077 == 0
+    second = json.loads(runner.invoke(cli, args).output)
+    assert second["skipped_count"] == 1 and client.calls == 1
+    assert [r["id"] for r in second["results"][0]["items"]] == ["asset-1", "asset-2"]
+    plan["resume"] = True
+    path.write_text(json.dumps(plan))
+    assert runner.invoke(cli, [*args, "--no-resume"]).exit_code == 0
+    assert client.calls == 2
+    assert runner.invoke(cli, args).exit_code == 0
+    assert client.calls == 2
+
+
+def test_default_interrupt_stops_next_plain_run(client, tmp_path, monkeypatch):
+    async def interrupt(*args, **kwargs):
+        client.calls += 1
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(client, "generate_image", interrupt)
+    path = tmp_path / "shots.json"
+    path.write_text(json.dumps({"steps": [{"op": "generate_image", "prompt": "test"}]}))
+    args = ["--json", "batch", str(path)]
+    assert CliRunner().invoke(cli, args).exit_code != 0
+    result = CliRunner().invoke(cli, args)
+    assert json.loads(result.output)["error"]["next_action"] == "reconcile"
+    assert client.calls == 1
+
+
+@pytest.mark.parametrize("corrupt", [
+    {"projects": {"default": {"root": {"id": "p"}}}},
+    {"projects": {"default": {"root": {"signature": "bad"}}}},
+    {"projects": []}, {"scopes": {"default:p": []}},
+    {"scopes": {"default:p": {"step_0": {"media_ids": [{}]}}}},
+])
+def test_corrupt_checkpoint_stops_before_project(client, tmp_path, monkeypatch, corrupt):
+    monkeypatch.setattr(CliState, "make_client", lambda self: pytest.fail("opened a session"))
+    path = tmp_path / "shots.json"
+    path.write_text(json.dumps({"create_project": "test", "steps": [{"op": "generate_image"}]}))
+    state = tmp_path / "shots.json.state.json"
+    original = json.dumps({"scopes": {}, **corrupt})
+    state.write_text(original)
+    result = CliRunner().invoke(cli, ["--json", "batch", str(path)])
+    assert result.exit_code != 0
+    assert json.loads(result.output)["error"]["next_action"] == "reconcile"
+    assert state.read_text() == original
+
+
+def test_default_upload_checkpoint_omits_private_fields(client, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    source = tmp_path / "private-photo.jpg"
+    source.write_bytes(b"fake")
+    upload = AsyncMock(return_value=MediaItem("a", "p", image_url="signed-link", prompt="secret"))
+    monkeypatch.setattr(client, "upload_image", upload, raising=False)
+    path = tmp_path / "shots.json"
+    path.write_text(json.dumps({"steps": [{"op": "upload_image", "path": str(source)}]}))
+    for _ in range(2):
+        result = CliRunner().invoke(cli, ["--json", "batch", str(path)])
+        assert result.exit_code == 0, result.output
+    upload.assert_awaited_once()
+    raw = (tmp_path / "shots.json.state.json").read_text()
+    assert all(value not in raw for value in ("private-photo", "signed-link", "secret"))
+
+
+def test_stdin_state_and_dry_run(client, tmp_path):
+    state = tmp_path / "progress.json"
+    plan = json.dumps({"state_file": str(state), "steps": [{"op": "generate_image", "prompt": "shot"}]})
+    runner = CliRunner()
+    args = ["--json", "batch", "-"]
+    dry = runner.invoke(cli, [*args, "--dry-run", "--offline"], input=plan)
+    assert dry.exit_code == 0, dry.output
+    assert not state.exists() and client.calls == 0
+    for _ in range(2):
+        result = runner.invoke(cli, args, input=plan)
+        assert result.exit_code == 0, result.output
+    assert state.exists() and client.calls == 1
+
+
+def test_legacy_video_upload_requires_review(client, tmp_path, monkeypatch):
+    from gflow.cli.batch import _batch_file_sig
+    monkeypatch.setenv("GFLOW_PROFILE", "test")
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"offline")
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps({"project_id": "p", "steps": [
+        {"op": "upload_video", "path": str(source), "trim_start": 1}
+    ]}))
+    cached = {"op": "upload_video", "media_id": "old", "source_sig": _batch_file_sig(source)}
+    (tmp_path / "plan.json.state.json").write_text(json.dumps({"scopes": {"test:p": {"step_0": cached}}}))
+    result = CliRunner().invoke(cli, ["--json", "batch", str(path)])
+    assert json.loads(result.output)["error"]["next_action"] == "reconcile"

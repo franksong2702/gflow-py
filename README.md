@@ -215,7 +215,17 @@ Inspection limits the primary frame to 40 megapixels and each subprocess to
 
 ### 3. Single-Session Batching (`gflow batch`) & Safe Multi-Batch Pacing
 
-Use `batch --resume` **from the first run** with a file manifest (stdin requires `state_file`). Keep the sidecar. Matching profile, project and inputs reuse all completed media IDs, including steps without downloads. Missing downloads are recovered by ID. Edited inputs or a different scope may cost credits even if an old output file exists. A legacy render row without a fingerprint, an interrupted SDK wait or an incomplete result requires reconciliation. Check Flow before choosing `skip_existing: false` to explicitly regenerate. Do not run the same CLI plan concurrently.
+File batches now save and resume by default. Keep `<manifest>.state.json` private
+and out of version control. It contains profile, project and media identifiers.
+Use `state_file` for a different writable location. Stdin without `state_file`
+has no durable progress. Dry runs do not read or write checkpoints.
+
+`--no-resume` deliberately reruns the plan and writes fresh checkpoints for
+executed steps. It can spend credits again. A manifest can set `resume: false`
+or a step can opt out via `skip_existing: false`. Check existing results first. Older video uploads lack trim metadata and require
+reconciliation before reuse.
+
+Matching profile, project and inputs reuse all completed media IDs, including steps without downloads. Missing downloads are recovered by ID. Edited inputs or a different scope may cost credits even if an old output file exists. A legacy render row without a fingerprint, an interrupted SDK wait or an incomplete result requires reconciliation. Check Flow before choosing `skip_existing: false` to explicitly regenerate. Do not run the same CLI plan concurrently.
 
 See the [Flow capability audit](docs/FLOW_CAPABILITIES.md) for documented features, implementation gaps and checks still needed. Nano Banana 3 accepts up to 14 reference images per request. In image steps
 pass `refs` as a list. Omit `resolution`, `native_resolution` and `style_preset`

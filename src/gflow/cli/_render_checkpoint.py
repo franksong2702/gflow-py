@@ -45,6 +45,64 @@ def reconcile(ids: list[str] | None = None) -> GFlowError:
                       retriable=False, next_action="reconcile", details={"media_ids": ids or []})
 
 
+def _nonempty(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid_signature(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _validate_step(row: Row) -> None:
+    if row.get("state") == "completed" and not _valid_signature(row.get("fingerprint")):
+        raise reconcile()
+    ids = row.get("media_ids", [])
+    if not isinstance(ids, list) or not all(_nonempty(mid) for mid in ids):
+        raise reconcile()
+    if not isinstance(row.get("files", {}), dict):
+        raise reconcile()
+
+
+def validate_checkpoint(doc: Any) -> Row:
+    """Validate nested records before a project, upload or render can be created."""
+    if not isinstance(doc, dict) or "scopes" not in doc:
+        raise reconcile()
+    for section in ("projects", "scopes"):
+        buckets = doc.get(section, {})
+        if not isinstance(buckets, dict):
+            raise reconcile()
+        for bucket in buckets.values():
+            if not isinstance(bucket, dict):
+                raise reconcile()
+            for row in bucket.values():
+                if not isinstance(row, dict):
+                    raise reconcile()
+                if section == "projects":
+                    if not _valid_signature(row.get("signature")) or not _nonempty(row.get("id")):
+                        raise reconcile()
+                else:
+                    _validate_step(row)
+    return doc
+
+
+def upload_signature(source: str | None, step: Row) -> str | None:
+    if not source or "?" in source:
+        return None
+    return _digest([source, step.get("trim_start"), step.get("trim_end")])
+
+
+def upload_matches(row: Row, source: str | None, step: Row) -> bool:
+    signature = upload_signature(source, step)
+    if not signature:
+        return False
+    if row.get("source_sig") == signature:
+        return True
+    # Old video entries did not record trim settings. Avoid silently reusing a different cut.
+    if row.get("source_sig") == source and row.get("op") == "upload_video":
+        raise reconcile([row["media_id"]] if row.get("media_id") else [])
+    return row.get("source_sig") == source
+
+
 def _stamp(path: Path) -> str | None:
     if not path.is_file():
         return None

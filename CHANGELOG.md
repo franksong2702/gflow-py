@@ -11,10 +11,12 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Changed
 
+- File-based CLI batches now save progress and reuse matching results by default (#120). **Migration** — keep the private `<manifest>.state.json` or configure `state_file` in a writable location. Use `--no-resume` only for a deliberate fresh run that may spend credits again. Stdin needs `state_file` for persistence. New upload records store IDs and a fingerprint instead of full media metadata. Legacy video uploads with unverified trim settings require reconciliation.
 - Session rotation and automatic repair now default to off (#119). Expired sessions stop with `AUTH_EXPIRED` without auth replay. **Migration** — set `GFLOW_KEEPALIVE=1` and `GFLOW_AUTO_RECOVER=1` in each relevant process to opt back into both. Ordinary Flow HTTP requests remain possible with both off.
 
 ### Fixed
 
+- Invalid nested checkpoint records now stop with `reconcile` before creating projects or submitting work (#120).
 - Generation tools stop waiting for polls at 50s including pacing and submission, returning the saved job for later polling. Submission itself can take longer. SDK poll intervals below 1s now start at 1s and back off (#121).
 
 - With recovery disabled, MCP picks up a replacement login file on the next session call without restarting or replaying the failed operation (#119).

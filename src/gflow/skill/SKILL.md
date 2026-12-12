@@ -32,7 +32,8 @@ writes in one session and respect polling backoff. Do not speed up retries. Gene
 Submission can take longer. Use a stable idempotency key from the first call and
 poll by key after a timeout. Empty items with a running job do not justify resubmission.
 
-Use CLI batch `--resume` from the first run and keep its sidecar. Checkpoints
+File batches automatically save and resume. Keep the private sidecar. Use
+`state_file` for stdin. Avoid `--no-resume` unless explicitly asked to rerun. Checkpoints
 are scoped to the profile, project and effective inputs. Changing them can
 spend credits. If a submission is uncertain, check existing media first.
 Never delete a checkpoint or force a fresh run to bypass a stop.
