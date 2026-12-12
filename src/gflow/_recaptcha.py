@@ -630,12 +630,14 @@ class RecaptchaTokenProvider:
         async with self._lock:
             for attempt in range(2):
                 dispatched = False
+                sent_rpc_id: str | None = None
                 try:
                     await self._pace_unlocked()
                     page = await self._ensure_page(project_id=project_id)
                     token = await self._mint_unlocked(page, action)
                     self._last_mutation_ts = time.monotonic()
                     rpc_id, payload = build_fn(token)
+                    sent_rpc_id = rpc_id
                     self._req_counter += 100000
 
                     inner_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -688,6 +690,8 @@ class RecaptchaTokenProvider:
                         if exc.charged == "maybe" and exc.next_action == "retry":
                             exc.retriable = False
                             exc.next_action = "reconcile"
+                            exc.details.setdefault("action", action)
+                            exc.details.setdefault("rpc_id", sent_rpc_id)
                         raise
                     if type(exc) is GFlowError and exc.retriable and attempt == 0:
                         await self._close_unlocked()
@@ -705,7 +709,14 @@ class RecaptchaTokenProvider:
                         charged="maybe" if dispatched else "no",
                         next_action="reconcile" if dispatched else "retry",
                     )
-                    err.details.update({"action": action, "cause": type(exc).__name__})
+                    err.details.update(
+                        {
+                            "action": action,
+                            "rpc_id": sent_rpc_id,
+                            "cause": type(exc).__name__,
+                            "cause_message": str(exc)[:300],
+                        }
+                    )
                     raise err from exc
         raise RpcError("Unreachable call_guarded_rpc state", error_code=ERR_UPSTREAM_ERROR)
 

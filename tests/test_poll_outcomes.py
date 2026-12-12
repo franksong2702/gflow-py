@@ -16,7 +16,9 @@ from gflow.types import MediaItem
 
 def _client(monkeypatch, summary, detail):
     monkeypatch.setattr("gflow._client.video.parse_generation_response", lambda raw: summary)
-    return SimpleNamespace(_rpc=SimpleNamespace(call=AsyncMock(return_value=[])), get_media=detail)
+    fake = SimpleNamespace(_rpc=SimpleNamespace(call=AsyncMock(return_value=[])), get_media=detail)
+    fake._poll_detail = lambda mid, cur: FlowClient._poll_detail(fake, mid, cur)  # bind the real helper
+    return fake
 
 
 @pytest.mark.parametrize("error", [AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError])
