@@ -166,22 +166,31 @@ def test_upgrade_preserves_history_and_prunes_expired():
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
+def _drained_report():
+    # The stats writer can outlive both submit() and the first bounded report().
+    deadline = time.monotonic() + 5
+    result = stats.report("shared")
+    while result["pending_writes"] and time.monotonic() < deadline:
+        result = stats.report("shared")
+    assert result["pending_writes"] == 0
+    return result
+
+
 def test_permanent_lock_counts_drop_without_retrying_generation():
     submit("a")
+    assert _drained_report()["dropped_writes"] == 0
     path = get_profile_dir("shared") / "stats.sqlite3"
     with closing(sqlite3.connect(path)) as db:
         db.execute("BEGIN IMMEDIATE")
         finish("a")
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            result = stats.report("shared")
-            if not result["pending_writes"]:
-                break
+        result = _drained_report()
         assert result["dropped_writes"] == 1
         assert result["outcomes"] == {"running": 1}
         assert "incomplete" in result["advice"][0]
     finish("a")
-    assert stats.report("shared")["outcomes"] == {"completed": 1}
+    result = _drained_report()
+    assert result["dropped_writes"] == 1
+    assert result["outcomes"] == {"completed": 1}
 
 
 def test_first_report_waits_for_schema_without_delaying_risk_event(monkeypatch):
