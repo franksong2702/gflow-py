@@ -268,6 +268,7 @@ class _MediaMixin(ClientBase):
         timestamp_seconds: float = 0.0,
         *,
         file_name: str = "frame.png",
+        fetch_details: bool = True,
     ) -> MediaItem:
         """Extract a still frame from an existing Flow video clip as a reusable image MediaItem."""
         pid = await self.resolve_project_id(project_id)
@@ -281,7 +282,8 @@ class _MediaMixin(ClientBase):
         items = parse_generation_response(raw)
         if not items:
             raise GenerationError(f"Frame capture returned no MediaItem: {raw}")
-        return await self.get_media(items[0].id)
+        # Batch callers persist the returned ID before making a separate read.
+        return await self.get_media(items[0].id) if fetch_details else items[0]
 
     async def download_media(
         self,

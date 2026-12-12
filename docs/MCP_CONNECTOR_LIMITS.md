@@ -95,8 +95,10 @@ For example, these three steps animate a generated frame and create a separate p
 - To stop future advances use `flow_batch_cancel(project_id, batch_key,
   expected_revision)`. It preserves the current job, assets and budget. Already
   submitted work can still finish and cost credits. If an advance is in progress,
-  wait for it to settle and read status. While cancelled, submit and resume
-  only report status. Use `flow_poll_media` with the retained job ID if needed.
+  wait for it to settle and read status. While cancelled, duplicate submit and
+  status are local. Call resume with the original steps to collect a running
+  result once. No new step is dispatched. The batch remains cancelled even
+  if the last output finishes. There is no background polling.
   To continue, use the same cancel tool with `reopen=true` and the latest
   revision. This only unlocks the batch. Resolve account pauses separately,
   then resume with the original manifest.
@@ -109,7 +111,10 @@ For example, these three steps animate a generated frame and create a separate p
   a UUID or a previous single video such as `$clip`. The server verifies the
   source against the project before use. Omit `count`. Frame saving accepts
   `at` in seconds (default 0), produces one reusable image and needs no
-  prompt. If its result is uncertain, inspect project media and resolve it.
+  prompt. A saved ID without a ready link is checkpointed before detail reads.
+  Resume reads that ID without saving again. After three incomplete reads,
+  an unverifiable result or a missing ID, inspect project media and use
+  explicit resolution. A transient read error leaves the ID available for retry.
   Extension and editing require a prompt and support model, aspect_ratio,
   resolution and image refs. Set `model="omni"` and `duration` for Omni
   extension. Editing defaults to Omni and accepts `start_time_seconds`

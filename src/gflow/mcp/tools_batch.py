@@ -14,7 +14,7 @@ from ..exceptions import GFlowError, NotFoundError, ValidationError
 from ..preflight import _ref_token, _video_duration
 from ._batch import BatchStore, Row, digest, plan_steps, revise
 from ._batch_budget import configure, release_unsubmitted, reserve
-from ._batch_resolve import resolve, verify_ready
+from ._batch_resolve import _verify_membership, resolve, verify_ready
 from ._errors import structured_tool
 from ._toolctx import ToolContext
 
@@ -76,12 +76,37 @@ async def _frame(ctx: ToolContext, store: BatchStore, record: Row, row: Row, arg
         row["status"] = "uncertain"
         store.save(record)
         item = await client.save_video_frame(
-            args["project_id"], args["video_media_id"], timestamp_seconds=args["timestamp_seconds"]
+            args["project_id"], args["video_media_id"], timestamp_seconds=args["timestamp_seconds"],
+            fetch_details=False,
         )
         row["media_ids"] = [item.id] if item.id else []
-        if item.id and item.project_id == args["project_id"] and item.media_type == "image" and item.download_url:
-            row["status"] = "completed"
+        if item.id:
+            row["status"] = "running"
+            if item.project_id == args["project_id"] and item.media_type == "image" and item.download_url:
+                row["status"] = "completed"
         store.save(record)
+
+
+async def _frame_status(ctx: ToolContext, project: str, mid: str) -> str:
+    """Read an existing frame only. Never repeat the save to refresh a link."""
+    try:
+        with ctx.scheduler.mutation():
+            item = await (await ctx.manager.get()).get_media(mid)
+        if item.id != mid or (item.project_id and item.project_id != project):
+            return "uncertain"
+        if item.status == "failed":
+            return "uncertain"
+        if item.status in ("running", "pending"):
+            return "running"
+        if item.media_type != "image":
+            return "uncertain"
+        if not item.download_url:
+            return "running"
+        if not item.project_id:
+            await _verify_membership(ctx, project, {mid})
+    except (NotFoundError, ValidationError):
+        return "uncertain"
+    return "completed"
 
 
 async def _submit(ctx: ToolContext, store: BatchStore, record: Row, row: Row, args: Row) -> None:
@@ -111,7 +136,15 @@ async def _submit(ctx: ToolContext, store: BatchStore, record: Row, row: Row, ar
     store.save(record)
 
 
-async def _recover(ctx: ToolContext, store: BatchStore, record: Row, row: Row) -> None:
+async def _recover(ctx: ToolContext, store: BatchStore, record: Row, row: Row, project: str) -> None:
+    if row["op"] == "frame_save":
+        row["status"] = await _frame_status(ctx, project, row["media_ids"][0])
+        if row["status"] == "running":
+            row["frame_checks"] = row.get("frame_checks", 0) + 1
+            if row["frame_checks"] >= 3:
+                row["status"] = "uncertain"  # Preserve the ID for explicit reconciliation.
+        store.save(record)
+        return
     if row["status"] == "submitting":
         job = _lookup(ctx, row["idempotency_key"])
         if not job:
@@ -184,7 +217,7 @@ async def _advance(ctx: ToolContext, store: BatchStore, project: str, record: Ro
                 args["max_credits"] = await reserve(ctx, record, row, steps, i)
             await _submit(ctx, store, record, row, args)
         elif row["status"] in {"submitting", "running"}:
-            await _recover(ctx, store, record, row)
+            await _recover(ctx, store, record, row, project)
         break
     return store.status()
 
@@ -195,6 +228,10 @@ async def _run(ctx: ToolContext, store: BatchStore, project: str, steps: list[Ro
     if resume and old is None:
         raise NotFoundError("Cannot resume a missing batch. Check project_id and batch_key.")
     if old and old.get("cancelled"):
+        # Never pass cancelled plans through revision, budgeting or dispatch.
+        active = next((r for r in old["steps"] if r["status"] != "completed"), None)
+        if resume and active and active["status"] in {"submitting", "running"}:
+            await _recover(ctx, store, old, active, project)
         return store.status()
     record = revise(plan_steps(steps), old, revision)
     configure(record, cap, new=old is None)
@@ -247,6 +284,7 @@ def register(ctx: ToolContext) -> None:
         project_id: str, batch_key: str, steps: list[dict[str, Any]], expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Resend the manifest to poll a running step or submit one pending step (may spend credits).
+        While cancelled, only poll existing work. A running frame_save reads the saved ID.
         Use flow_batch_status for a read-only check. Use flow_batch_resolve for uncertain or failed steps.
         A changed manifest is rejected without the current expected_revision. Changed steps and their dependents rerun.
         """
@@ -257,7 +295,8 @@ def register(ctx: ToolContext) -> None:
     async def flow_batch_cancel(
         project_id: str, batch_key: str, expected_revision: int, reopen: bool = False,
     ) -> dict[str, Any]:
-        """Stop future advances locally. Already submitted work may finish and incur charges.
+        """Stop new submissions locally. Already submitted work may finish and incur charges.
+        While cancelled, resume only collects an existing result. Status never polls.
         Use reopen=true with the latest revision to allow a separate resume. Never clears profile pauses.
         """
         store = BatchStore(ctx.resolved_profile, project_id, batch_key)

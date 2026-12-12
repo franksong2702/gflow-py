@@ -140,7 +140,7 @@ class BatchStore:
             raise NotFoundError("No batch for this profile, project and key.")
         if expected_revision != record["revision"]:
             raise ValidationError("Stale revision. Read flow_batch_status first.")
-        if all(r["status"] == "completed" for r in record["steps"]):
+        if not record.get("cancelled") and all(r["status"] == "completed" for r in record["steps"]):
             raise ValidationError("The batch has already completed.")
         if bool(record.get("cancelled")) == reopen:
             record["cancelled"] = not reopen

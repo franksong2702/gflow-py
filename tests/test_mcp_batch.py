@@ -566,7 +566,7 @@ async def test_frame_extend_edit_restart_and_revise(batch):
     client.extend_video = AsyncMock(return_value=[MediaItem("clip", "proj", status="running")])
     client.edit_video = AsyncMock(return_value=[MediaItem("cut", "proj", status="running")])
     assert (await endpoint(client)("submit", steps))["current_step"] == "next"
-    client.save_video_frame.assert_awaited_once_with("proj", VIDEO_ID, timestamp_seconds=1.5)
+    client.save_video_frame.assert_awaited_once_with("proj", VIDEO_ID, timestamp_seconds=1.5, fetch_details=False)
     call = endpoint(client)
     assert (await call("resume", steps))["current_step"] == "cut"
     assert client.extend_video.await_args.kwargs["references"] == ["still"]
@@ -665,3 +665,116 @@ async def test_restricted_mcp_restart_preserves_cancellation_and_budget(batch):
         assert done.structured_content["budget"]["estimated_committed"] == 6
         await mcp.call_tool("flow_batch_resume", plan)
     assert client.generate_image.await_count == client.list_models.await_count == 2
+
+
+async def test_cancelled_resume_only_collects_existing_work(batch):
+    client, steps = batch
+    steps = steps[::2]
+    quotes(client, 3)
+    client.poll_media.side_effect = [
+        [MediaItem("a", "proj", status="running")],
+        [MediaItem("a", "proj", image_url="done")],
+    ]
+    call = endpoint(client)
+    await call("submit", steps, max_credits=3)
+    stopped = await call("cancel", expected_revision=1)
+    assert await call("submit", steps) == stopped
+    assert client.poll_media.await_count == 1
+    again = endpoint(client)
+    result = await again("resume", steps)
+    assert result["status"] == "cancelled" and result["current_step"] == "third"
+    assert result["steps"][0]["media_ids"] == ["a"]
+    assert result["budget"] == stopped["budget"]
+    assert await again("resume", steps) == result
+    assert client.poll_media.await_count == 2
+    client.generate_image.assert_awaited_once()
+
+
+async def test_cancel_last_running_step_releases_capacity(batch):
+    client, steps = batch
+    client.poll_media.side_effect = [
+        [MediaItem("a", "proj", status="running")],
+        [MediaItem("a", "proj", image_url="done")],
+    ]
+    server = create_server(profile="work", client_factory=lambda: client)
+    args = dict(project_id="proj", batch_key="movie")
+    submit = (await server.get_tool("flow_batch_submit")).fn
+    cancel = (await server.get_tool("flow_batch_cancel")).fn
+    resume = (await server.get_tool("flow_batch_resume")).fn
+    status = (await server.get_tool("flow_scheduler_status")).fn
+    await submit(**args, steps=steps[:1])
+    await cancel(**args, expected_revision=1)
+    assert (await status())["pending_outputs"] == 1
+    settled = await resume(**args, steps=steps[:1])
+    assert settled["steps"][0]["status"] == "completed"
+    assert (await status())["pending_outputs"] == 0
+    assert (await cancel(**args, expected_revision=2, reopen=True))["status"] == "completed"
+    client.generate_image.assert_awaited_once()
+
+
+async def test_frame_details_survive_read_error_delay_and_cancellation(batch):
+    from gflow.exceptions import RpcError
+    client, _ = batch
+    steps = [dict(step_id="still", op="frame_save", video_media_id=VIDEO_ID)]
+    client.get_media = AsyncMock(side_effect=[
+        MediaItem(VIDEO_ID, "proj", media_type="video", video_url="source"),
+        RpcError("detail unavailable"),
+        MediaItem("still", "proj", media_type="image", status="running"),
+        MediaItem("still", "proj", media_type="image", image_url="ready"),
+    ])
+    client.save_video_frame = AsyncMock(return_value=MediaItem("still", None))
+    await endpoint(client)("submit", steps)
+    assert (await endpoint(client)("status"))["steps"][0]["media_ids"] == ["still"]
+    with pytest.raises(ToolError, match="detail unavailable"):
+        await endpoint(client)("resume", steps)
+    assert (await endpoint(client)("resume", steps))["status"] == "running"
+    await endpoint(client)("cancel", expected_revision=1)
+    done = await endpoint(client)("resume", steps)
+    assert done["steps"][0]["status"] == "completed"
+    client.save_video_frame.assert_awaited_once()
+    assert client.get_media.await_count == 4
+
+
+@pytest.mark.parametrize("bad", [
+    MediaItem("other", "proj", media_type="image", image_url="x"),
+    MediaItem("still", "foreign", media_type="image", image_url="x"),
+    MediaItem("still", "proj", media_type="video", video_url="x"),
+])
+async def test_frame_mismatch_does_not_complete_or_repeat(batch, bad):
+    client, _ = batch
+    steps = [dict(step_id="still", op="frame_save", video_media_id=VIDEO_ID)]
+    client.get_media = AsyncMock(side_effect=[MediaItem(VIDEO_ID, "proj", media_type="video", video_url="ok"), bad])
+    client.save_video_frame = AsyncMock(return_value=MediaItem("still", "proj", media_type="image"))
+    assert (await endpoint(client)("submit", steps))["status"] == "running"
+    assert (await endpoint(client)("resume", steps))["status"] == "uncertain"
+    client.save_video_frame.assert_awaited_once()
+
+
+async def test_persistently_missing_link_remains_resolvable(batch):
+    client, _ = batch
+    steps = [dict(step_id="first", op="frame_save", video_media_id=VIDEO_ID)]
+    frame = MediaItem("still", "proj", media_type="image")
+    client.get_media = AsyncMock(side_effect=[
+        MediaItem(VIDEO_ID, "proj", media_type="video", video_url="ok"), frame, frame, frame,
+        MediaItem("still", "proj", media_type="image", image_url="ready"),
+    ])
+    client.save_video_frame = AsyncMock(return_value=frame)
+    await endpoint(client)("submit", steps)
+    for expected in ("running", "running", "uncertain"):
+        assert (await endpoint(client)("resume", steps))["status"] == expected
+    resolved = await endpoint(client)("resolve", **decision("found", media_ids=["still"]))
+    assert resolved["status"] == "completed"
+    client.save_video_frame.assert_awaited_once()
+
+
+async def test_frame_sdk_can_checkpoint_before_reading_details():
+    from gflow._client.media import _MediaMixin
+
+    client = MagicMock()
+    client.resolve_project_id = AsyncMock(return_value="proj")
+    client._rpc.call = AsyncMock(return_value=[["still", "proj", None, None, None, []]])
+    client.get_media = AsyncMock(side_effect=AssertionError("detail before checkpoint"))
+    saved = await _MediaMixin.save_video_frame(client, "proj", VIDEO_ID, fetch_details=False)
+    assert saved.id == "still"
+    client.get_media.assert_not_called()
+    client._rpc.call.assert_awaited_once()
