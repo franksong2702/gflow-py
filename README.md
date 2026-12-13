@@ -244,6 +244,16 @@ Explicit Veo requests still default to 8s. Previously the CLI, SDK and batches
 defaulted to Fast 8s. Costs can change. Check `flow_preflight` with an account
 catalog and use a credit cap, or specify `--model fast --duration 8` if available.
 
+[Omni plan limits](https://support.google.com/flow/answer/16352836?hl=en) apply to text,
+start-frame, reference video and edit spans. Free accounts can use 3–10s.
+Paid accounts can use up to 15s when the model supports it. Extension and
+first+last frame generation remain limited to 10s. Offline preflight marks
+11–15s with `requires_paid_plan`. Use online preflight to check the account.
+Unknown tiers cannot submit clips over 10s. A catalog listing alone cannot
+confirm the subscription. The current adapter treats service tier 1 as entry
+and 2 as paid. These internal identifiers are a working assumption based on
+repository fixtures, separate from the published durations.
+
 Discover supported modes before picking a model. Run `gflow --json capabilities --kind video` or call `flow_capabilities(kind="video")` for an offline comparison. Use `image` for image aliases. The [Google Flow model matrix](https://support.google.com/flow/answer/16352836?hl=en) is a dated snapshot. For example, Veo Lite lists 4, 6 and 8 seconds for text generation, while this client accepts only 8.
 
 Add `--account` (MCP `offline=false`) to read the model catalog once. Each row separates `documented`, `implemented`, `account` and `live_verified`. Catalog status reflects family flags for the resolved 16:9 keys at 720p for video. A mixed result groups durations under `seconds_by_status`. Missing entries and unknown flags do not establish access. No sample generation is performed, so `live_verified` stays null.

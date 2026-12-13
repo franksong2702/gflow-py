@@ -147,9 +147,12 @@ def capabilities(
         for alias in aliases:
             for mode in modes:
                 variants = _variants(alias, mode, keys)
+                implemented = _implementation(mode, variants)
+                if alias == "omni" and mode in {"TEXT", "START_FRAME", "REFERENCES", "EDIT_VIDEO"}:
+                    implemented["max_seconds_by_plan"] = {"free": 10, "paid": 15, "unknown": 10}
                 rows.append({
                     "kind": family, "model": alias, "mode": mode,
-                    "documented": _documented(alias, mode), "implemented": _implementation(mode, variants),
+                    "documented": _documented(alias, mode), "implemented": implemented,
                     "account": _account(variants, flags), "live_verified": None,
                 })
     return {

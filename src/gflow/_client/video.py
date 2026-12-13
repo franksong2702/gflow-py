@@ -32,13 +32,13 @@ from ..exceptions import (
     RpcError,
     ValidationError,
 )
-from .._validate import check_edit_request, check_video_request
+from .._validate import check_edit_request, check_long_omni, check_video_request, omni_limit
 from ..types import (
     MediaItem,
 )
 
 
-from ._base import MIN_EDIT_VIDEO_SECONDS, MAX_EDIT_VIDEO_SECONDS, ClientBase
+from ._base import MIN_EDIT_VIDEO_SECONDS, ClientBase
 
 
 class _VideoMixin(ClientBase):
@@ -80,6 +80,8 @@ class _VideoMixin(ClientBase):
             n_references=len(references or []),
             valid_keys=valid_vid_keys,
         )
+        if plan.requires_paid:
+            check_long_omni(await self._video_tier(), plan.model_key)
         await self._enforce_credit_budget(plan.model_key, kind="video", count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
@@ -218,7 +220,7 @@ class _VideoMixin(ClientBase):
         """
         valid_vid_keys = await self._get_valid_model_keys("video")
         # Keep the same tier for validation, budgeting and the eventual request builder.
-        edit_tier = await self._edit_tier()
+        edit_tier = await self._video_tier()
         resolved_key = check_edit_request(
             model,
             prompt=prompt,
@@ -232,6 +234,9 @@ class _VideoMixin(ClientBase):
             service_tier=edit_tier,
             valid_keys=valid_vid_keys,
         )
+        max_edit_sec = omni_limit(edit_tier, resolved_key)
+        if end_time_seconds is not None and end_time_seconds - (start_time_seconds or 0) > 10:
+            check_long_omni(edit_tier, resolved_key)
         await self._enforce_credit_budget(resolved_key, kind="video", count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
@@ -273,20 +278,13 @@ class _VideoMixin(ClientBase):
                 eff_aspect = "16:9"
         resolve_video_aspect(eff_aspect)
 
-        max_edit_sec = 10.0 if "edit_entry" in resolved_key else MAX_EDIT_VIDEO_SECONDS
         src_duration = (
             src_media.duration_seconds
             if (src_media is not None and src_media.duration_seconds and src_media.duration_seconds > 0)
             else None
         )
         eff_start = float(start_time_seconds) if start_time_seconds is not None else 0.0
-        eff_end: float | None
         if end_time_seconds is not None:
-            if (float(end_time_seconds) - eff_start) > max_edit_sec:
-                raise ValidationError(
-                    f"Edit clip window ({float(end_time_seconds) - eff_start:.2f}s) exceeds maximum "
-                    f"{int(max_edit_sec)}s supported by model {resolved_key!r}."
-                )
             eff_end = float(end_time_seconds)
         elif src_duration is not None and src_duration > 0:
             if src_duration <= eff_start:
@@ -299,11 +297,11 @@ class _VideoMixin(ClientBase):
                     f"Source video clip ({eff_end - eff_start:.2f}s) is shorter than the 3s minimum for Omni video editing."
                 )
         else:
-            eff_end = None
+            # Missing source metadata must not turn a capped edit into an unbounded request.
+            eff_end = eff_start + max_edit_sec
 
-        has_start = start_time_seconds is not None or eff_end is not None
-        edit_start_frame = round(eff_start * fps) if has_start else None
-        edit_end_frame = round(eff_end * fps) if eff_end is not None else None
+        edit_start_frame = round(eff_start * fps)
+        edit_end_frame = round(eff_end * fps)
 
         ref_ids = (
             [await self._ensure_media_id(pid, r) for r in (references or [])]
@@ -324,7 +322,7 @@ class _VideoMixin(ClientBase):
                 edit_video_media_id=video_media_id,
                 edit_start_frame=edit_start_frame,
                 edit_end_frame=edit_end_frame,
-                edit_start_time_seconds=eff_start if has_start else None,
+                edit_start_time_seconds=eff_start,
                 edit_end_time_seconds=eff_end,
                 reference_media_ids=ref_ids if ref_ids else None,
                 recaptcha_token=tok,

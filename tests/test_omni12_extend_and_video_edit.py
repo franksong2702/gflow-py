@@ -444,6 +444,7 @@ async def test_client_extend_duration_and_edit_video_local_upload(tmp_path: Path
     await client.extend_video(pid, "vid-base", "continue default", model="omni", wait=False)
     assert captured_guarded[-1][2][0][0][2] == "macaron_cookie_extend_8s"
 
+    client._cached_service_tier = 2  # Simulate the paid plan for the 15s edit.
     # 3. edit_video with local MP4 file auto-uploads via Scotty, preserves 9:16 portrait from source,
     #    and clamps 15.04s source clip to 15.0s edit window!
     local_mp4 = tmp_path / "portrait_clip.mp4"

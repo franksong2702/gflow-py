@@ -77,7 +77,7 @@ class ClientBase:
         ) -> Any:
             ...
 
-        async def _edit_tier(self) -> int | None:
+        async def _video_tier(self) -> int | None:
             ...
 
         async def _enforce_credit_budget(
