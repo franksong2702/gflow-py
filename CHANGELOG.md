@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Added
+
+- Local guarded-write history with session update, verification, recovery and scheduling context in JSON stats and flow_stats (#119).
+
 ## [0.8.3] - 2026-12-13
 
 ### Changed

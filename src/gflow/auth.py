@@ -336,6 +336,7 @@ async def rotate_google_cookies(
                 return load_cookies_from_storage(storage_path)
             rotated_jar = client.cookies
             _merge_jar_into_storage_file(storage_path, rotated_jar)
+            event(profile, "session_rotate")
             return load_cookies_from_storage(storage_path)
     except Exception as exc:
         logger.debug("RotateCookies attempt failed: %s", exc)
@@ -359,7 +360,10 @@ async def _verify_jar_against_flow(jar: httpx.Cookies, profile: str) -> bool:
             url = str(resp.url)
             if "accounts.google.com" in url or "ServiceLogin" in url:
                 return False
-            return '"SNlM0e":"' in resp.text
+            verified = '"SNlM0e":"' in resp.text
+            if verified:
+                event(profile, "session_verified")
+            return verified
     except httpx.HTTPError as exc:
         raise RpcError("Flow session verification unavailable") from exc
 
@@ -564,6 +568,7 @@ def import_storage_state(
     dest.parent.mkdir(parents=True, exist_ok=True)
     with ProfileLease(dest, purpose="session-import"):
         shutil.copyfile(src, dest)
+        event(get_active_profile(profile), "session_import")
     try:
         os.chmod(dest, 0o600)
     except OSError:
@@ -685,6 +690,7 @@ async def login_via_browser(
                     if authenticated:
                         await asyncio.sleep(1.5)
                         await context.storage_state(path=str(dest))
+                        event(resolved_profile, "session_login")
                         try:
                             os.chmod(dest, 0o600)
                         except OSError:

@@ -319,6 +319,9 @@ class _ClientManager:
             if self._client is None:
                 client = self._factory()
                 await client.__aenter__()
+                provider = getattr(client, "_recaptcha", None)
+                if provider is not None:
+                    provider.mcp_keepalive_scheduled = self.keepalive_scheduled
                 self._client = client
                 self._version = version
             return self._client
@@ -398,6 +401,10 @@ class _ClientManager:
             "rotation_success_count": self._success_count,
             "last_rotation_status": self._last_status,
         }
+
+    def keepalive_scheduled(self) -> bool:
+        task = self._keepalive_task
+        return self._keepalive_interval > 0 and task is not None and not task.done() and not task.cancelling()
 
     def start_background_keepalive(self) -> None:
         if self._keepalive_interval <= 0 or self._keepalive_task is not None:

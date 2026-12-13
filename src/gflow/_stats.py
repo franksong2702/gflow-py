@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from ._write_history import history
 from .paths import get_home_dir, validate_profile_name
 
 Row = dict[str, Any]
@@ -389,6 +390,7 @@ def _summary(rows: list[Row], events: list[Row]) -> Row:
 
 
 def _report_rows(result: Row, status: str, rows: list[Row], events: list[Row]) -> Row:
+    result.setdefault("guarded_writes", [])
     summary = _summary(rows, events)
     result.setdefault("workflows", _workflows([]))
     if result["pending_writes"] or result["dropped_writes"]:
@@ -446,6 +448,7 @@ def report(profile: str, period: str = "day", offset: int = 0) -> Row:
                     bounds,
                 )
             ]
+            result["guarded_writes"] = history(db, events)
             if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
                 result["workflows"] = _workflows([
                     dict(r) for r in db.execute(

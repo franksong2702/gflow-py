@@ -213,3 +213,66 @@ async def test_mcp_picks_up_manual_login_on_next_call(tmp_path, monkeypatch):
         assert (await tool.fn())["count"] == 0
         assert seen[2:] == [("GET", False), ("POST", False),
                             ("GET", True), ("POST", True), ("POST", True)]
+
+
+def test_guarded_history_across_days(monkeypatch):
+    import sqlite3
+    from datetime import date, datetime
+
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    start = datetime.combine(date.today(), datetime.min.time()).timestamp()
+    path = _stats._path("test")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as db:
+        db.executescript(_stats._SCHEMA)
+        db.executemany("INSERT INTO events VALUES(?,?,NULL)", [
+            (start-800, "session_login"), (start-650, "request_browser_guarded"),
+            (start-602, "session_verified"), (start-600, "recovery_disk"),
+            (start, "guarded_mcp_idle"), (start+1, "guarded_mcp_scheduled"),
+            (start+2, "recovery_browser"), (start+2, "request_browser_guarded"),
+            (start+2, "session_rotate")])
+    db.close()
+    report = _stats.report("test")
+    latest, middle, first = report["guarded_writes"]
+    assert first["session_update"] == "login" and first["session_update_age_seconds"] == 800
+    assert first["httpx_verify_age_seconds"] == 602
+    assert first["previous_write_age_seconds"] == 650
+    assert first["recovery_within_600s"] is True and first["recovery_route"] == "disk"
+    assert middle["recovery_within_600s"] is False
+    assert latest["session_update"] == latest["recovery_route"] == "browser"
+    assert [r["mcp_keepalive_scheduled"] for r in (latest, middle, first)] == [None, True, False]
+    assert report["events"]["request_browser_guarded"] == 3
+    assert _stats.report("other")["guarded_writes"] == []
+    assert _stats.report("test", offset=1)["guarded_writes"][0]["previous_write_age_seconds"] is None
+
+
+async def test_write_reports_actual_task_not_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_KEEPALIVE", "1")
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    client = FlowClient(FlowHttpRpc(httpx.Cookies()), storage_state_path=tmp_path/"fake", profile="test")
+    client._rpc.bootstrap = AsyncMock()
+    manager = _ClientManager(lambda: client, keepalive_interval=540)
+    manager._run_single_rotation = AsyncMock()
+    await manager.get()
+    provider = client._recaptcha
+    assert provider._guarded_event() == "guarded_mcp_idle"
+    try:
+        manager.start_background_keepalive()
+        page = SimpleNamespace(evaluate=AsyncMock(return_value={"status": 401, "text": "private"}))
+        monkeypatch.setattr(provider, "_ensure_page", AsyncMock(return_value=page))
+        monkeypatch.setattr(provider, "_mint_unlocked", AsyncMock(return_value="private"))
+        with pytest.raises(AuthError):
+            await client._call_guarded("IMAGE_GENERATION", "private", lambda _: ("rpc", ["private"]))
+        for _ in range(100):
+            report = _stats.report("test")
+            if report.get("guarded_writes"):
+                break
+            await asyncio.sleep(.01)
+        row = report["guarded_writes"][0]
+        assert row["mcp_keepalive_scheduled"] is True
+        assert row["recovery_within_600s"] is row["session_update"] is None
+        assert "private" not in json.dumps(report)
+        page.evaluate.assert_awaited_once()
+    finally:
+        await manager.close()
+    assert provider._guarded_event() == "guarded_mcp_idle"
