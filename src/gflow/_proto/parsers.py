@@ -67,8 +67,8 @@ def parse_credits(raw: Any) -> AccountCredits:
         total_credits=total,
         subscription_credits=sub_credits,
         topup_credits=topup,
-        service_tier=int(service_tier) if isinstance(service_tier, int) else None,
-        paygate_tier=int(paygate_tier) if isinstance(paygate_tier, int) else None,
+        service_tier=service_tier if type(service_tier) is int else None,
+        paygate_tier=paygate_tier if type(paygate_tier) is int else None,
         renews_at_epoch=renew_epoch,
     )
 

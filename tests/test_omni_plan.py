@@ -21,10 +21,10 @@ def variant(key):
 
 
 @pytest.mark.parametrize("inputs", [{}, {"start_frame": "frame"}, {"refs": ["frame"]}])
-@pytest.mark.parametrize("tier,limit", [(1, 10), (2, 15), (99, 10), (0, 10)])
+@pytest.mark.parametrize("tier,limit", [(1, 15), (2, 10), (99, 10), (0, 10)])
 def test_tier_boundaries(inputs, tier, limit):
     for seconds in [2, 3, 10, 11, 15, 16]:
-        report = preflight_steps([shot(seconds, **inputs)], service_tier=tier)
+        report = preflight_steps([shot(seconds, **inputs)], service_tier=tier, paygate_tier=2)
         assert report["ok"] == (3 <= seconds <= limit)
         if limit == 10 and seconds in (11, 15):
             assert "10s" in report["steps"][0]["errors"][0]["message"]
@@ -34,7 +34,7 @@ def test_paid_plan_still_respects_short_modes():
     for step in [shot(11, start_frame="a", end_frame="b"),
                  dict(op="extend_video", video_media_id="clip", duration=11, prompt="go"),
                  shot(4, model="macaron_cookie_i2v_fl_11s")]:
-        assert not preflight_steps([step], service_tier=2)["ok"]
+        assert not preflight_steps([step], service_tier=1, paygate_tier=2)["ok"]
 
 
 def test_offline_is_conditional_and_preserves_mcp_planning():
@@ -44,14 +44,14 @@ def test_offline_is_conditional_and_preserves_mcp_planning():
     assert plan_steps(steps)[0]["status"] == "pending"
 
 
-@pytest.mark.parametrize("tier,allowed", [(1, False), (None, False), (2, True), (999, False)])
+@pytest.mark.parametrize("tier,allowed", [(1, True), (None, False), (2, False), (999, False)])
 async def test_online_estimate_requires_entitlement_even_with_enabled_key(tier, allowed):
     key = "macaron_cookie_t2v_15s"
     account = SimpleNamespace(list_models=AsyncMock(return_value=[variant(key)]),
-                              get_credits=AsyncMock(return_value=AccountCredits(100, 100, service_tier=tier)))
+                              get_credits=AsyncMock(return_value=AccountCredits(100, 100, service_tier=tier, paygate_tier=2)))
     report = await preflight_with_client(account, [shot(15)])
     assert report["ok"] is allowed
-    assert report["steps"][0]["estimated_credits"] == (7 if allowed else None)
+    assert report["steps"][0]["estimated_credits"] == (9 if allowed else None)
     account.get_credits.assert_awaited_once()
 
 
@@ -79,7 +79,7 @@ PID = "11111111-2222-3333-4444-555555555555"
 async def test_short_no_extra_read_paid_long_reuses_tier(client):
     await client.generate_video(PID, "move", duration_seconds=10, wait=False)
     client._rpc.call.assert_not_awaited()
-    client._rpc.call.return_value = [100, 2]
+    client._rpc.call.return_value = [100, 1, 2]
     await client.generate_video(PID, "move", duration_seconds=15, wait=False)
     await client.generate_video(PID, "move", duration_seconds=15, wait=False)
     client._rpc.call.assert_awaited_once_with(RPC_CREDITS, [])
@@ -105,7 +105,8 @@ async def test_encoded_duration_cannot_be_hidden_by_short_argument(client):
 
 
 async def test_refresh_losing_tier_clears_previous_access(client):
-    client._cached_service_tier = 2
+    client._cached_service_tier = 1
+    client._cached_paygate_tier = 2
     client._rpc.call.return_value = [100]
     await client.get_credits()
     with pytest.raises(ValidationError, match="Unverified"):
@@ -127,7 +128,7 @@ async def test_edit_uses_span_before_upload_even_when_entry_key_missing(client, 
     clip.write_bytes(b"test")
     step = dict(op="edit_video", video_media_id="id", prompt="light", start_time_seconds=5, end_time_seconds=16)
     for tier, allowed in [(1, False), (2, True)]:
-        report = preflight_steps([step], service_tier=tier, valid_keys=client._cached_model_keys)
+        report = preflight_steps([step], service_tier=1, paygate_tier=tier, valid_keys=client._cached_model_keys)
         assert report["ok"] is allowed
     with pytest.raises(ValidationError, match="10s"):
         await client.edit_video(PID, clip, "light", start_time_seconds=5, end_time_seconds=16)
@@ -171,3 +172,39 @@ async def test_failed_online_preflight_never_treats_unavailable_catalog_as_offli
     result = await preflight_with_client(account, [shot(11)])
     assert not result["ok"] and result["catalog_error"]
     assert "10s" in result["steps"][0]["errors"][0]["message"]
+
+
+@pytest.mark.parametrize("raw", [[100, 1], [100, 1, 1], [100, True, 2], [100, 2, 2], [100, 2]])
+async def test_changed_or_incomplete_pair_revokes_access(client, raw):
+    client._rpc.call.return_value = [100, 1, 2]
+    await client.get_credits()
+    client._rpc.call.return_value = raw
+    await client.get_credits()
+    with pytest.raises(ValidationError, match="10s"):
+        await client.generate_video(PID, "move", duration_seconds=15)
+    client._call_guarded.assert_not_called()
+
+
+async def test_batch_reserves_service_price_for_verified_pair(client):
+    from contextlib import nullcontext
+    from gflow.mcp._batch_budget import configure, reserve
+
+    client.list_models = AsyncMock(return_value=client._cached_models)
+    client._rpc.call.return_value = [100, 1, 2]
+    ctx = SimpleNamespace(manager=SimpleNamespace(get=AsyncMock(return_value=client)),
+                          scheduler=SimpleNamespace(mutation=MagicMock(return_value=nullcontext())))
+    record = {"revision": 1}
+    configure(record, 9, new=True)
+    row = dict(count=1, step_id="clip")
+    assert await reserve(ctx, record, row, [shot(15)], 0) == 9
+    assert record["budget"]["estimated_committed"] == 9
+    client._call_guarded.assert_not_called()
+
+
+def test_verified_edit_prefers_standard_but_never_exceeds_entry_limit():
+    step = dict(op="edit_video", video_media_id="id", prompt="light", end_time_seconds=15)
+    keys = {"video": {"macaron_cookie_edit_entry", "macaron_cookie_edit"}}
+    report = preflight_steps([step], service_tier=1, paygate_tier=2, valid_keys=keys)
+    assert report["ok"] and report["steps"][0]["model_key"] == "macaron_cookie_edit"
+    keys["video"].remove("macaron_cookie_edit")
+    assert not preflight_steps([step], service_tier=1, paygate_tier=2, valid_keys=keys)["ok"]

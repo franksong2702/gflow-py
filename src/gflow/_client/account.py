@@ -60,9 +60,11 @@ class _AccountMixin(ClientBase):
     async def get_credits(self) -> AccountCredits:
         # A failed refresh must not leave a previously paid plan authorized.
         self._cached_service_tier = None
+        self._cached_paygate_tier = None
         raw = await self._rpc.call(RPC_CREDITS, [])
         credits = parse_credits(raw)
         self._cached_service_tier = credits.service_tier
+        self._cached_paygate_tier = credits.paygate_tier
         balance(getattr(self, "_profile", None), raw)
         return credits
 
@@ -71,6 +73,7 @@ class _AccountMixin(ClientBase):
         self._catalog_expires = 0.0
         if self._cached_models is not None:
             self._cached_service_tier = None
+            self._cached_paygate_tier = None
         raw = await self._rpc.call(RPC_MODELS, [])
         models = parse_models(raw)
         by_kind: dict[str, set[str]] = {}

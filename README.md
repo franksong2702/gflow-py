@@ -250,9 +250,11 @@ Paid accounts can use up to 15s when the model supports it. Extension and
 first+last frame generation remain limited to 10s. Offline preflight marks
 11–15s with `requires_paid_plan`. Use online preflight to check the account.
 Unknown tiers cannot submit clips over 10s. A catalog listing alone cannot
-confirm the subscription. The current adapter treats service tier 1 as entry
-and 2 as paid. These internal identifiers are a working assumption based on
-repository fixtures, separate from the published durations.
+confirm the subscription. The adapter recognizes the service/paygate pair (1, 2)
+observed alongside a selectable 15s Omni duration in the Pro UI. Service
+tier alone determines catalog pricing, not subscription status. Other paid
+plans may be limited to 10s until their identifiers are verified. These
+internal identifiers are undocumented and the UI check did not submit a render.
 
 Discover supported modes before picking a model. Run `gflow --json capabilities --kind video` or call `flow_capabilities(kind="video")` for an offline comparison. Use `image` for image aliases. The [Google Flow model matrix](https://support.google.com/flow/answer/16352836?hl=en) is a dated snapshot. For example, Veo Lite lists 4, 6 and 8 seconds for text generation, while this client accepts only 8.
 

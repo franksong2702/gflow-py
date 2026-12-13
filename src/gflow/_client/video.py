@@ -32,7 +32,7 @@ from ..exceptions import (
     RpcError,
     ValidationError,
 )
-from .._validate import check_edit_request, check_long_omni, check_video_request, omni_limit
+from .._validate import check_edit_request, check_long_omni, check_video_request, omni_limit, omni_paid
 from ..types import (
     MediaItem,
 )
@@ -81,7 +81,7 @@ class _VideoMixin(ClientBase):
             valid_keys=valid_vid_keys,
         )
         if plan.requires_paid:
-            check_long_omni(await self._video_tier(), plan.model_key)
+            check_long_omni(omni_paid(await self._video_tier(), self._cached_paygate_tier), plan.model_key)
         await self._enforce_credit_budget(plan.model_key, kind="video", count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
@@ -219,8 +219,10 @@ class _VideoMixin(ClientBase):
         When ``aspect_ratio`` is omitted, the source clip's orientation is preserved automatically.
         """
         valid_vid_keys = await self._get_valid_model_keys("video")
-        # Keep the same tier for validation, budgeting and the eventual request builder.
-        edit_tier = await self._video_tier()
+        # Prefer standard edits for verified plans. Pricing still uses the original service tier.
+        tier = await self._video_tier()
+        paid = omni_paid(tier, self._cached_paygate_tier)
+        edit_tier = None if paid else tier
         resolved_key = check_edit_request(
             model,
             prompt=prompt,
@@ -234,9 +236,9 @@ class _VideoMixin(ClientBase):
             service_tier=edit_tier,
             valid_keys=valid_vid_keys,
         )
-        max_edit_sec = omni_limit(edit_tier, resolved_key)
+        max_edit_sec = omni_limit(paid, resolved_key)
         if end_time_seconds is not None and end_time_seconds - (start_time_seconds or 0) > 10:
-            check_long_omni(edit_tier, resolved_key)
+            check_long_omni(paid, resolved_key)
         await self._enforce_credit_budget(resolved_key, kind="video", count=count, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)

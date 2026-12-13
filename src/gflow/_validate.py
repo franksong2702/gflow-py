@@ -42,16 +42,22 @@ class VideoPlan:
     requires_paid: bool = False
 
 
-def omni_limit(service_tier: int | None, model_key: str) -> int:
+def omni_paid(service_tier: int | None, paygate_tier: int | None) -> bool:
+    """Allow only a tier pair observed with a selectable 15s duration."""
+    return (type(service_tier) is int and type(paygate_tier) is int
+            and (service_tier, paygate_tier) == (1, 2))
+
+
+def omni_limit(paid: bool, model_key: str) -> int:
     """Only the recognized subscription tier can authorize a longer clip."""
-    if "edit_entry" in model_key.lower() or type(service_tier) is not int or service_tier != 2:
+    if "edit_entry" in model_key.lower() or not paid:
         return 10
     return 15
 
 
-def check_long_omni(service_tier: int | None, model_key: str) -> None:
-    if omni_limit(service_tier, model_key) == 10:
-        reason = "Free plan" if service_tier == 1 else "Unverified plan"
+def check_long_omni(paid: bool, model_key: str) -> None:
+    if omni_limit(paid, model_key) == 10:
+        reason = "Unverified plan"
         if "edit_entry" in model_key.lower():
             reason = "Entry model"
         raise ValidationError(

@@ -51,6 +51,7 @@ class ClientBase:
     _cached_model_keys: dict[str, set[str]] | None
     _cached_models: list[ModelVariant] | None
     _cached_service_tier: int | None
+    _cached_paygate_tier: int | None
 
     if TYPE_CHECKING:
         async def _recover_session(self) -> httpx.Cookies:

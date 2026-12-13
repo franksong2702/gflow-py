@@ -30,11 +30,12 @@ async def reserve(ctx: ToolContext, record: Row, row: Row, steps: list[Row], ind
     with ctx.scheduler.mutation(render_count=row["count"]):
         client = await ctx.manager.get()
         models = await client.list_models()
-        tier = (await client.get_credits()).service_tier
+        credits = await client.get_credits()
     keys: dict[str, set[str]] = {}
     for model in models:
         keys.setdefault(model.kind, set()).add(model.key)
-    quote = preflight_steps(steps, models=models, valid_keys=keys, service_tier=tier,
+    quote = preflight_steps(steps, models=models, valid_keys=keys, service_tier=credits.service_tier,
+                            paygate_tier=getattr(credits, "paygate_tier", None),
                             check_local_files=False)["steps"][index]
     if not quote["ok"]:
         raise ValidationError("Invalid operation for current catalog.", details={"step": quote})
