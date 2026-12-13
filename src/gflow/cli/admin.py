@@ -180,11 +180,12 @@ def cmd_mcp_resume(state: CliState, reason: str, confirm: bool) -> None:
 @cli.command("stats")
 @click.option("--period", type=click.Choice(["day", "week"]), default="day", show_default=True)
 @click.option("--offset", type=click.IntRange(0, 11), default=0, help="0 for current period, 1 for previous.")
+@click.option("--diagnostic", is_flag=True, help="Only emit redacted local write diagnostics as JSON.")
 @click.pass_obj
-def cmd_stats(state: CliState, period: str, offset: int) -> None:
+def cmd_stats(state: CliState, period: str, offset: int, diagnostic: bool) -> None:
     """Report local usage without opening a session or querying Flow."""
-    data = report(get_active_profile(state.profile), period, offset)
-    if state.as_json:
+    data = report(get_active_profile(state.profile), period, offset, diagnostic=diagnostic)
+    if state.as_json or diagnostic:
         _emit_json(data)
         return
     click.echo(f"{period} starting {data['start']} (local) — {data['status']}")

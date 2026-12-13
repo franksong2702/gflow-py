@@ -20,6 +20,11 @@ Offset 1 selects the previous period. Check status and advice, then consult
 never authorize a retry. A null credit difference is unknown. Never attribute
 net balance movement to one job or make a paid call to fill missing data.
 
+For a local diagnostic summary after a generation, use `flow_stats(diagnostic=True)`
+or `gflow stats --diagnostic`. Check status and pending/dropped writes. Summarize
+only linked outcomes and relative session events. Null means unknown. Never infer
+a cause or retry from this report. Review before sharing and never auto-post.
+
 In v0.8.4, inspect `workflows.cli` for command exits and `workflows.mcp` for
 plan outcomes. A returned CLI command may still have pending media. Check
 `missing_start` and pending or dropped writes. The unassisted proxy cannot

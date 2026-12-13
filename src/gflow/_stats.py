@@ -192,7 +192,7 @@ def _submit(profile: str, write: Write, wait: float = 0.04) -> None:
             _writer(path).submit(write, wait)
 
 
-def event(profile: str | None, kind: str, balance: int | None = None) -> None:
+def event(profile: str | None, kind: str, balance: int | None = None) -> float:
     at = time.time()
 
     def insert(db: sqlite3.Connection) -> None:
@@ -200,6 +200,7 @@ def event(profile: str | None, kind: str, balance: int | None = None) -> None:
 
     if profile:
         _submit(profile, insert, wait=0.005)
+    return at
 
 
 def workflow(
@@ -282,6 +283,13 @@ def record(profile: str, row: Row, outputs: dict[str, str]) -> None:
             :outcome,:reason,:elapsed_ms)""",
             row,
         ).lastrowid
+        if row.get("guarded_at") is not None:
+            # Additive extension for existing v2 databases. Retention follows attempts.
+            db.execute("""CREATE TABLE IF NOT EXISTS write_links(
+                attempt INTEGER PRIMARY KEY REFERENCES attempts ON DELETE CASCADE,
+                at REAL NOT NULL, checked INTEGER)""")
+            db.execute("INSERT INTO write_links VALUES(?,?,?)",
+                       (key, row["guarded_at"], row.get("quote_checked")))
         db.executemany(
             "INSERT INTO outputs VALUES(?,?,?)",
             [(h, key, state) for h, state in outputs.items()],
@@ -401,7 +409,14 @@ def _report_rows(result: Row, status: str, rows: list[Row], events: list[Row]) -
     return dict(result, status=status, **summary)
 
 
-def report(profile: str, period: str = "day", offset: int = 0) -> Row:
+def report(profile: str, period: str = "day", offset: int = 0, *, diagnostic: bool = False) -> Row:
+    if diagnostic:
+        from ._diagnostic import sanitize
+        return sanitize(_read(profile, period, offset, True))
+    return _read(profile, period, offset, False)
+
+
+def _read(profile: str, period: str, offset: int, diagnostic: bool) -> Row:
     """Use local calendar boundaries including across daylight saving transitions."""
     if period not in {"day", "week"} or not 0 <= offset <= 11:
         raise ValueError("Expected day or week and offset 0..11")
@@ -432,6 +447,9 @@ def report(profile: str, period: str = "day", offset: int = 0) -> Row:
         try:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
+            if diagnostic:
+                from ._diagnostic import samples
+                return dict(result, status="ok", samples=samples(db, bounds))
             rows = [
                 dict(r)
                 for r in db.execute(

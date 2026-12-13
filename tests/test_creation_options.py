@@ -180,3 +180,20 @@ async def test_mcp_schema_passes_expected_quote_without_new_tools(endpoint):
     with pytest.raises(ToolError, match="quote_changed"):
         await server.call_tool("flow_generate_video", {"prompt": "private", "expected_quote": row["quote_id"]})
     client.generate_video.assert_not_called()
+
+
+@pytest.mark.parametrize("checked", [False, True])
+async def test_quote_observation_is_scoped_to_mcp_submission(endpoint, checked):
+    from gflow._observe import quote_checked
+
+    client, call = endpoint
+    observed = []
+    def capture(*args, **kwargs):
+        observed.append(quote_checked.get())
+        return [MediaItem("mid", "proj", status="running")]
+    client.generate_video.side_effect = capture
+    quote = (await call("preflight", steps=[step()]))["steps"][0]["quote_id"]
+    assert quote
+    await call("generate_video", project_id="proj", prompt="private",
+               expected_quote=quote if checked else None)
+    assert observed == [checked] and quote_checked.get() is None
