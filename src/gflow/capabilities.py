@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from ._proto.models import IMAGE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS
 from ._model_policy import NB_PRO_RETIREMENT, pro_retired
 from ._validate import (
     MAX_COUNT, MAX_EDIT_VIDEO_SECONDS, MAX_REFERENCES, MIN_EDIT_VIDEO_SECONDS,
@@ -15,6 +16,7 @@ from ._validate import (
 from .exceptions import ValidationError
 from .types import ModelVariant
 
+ALIASES = {"image": ("3", "2.1", "lite", "pro"), "video": ("omni", "lite", "fast", "quality")}
 _MODES = ("TEXT", "START_FRAME", "START_END_FRAMES", "REFERENCES", "EXTEND_VIDEO", "EDIT_VIDEO")
 _SOURCE = "https://support.google.com/flow/answer/16352836?hl=en"
 
@@ -114,6 +116,12 @@ def _catalog_flags(
 
 def _implementation(mode: str, variants: dict[int | None, str]) -> dict[str, Any]:
     result: dict[str, Any] = {"supported": bool(variants)}
+    if variants:
+        ratios = IMAGE_ASPECT_RATIOS if mode == "IMAGE" else VIDEO_ASPECT_RATIOS
+        result["aspect_ratios"] = [r for r in ratios if ":" in r]
+    if variants and mode != "IMAGE":
+        result["resolution_inputs"] = list(VIDEO_RESOLUTIONS)
+        result["max_references"] = MAX_REFERENCES if mode in ("REFERENCES", "EDIT_VIDEO", "EXTEND_VIDEO") else 0
     if variants and mode == "IMAGE":
         result.update(native_resolution_selector=False, style_preset_selector=False)
         if variants.get(None) == "BELUGA_THINKING_MED":
@@ -136,10 +144,8 @@ def capabilities(
     if kind not in (None, "image", "video"):
         raise ValidationError("kind must be image or video.")
     rows = []
-    for family, aliases, modes in (
-        ("image", ("3", "2.1", "lite", "pro"), ("IMAGE",)),
-        ("video", ("omni", "lite", "fast", "quality"), _MODES),
-    ):
+    for family, aliases in ALIASES.items():
+        modes = ("IMAGE",) if family == "image" else _MODES
         if kind and kind != family:
             continue
         flags = _catalog_flags(models, family)

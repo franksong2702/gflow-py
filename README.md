@@ -260,6 +260,27 @@ Discover supported modes before picking a model. Run `gflow --json capabilities 
 
 Add `--account` (MCP `offline=false`) to read the model catalog once. Each row separates `documented`, `implemented`, `account` and `live_verified`. Catalog status reflects family flags for the resolved 16:9 keys at 720p for video. A mixed result groups durations under `seconds_by_status`. Missing entries and unknown flags do not establish access. No sample generation is performed, so `live_verified` stays null.
 
+For one shot, pass a manifest `step` to `flow_capabilities`. This returns a focused
+preflight report. For example, use `{"op":"generate_video","prompt":"Morning light","duration":8,"aspect_ratio":"9:16","refs":["frame-id"]}`.
+Both this report and MCP `flow_preflight` include `steps[].options`. Each option
+preserves duration, aspect, resolution and references. If you change aliases,
+pass the displayed duration explicitly. `compatible` covers model constraints.
+It does not establish availability or validate the whole plan. `quotable` needs
+an enabled catalog key, a known service tier and a price. Online comparison
+reads the catalog and credits once each. Offline costs stay unknown. The matrix
+lists client resolution inputs, which do not guarantee native output dimensions.
+
+For direct MCP image/video generation, extension and single-output edits, run
+online preflight on your selected step. Check the overall budget and pass
+`steps[0].quote_id` as `expected_quote` together with `max_credits` and a stable
+`idempotency_key`. A new submission rechecks the catalog and credits before
+dispatch. A mismatch, lost availability or unknown price stops the call.
+Reconfirm the new selection before submitting. Existing jobs remain reusable.
+This optional comparison covers the resolved key, mode, count, price, framing,
+resolution, timing and reference count. It excludes prompt text, media IDs,
+seed and account identifiers. It cannot lock a provider price. Calls without
+`expected_quote` and batch execution retain their existing budget behavior.
+
 Check and price the plan first with `gflow batch plan.json --dry-run` (MCP: `flow_preflight`). It validates every step and estimates credits from Flow's model catalog without uploading or submitting anything, and exits `2` if a step would fail.
 
 For multi-shot storyboards, bundle uploads, chained keyframes, and start+end videos into **one warm browser session** via `gflow batch` (supports `"$step_id"` and `"$prev"` variable substitution in `base_image`, `start_frame`, `end_frame`, `refs`, and `video_media_id`, or `-` for stdin):

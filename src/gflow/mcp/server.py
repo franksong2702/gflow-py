@@ -22,6 +22,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 
+from .._creation_quote import verify_quote
 from .._mcp_pause import check_profile, persist_risk
 from .._session_policy import auto_recover_enabled, keepalive_enabled
 from .._stats import event
@@ -590,6 +591,7 @@ def create_server(
         wait: bool,
         wait_timeout_seconds: float,
         submit_coro_fn: Callable[[FlowClient], Any],
+        expected_quote: str | None = None,
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + GENERATION_RESPONSE_BUDGET_SECONDS
@@ -597,6 +599,8 @@ def create_server(
 
         async def _submit(_job_id: str) -> dict[str, Any]:
             async with scheduler.guard(f"flow_{op}", (params or {}).get("count", 1), job_id=_job_id):
+                if expected_quote is not None:
+                    await verify_quote(client, op, params or {}, expected_quote)
                 submitted_items: list[MediaItem] = await submit_coro_fn(client)
                 mids = [it.id for it in submitted_items if it.id]
                 scheduler.track(_job_id, mids)

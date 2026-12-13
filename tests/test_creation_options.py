@@ -1,0 +1,182 @@
+"""Synthetic catalogs only. No account, browser or external requests."""
+import json
+from unittest.mock import AsyncMock, MagicMock, Mock
+
+import httpx
+import pytest
+from fastmcp.exceptions import ToolError
+
+from gflow.capabilities import capabilities
+from gflow.exceptions import RiskChallengedError
+from gflow.mcp.server import create_server
+from gflow.preflight import preflight_steps
+from gflow.types import AccountCredits, MediaItem, ModelVariant
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    monkeypatch.delenv("GFLOW_MAX_CREDITS", raising=False)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request",
+                        AsyncMock(side_effect=AssertionError("network")))
+
+
+def model(key, price=3, enabled=True):
+    kind = "image" if key.startswith("BELUGA") else "video"
+    return ModelVariant(key, "fake", "Fake", kind, enabled=enabled,
+                        credits_by_tier={} if price is None else {1: price, 2: 50})
+
+
+def step(**kwargs):
+    return {"op": "generate_video", "prompt": "private", **kwargs}
+
+
+def options(row):
+    return {r["model"]: r for r in row["options"]}
+
+
+async def test_offline_options_use_same_duration_and_never_open_client():
+    factory = Mock(side_effect=AssertionError("session opened"))
+    server = create_server(client_factory=factory)
+    discover = (await server.get_tool("flow_capabilities")).fn
+    check = (await server.get_tool("flow_preflight")).fn
+    for inputs in ({"start_frame": "frame"}, {"refs": ["frame"]}):
+        shot = step(model="lite", duration=6, **inputs)
+        r = await discover(kind="video", step=shot)
+        assert r == await check(steps=[shot], offline=True)
+        row = r["steps"][0]
+        choices = options(row)
+        assert not row["ok"] and not choices["lite"]["compatible"]
+        assert choices["lite"]["errors"] and choices["omni"]["duration_seconds"] == 6
+        assert choices["omni"]["estimated_credits"] is None and row["quote_id"] is None
+    r = await discover(step=step(model="fast"))
+    assert options(r["steps"][0])["omni"]["duration_seconds"] == 8
+    assert not options((await discover(step=step()))["steps"][0])["fast"]["compatible"]
+    factory.assert_not_called()
+
+
+def test_limits_and_discovery_are_explicit():
+    rows = capabilities()["capabilities"]
+    image = next(r for r in rows if r["model"] == "3")["implemented"]
+    assert image["max_references"] == 14 and not image["native_resolution_selector"]
+    video = next(r for r in rows if r["model"] == "omni" and r["mode"] == "REFERENCES")["implemented"]
+    assert {"16:9", "9:16"} <= set(video["aspect_ratios"])
+    assert "720p" in video["resolution_inputs"] and video["max_references"] == 3
+    for n in (14, 15):
+        row = preflight_steps([step(op="generate_image", refs=["a"]*n)], compare_models=True)["steps"][0]
+        assert options(row)["3"]["compatible"] == row["ok"] == (n == 14)
+
+
+@pytest.fixture
+def endpoint():
+    client = MagicMock()
+    client.__aenter__.return_value = client
+    client.get_credits = AsyncMock(return_value=AccountCredits(100, 100, service_tier=1, paygate_tier=2))
+    client.list_models = AsyncMock(return_value=[model("macaron_cookie_t2v_4s")])
+    for op in ("generate_image", "generate_video", "extend_video", "edit_video"):
+        setattr(client, op, AsyncMock(return_value=[MediaItem("mid", "proj", status="running")]))
+    client.poll_media = AsyncMock(return_value=[MediaItem("mid", "proj", image_url="https://example.org/a")])
+    server = create_server(client_factory=lambda: client)
+
+    async def call(name, **args):
+        return await (await server.get_tool("flow_" + name)).fn(**args)
+
+    return client, call
+
+
+async def test_compare_reads_once_and_never_writes(endpoint):
+    client, call = endpoint
+    client.list_models.return_value = [model("macaron_cookie_t2v_8s_portrait", 7),
+                                      model("macaron_cookie_t2v_8s", 1)]
+    r = await call("capabilities", step=step(model="fast", aspect_ratio="9:16"), offline=False)
+    row = r["steps"][0]
+    assert not row["ok"] and row["catalog_status"] == "not_listed"
+    other = options(row)["omni"]
+    assert other["compatible"] and other["estimated_credits"] == 7
+    assert "private" not in json.dumps(r)
+    client.get_credits.assert_awaited_once()
+    client.list_models.assert_awaited_once()
+    client.generate_video.assert_not_called()
+
+
+@pytest.mark.parametrize("price,enabled,params", [
+    (4, True, {}), (2, True, {}), (None, True, {}), (3, False, {}), (3, None, {}),
+    (3, True, {"aspect_ratio": "9:16"}), (3, True, {"duration_seconds": 8}),
+    (3, True, {"resolution": "360p"}),
+])
+async def test_stale_quote_stops_before_submission(endpoint, price, enabled, params):
+    client, call = endpoint
+    row = (await call("preflight", steps=[step()]))["steps"][0]
+    assert row["estimated_credits"] == 3 and row["quote_id"]
+    client.list_models.return_value = [model("macaron_cookie_t2v_4s", price, enabled)]
+    with pytest.raises(ToolError) as err:
+        await call("generate_video", project_id="proj", prompt="private",
+                   expected_quote=row["quote_id"], max_credits=100, **params)
+    payload = json.loads(str(err.value))["error"]
+    assert payload["charged"] == "no" and payload["details"]["reason"] == "quote_changed"
+    client.generate_video.assert_not_called()
+    assert not (await call("scheduler_status"))["pending_outputs"]
+
+
+@pytest.mark.parametrize("shot,key,args", [
+    (step(), "macaron_cookie_t2v_4s", {}),
+    (step(op="generate_image", refs=["img"]), "BELUGA_THINKING_MED", {"reference_media_ids": ["img"]}),
+    (step(start_frame="img", duration=15), "macaron_cookie_i2v_15s",
+     {"start_frame_media_id": "img", "duration_seconds": 15}),
+    (step(op="extend_video", video_media_id="v"), "macaron_cookie_extend_8s", {"video_media_id": "v"}),
+    (step(op="edit_video", video_media_id="v", end_time_seconds=9), "macaron_cookie_edit",
+     {"video_media_id": "v", "end_time_seconds": 9}),
+])
+async def test_matching_quote_and_replay(endpoint, shot, key, args):
+    client, call = endpoint
+    client.list_models.return_value = [model(key, 0)]
+    row = (await call("preflight", steps=[shot]))["steps"][0]
+    assert row["quote_id"] and row["estimated_credits"] == 0
+    for _ in range(2):
+        r = await call(shot["op"], project_id="proj", prompt="private", max_credits=0,
+                       expected_quote=row["quote_id"], idempotency_key="one", **args)
+        assert r["status"] == "completed"
+    assert client.list_models.await_count == client.get_credits.await_count == 2
+    getattr(client, shot["op"]).assert_awaited_once()
+
+
+async def test_risk_during_refresh_stops(endpoint):
+    client, call = endpoint
+    row = (await call("preflight", steps=[step()]))["steps"][0]
+    client.list_models.side_effect = RiskChallengedError("stop")
+    with pytest.raises(ToolError, match="RISK_CHALLENGED"):
+        await call("generate_video", prompt="private", expected_quote=row["quote_id"])
+    client.generate_video.assert_not_called()
+    assert (await call("scheduler_status"))["paused_reason"]
+
+
+@pytest.mark.parametrize("price,enabled,tier", [(None, True, 1), (3, None, 1), (3, True, None)])
+async def test_no_confirmable_quote_when_evidence_is_missing(endpoint, price, enabled, tier):
+    client, call = endpoint
+    client.list_models.return_value = [model("macaron_cookie_t2v_4s", price, enabled)]
+    client.get_credits.return_value = AccountCredits(20, 20, service_tier=tier)
+    row = (await call("preflight", steps=[step()]))["steps"][0]
+    assert row["quote_id"] is None and not options(row)["omni"]["quotable"]
+    client.generate_video.assert_not_called()
+
+
+async def test_changed_key_at_same_price_is_rejected(endpoint):
+    client, call = endpoint
+    shot = step(aspect_ratio="9:16")
+    row = (await call("preflight", steps=[shot]))["steps"][0]
+    assert row["quote_id"] and row["model_key"] == "macaron_cookie_t2v_4s"
+    client.list_models.return_value = [model("macaron_cookie_t2v_4s_portrait")]
+    with pytest.raises(ToolError, match="quote_changed"):
+        await call("generate_video", prompt="private", aspect_ratio="9:16", expected_quote=row["quote_id"])
+    client.generate_video.assert_not_called()
+
+
+async def test_mcp_schema_passes_expected_quote_without_new_tools(endpoint):
+    client, _ = endpoint
+    server = create_server(client_factory=lambda: client)
+    result = await server.call_tool("flow_preflight", {"steps": [step()]})
+    row = result.structured_content["steps"][0]
+    client.list_models.return_value = []
+    with pytest.raises(ToolError, match="quote_changed"):
+        await server.call_tool("flow_generate_video", {"prompt": "private", "expected_quote": row["quote_id"]})
+    client.generate_video.assert_not_called()
