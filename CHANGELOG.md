@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Fixed
+
+- Wait for queued SQLite writes in tests that assert final stats. Runtime wait limits and lock handling are unchanged.
+
 ## [0.8.4] - 2026-12-13
 
 ### Added

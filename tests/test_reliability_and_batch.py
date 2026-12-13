@@ -305,8 +305,8 @@ def test_cli_batch_executes_chained_steps_in_one_session_and_reports_partial_pro
     assert err_json["error_code"] == ERR_RISK_CHALLENGED
     from gflow._mcp_pause import PauseStore
     from gflow.paths import get_active_profile
-    from gflow import _stats
-    metrics = _stats.report(get_active_profile())["workflows"]["cli"]
+    from _stats_support import settled_report
+    metrics = settled_report(get_active_profile())["workflows"]["cli"]
     assert metrics["executions"] == 2
     assert metrics["outcomes"] == {"returned": 1, "stopped": 1}
     assert PauseStore(get_active_profile()).active() == "risk"

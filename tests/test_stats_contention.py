@@ -8,6 +8,8 @@ from contextlib import closing
 
 import pytest
 
+from _stats_support import settled_report
+
 from gflow import _stats as stats
 from gflow.paths import get_profile_dir
 
@@ -47,13 +49,7 @@ def test_burst_cold_start():
     with ThreadPoolExecutor(24) as pool:
         list(pool.map(submit, ids))
         list(pool.map(finish, ids))
-    # Submitters can return before the cold database even has a schema.
-    # Wait only while the writer reports outstanding work.
-    deadline = time.monotonic() + 5
-    report = stats.report("shared")
-    while report["pending_writes"] and time.monotonic() < deadline:
-        report = stats.report("shared")
-    assert report["pending_writes"] == report["dropped_writes"] == 0
+    report = settled_report("shared")
     assert report["status"] == "ok"
     assert report["attempts"] == 50
     assert report["outcomes"] == {"completed": 50}
@@ -68,7 +64,7 @@ def write_process(index, barrier):
         stats.event("shared", "job_reused")
         finish(mid)
         time.sleep(0.01)
-    assert stats.report("shared")["pending_writes"] == 0
+    settled_report("shared")
 
 
 def test_processes_share_one_file():
@@ -103,6 +99,7 @@ def hold_writer(path, ready, release):
 
 def test_read_snapshot_and_deferred_settlement():
     submit("a")
+    settled_report("shared")
     ctx = multiprocessing.get_context("spawn")
     ready, release = ctx.Event(), ctx.Event()
     path = get_profile_dir("shared") / "stats.sqlite3"
@@ -118,17 +115,17 @@ def test_read_snapshot_and_deferred_settlement():
         release.set()
         p.join(12)
     assert p.exitcode == 0
-    assert stats.report("shared")["outcomes"] == {"completed": 1}
+    assert settled_report("shared")["outcomes"] == {"completed": 1}
 
 
 def test_dropped_write_warning_is_local_to_profile():
     path = get_profile_dir("shared") / "stats.sqlite3"
     path.write_bytes(b"broken")
     stats.event("shared", "cooldown")
-    assert stats.report("shared")["dropped_writes"] == 1
+    settled_report("shared", dropped=1)
     path.unlink()
     submit("a")
-    r = stats.report("shared")
+    r = settled_report("shared", dropped=1)
     assert r["attempts"] == 1 and r["dropped_writes"] == 1
     assert any("incomplete" in hint for hint in r["advice"])
     assert stats.report("other")["dropped_writes"] == 0
@@ -136,16 +133,17 @@ def test_dropped_write_warning_is_local_to_profile():
 
 def test_recreate_database_and_disable(monkeypatch):
     submit("a")
+    settled_report("shared")
     path = get_profile_dir("shared") / "stats.sqlite3"
     path.unlink()
     submit("b")
-    assert stats.report("shared")["attempts"] == 1
+    assert settled_report("shared")["attempts"] == 1
     monkeypatch.setenv("GFLOW_STATS", "0")
     submit("c")
     finish("b")
     assert stats.report("shared")["status"] == "disabled"
     monkeypatch.setenv("GFLOW_STATS", "1")
-    assert stats.report("shared")["outcomes"] == {"running": 1}
+    assert settled_report("shared")["outcomes"] == {"running": 1}
 
 
 def test_upgrade_preserves_history_and_prunes_expired():
@@ -159,36 +157,26 @@ def test_upgrade_preserves_history_and_prunes_expired():
         db.commit()
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
     submit("a")
-    assert stats.report("shared")["events"] == {"cooldown": 1}
+    assert settled_report("shared")["events"] == {"cooldown": 1}
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 1
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
-def _drained_report():
-    # The stats writer can outlive both submit() and the first bounded report().
-    deadline = time.monotonic() + 5
-    result = stats.report("shared")
-    while result["pending_writes"] and time.monotonic() < deadline:
-        result = stats.report("shared")
-    assert result["pending_writes"] == 0
-    return result
-
-
 def test_permanent_lock_counts_drop_without_retrying_generation():
     submit("a")
-    assert _drained_report()["dropped_writes"] == 0
+    settled_report("shared")
     path = get_profile_dir("shared") / "stats.sqlite3"
     with closing(sqlite3.connect(path)) as db:
         db.execute("BEGIN IMMEDIATE")
         finish("a")
-        result = _drained_report()
+        result = settled_report("shared", dropped=1)
         assert result["dropped_writes"] == 1
         assert result["outcomes"] == {"running": 1}
         assert "incomplete" in result["advice"][0]
     finish("a")
-    result = _drained_report()
+    result = settled_report("shared", dropped=1)
     assert result["dropped_writes"] == 1
     assert result["outcomes"] == {"completed": 1}
 
@@ -237,3 +225,27 @@ def test_cli_final_observation_survives_slow_commit_before_exit(monkeypatch):
     # A separate reader cannot wait on this process's daemon queue after CLI exit.
     with closing(sqlite3.connect(writer.path)) as db:
         assert db.execute("SELECT state FROM workflows").fetchone() == ("stopped",)
+
+
+def test_final_snapshot_waits_for_delayed_commit(monkeypatch):
+    import threading
+
+    submit("a")
+    assert settled_report("shared")["outcomes"] == {"running": 1}
+    writer = stats._writer(stats._path("shared"))
+    commit = writer._commit
+    release = threading.Event()
+
+    def delayed(write):
+        assert release.wait(5)
+        commit(write)
+
+    monkeypatch.setattr(writer, "_commit", delayed)
+    try:
+        finish("a")
+        snapshot = stats.report("shared")
+        assert snapshot["pending_writes"] == 1
+        assert snapshot["outcomes"] == {"running": 1}
+    finally:
+        release.set()
+    assert settled_report("shared")["outcomes"] == {"completed": 1}
