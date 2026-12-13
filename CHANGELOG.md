@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Added
+
+- #119: `gflow stats --diagnostic` and `flow_stats(diagnostic=True)` show recent guarded writes with relative session context, linked outcomes and expected quote checks. Local only, no additional Flow requests.
+
 ### Fixed
 
 - Wait for queued SQLite writes in tests that assert final stats. Runtime wait limits and lock handling are unchanged.

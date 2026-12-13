@@ -601,7 +601,12 @@ def create_server(
             async with scheduler.guard(f"flow_{op}", (params or {}).get("count", 1), job_id=_job_id):
                 if expected_quote is not None:
                     await verify_quote(client, op, params or {}, expected_quote)
-                submitted_items: list[MediaItem] = await submit_coro_fn(client)
+                from .._observe import quote_checked
+                token = quote_checked.set(expected_quote is not None)
+                try:
+                    submitted_items: list[MediaItem] = await submit_coro_fn(client)
+                finally:
+                    quote_checked.reset(token)
                 mids = [it.id for it in submitted_items if it.id]
                 scheduler.track(_job_id, mids)
             proj_id = submitted_items[0].project_id if submitted_items else None

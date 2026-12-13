@@ -33,13 +33,14 @@ def register(ctx: ToolContext) -> None:
 
     @mcp.tool()
     @structured_tool
-    async def flow_stats(period: Literal["day", "week"] = "day", offset: int = 0) -> dict[str, Any]:
+    async def flow_stats(period: Literal["day", "week"] = "day", offset: int = 0, diagnostic: bool = False) -> dict[str, Any]:
         """Local profile report. Offset 0 is this day or Monday-based week, 1 is previous (max 11).
+        Set diagnostic=True for redacted recent writes only. Null means unknown.
         No network. Balance movement is not a per-job charge. Check status before interpreting totals.
         """
         if not 0 <= offset <= 11:
             raise ValidationError("Stats offset must be between 0 and 11.")
-        return await asyncio.to_thread(report, ctx.resolved_profile, period, offset)
+        return await asyncio.to_thread(report, ctx.resolved_profile, period, offset, diagnostic=diagnostic)
 
     @mcp.tool()
     @structured_tool

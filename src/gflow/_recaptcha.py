@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ._stats import event
+from ._observe import guarded_write
 from ._mcp_pause import check_profile
 from ._lease import ProfileLease
 from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc
@@ -683,7 +684,7 @@ class RecaptchaTokenProvider:
                     )
                     self._check_risk_stop()
                     # From here a lost reply can hide a successful, billable submission.
-                    event(self._profile, self._guarded_event())
+                    guarded_write(self._profile, self._guarded_event())
                     dispatched = True
                     resp = await page.evaluate(
                         """async ({ url, body }) => {

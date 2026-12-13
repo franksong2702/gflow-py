@@ -330,6 +330,7 @@ gflow --profile work --headed --json batch --resume -P <project_uuid> ./storyboa
 
 ```bash
 gflow stats                             # today
+gflow stats --diagnostic                # redacted JSON for recent guarded writes
 gflow --json stats --period week        # this week, starting Monday
 gflow --json stats --period day --offset 1   # yesterday
 ```
@@ -342,7 +343,17 @@ alone does not update storage. `mcp_keepalive_scheduled` describes the submittin
 MCP process at dispatch. CLI, legacy and missing observations are null.
 History is best effort and cannot prove that an account is safe to use.
 
-The equivalent MCP call is `flow_stats(period="week", offset=0)`. No session or extra balance check is needed. The local profile database stores sanitized metadata by default. Set `GFLOW_STATS=0` in each process to disable it. See [report semantics and privacy](docs/MCP_CONNECTOR_LIMITS.md#local-usage-reports) before interpreting credits.
+For #119, use `flow_stats(diagnostic=True)` or `gflow stats --diagnostic`.
+Both read only local history and return up to 20 guarded writes in the selected
+period, newest first. Review before sharing. The report omits dates, identifiers,
+prompts, balances, model keys and URLs. Session ages and write spacing describe
+the profile, not necessarily one job. Scheduled keepalive does not prove a renewal.
+An exact match to the final guarded dispatch adds the attempt outcome, reason,
+SDK call duration (excluding later polls) and whether MCP checked an expected quote.
+Null means unknown, including older records, unlinked uploads and ambiguous matches.
+Pending and dropped counts cover only this process. Missing history never justifies resubmission.
+
+For the full report the MCP call is `flow_stats(period="week", offset=0)`. No session or extra balance check is needed. The local profile database stores sanitized metadata by default. Set `GFLOW_STATS=0` in each process to disable it. See [report semantics and privacy](docs/MCP_CONNECTOR_LIMITS.md#local-usage-reports) before interpreting credits.
 
 ### Session controls
 

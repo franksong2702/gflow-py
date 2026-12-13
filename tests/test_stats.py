@@ -299,3 +299,88 @@ def test_workflow_upgrade_from_v1_is_lazy():
         assert report["workflows"]["mcp"]["incomplete"] == 1
     finally:
         db.close()
+
+
+async def test_diagnostic_tracks_settlement_without_identifiers(monkeypatch):
+    from gflow._observe import guarded_write, quote_checked
+
+    c = client()
+    c._stats_source = "mcp"
+    _stats.event("work", "session_rotate")
+    _stats.event("work", "balance", 987654)
+    _stats.event("work", "secret-event")
+    guarded_write("work", "request_browser_guarded")  # unrelated upload
+    c._call_guarded.side_effect = lambda *a, **kw: guarded_write("work", "guarded_mcp_idle")
+    response(monkeypatch, [media("secret-id", "running")])
+    token = quote_checked.set(False)
+    try:
+        await c.generate_image(None, "secret-text", wait=False)
+    finally:
+        quote_checked.reset(token)
+    settled_report("work")
+    result = _stats.report("work", diagnostic=True)
+    current, upload = result["guarded_writes"]
+    assert current["source"] == "mcp" and current["operation"] == "generate_image"
+    assert current["session_update"] == "httpx_rotate"
+    assert current["mcp_keepalive_scheduled"] is False
+    assert current["expected_quote_checked"] is False and current["outcome"] == "running"
+    assert upload["outcome"] is upload["expected_quote_checked"] is None
+    response(monkeypatch, [media("secret-id")])
+    await client().poll_media(["secret-id"])
+    settled_report("work")
+    factory = MagicMock(side_effect=AssertionError("must not open Flow"))
+    server = create_server(profile="work", restricted=True, client_factory=factory)
+    data = await (await server.get_tool("flow_stats")).fn(diagnostic=True)
+    result = CliRunner().invoke(cli, ["--profile", "work", "stats", "--diagnostic"])
+    assert result.exit_code == 0 and json.loads(result.output) == data
+    assert data["guarded_writes"][0]["outcome"] == "completed"
+    assert all(x not in result.output for x in ("secret", "987654", '"at"', "start", "model", "work"))
+    assert _stats.report("other", diagnostic=True)["guarded_writes"] == []
+    factory.assert_not_called()
+
+
+async def test_diagnostic_risk_and_ambiguous_link():
+    from gflow._observe import guarded_write, quote_checked
+
+    def reject(*args, **kwargs):
+        guarded_write("work", "guarded_mcp_scheduled")
+        raise RiskChallengedError("secret")
+
+    c = client()
+    c._call_guarded.side_effect = reject
+    token = quote_checked.set(True)
+    try:
+        with pytest.raises(RiskChallengedError):
+            await c.generate_image(None, "secret")
+    finally:
+        quote_checked.reset(token)
+    settled_report("work")
+    def latest():
+        return _stats.report("work", diagnostic=True)["guarded_writes"][0]
+    assert latest()["reason"] == "risk" and latest()["expected_quote_checked"] is True
+    db = sqlite3.connect(_stats._path("work"))
+    try:
+        db.execute("UPDATE attempts SET reason='secret', operation='secret'")
+        db.commit()
+        assert latest()["reason"] is latest()["operation"] is None
+        db.execute("INSERT INTO events SELECT at,'guarded_mcp_idle',NULL FROM write_links")
+        db.commit()
+        assert latest()["outcome"] is latest()["expected_quote_checked"] is None
+    finally:
+        db.close()
+
+
+def test_diagnostic_legacy_and_faults(monkeypatch):
+    for _ in range(22):
+        _stats.event("work", "request_browser_guarded")
+    settled_report("work")
+    writes = _stats.report("work", diagnostic=True)["guarded_writes"]
+    assert len(writes) == 20 and all(r["operation"] is None for r in writes)
+    _stats._path("other").parent.mkdir(parents=True, exist_ok=True)
+    _stats._path("other").write_bytes(b"secret" * 100)
+    result = _stats.report("other", diagnostic=True)
+    assert result["status"] == "unavailable" and not result["guarded_writes"]
+    monkeypatch.setenv("GFLOW_STATS", "0")
+    assert _stats.report("work", diagnostic=True) == {
+        "period": "day", "status": "disabled", "guarded_writes": []
+    }

@@ -32,6 +32,17 @@ P = ParamSpec("P")
 T = TypeVar("T")
 Row = dict[str, Any]
 _active: ContextVar[Row | None] = ContextVar("gflow_attempt", default=None)
+quote_checked: ContextVar[bool | None] = ContextVar("gflow_quote_checked", default=None)
+
+
+def guarded_write(profile: str | None, kind: str) -> None:
+    at = _stats.event(profile, kind)
+    row = _active.get()
+    # Ignore uploads before dispatch. Only the last dispatch owns the outcome.
+    if row is not None and row.get("submitted") is not None and row.get("profile") == profile:
+        row.update(guarded_at=at, quote_checked=quote_checked.get())
+
+
 _MODELS = {
     *IMAGE_MODEL_ALIASES,
     *OMNI_VIDEO_ALIASES,
@@ -156,6 +167,7 @@ def _finish(
         outcome=outcome,
         elapsed_ms=max(0, int((time.time() - row["started"]) * 1000)),
     )
+    row.pop("profile", None)
     _stats.record(profile, row, states)
 
 
@@ -186,6 +198,7 @@ def observe(fn: Callable[P, Awaitable[T]]) -> Callable[P, CoroutineType[Any, Any
                         params.get("async_mode")
                     )
                     row = {} if poll else _params(op, params)
+                    row["profile"] = profile
                     source = getattr(client, "_stats_source", "sdk")
                     row["source"] = source if source in {"cli", "mcp"} else "sdk"
                     context = (profile, row, poll, workflow)
