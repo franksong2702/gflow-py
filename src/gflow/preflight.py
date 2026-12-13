@@ -18,8 +18,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import _model_policy as defaults
 from ._budget import estimate_credits_from_catalog
-from ._validate import NB_PRO_RETIREMENT, check_count, check_edit_request, check_image_options, check_image_request, check_video_request
+from ._validate import RetiredImageModel, check_count, check_edit_request, check_image_options, check_image_request, check_video_request
 from .exceptions import GFlowError, ValidationError
 from .exceptions import AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError
 from .capabilities import catalog_status
@@ -66,8 +67,11 @@ class StepReport:
 
 
 def _video_duration(step: Mapping[str, Any]) -> int:
-    """Same rules as ``gflow batch``: a positive integer, default 8."""
-    value = step.get("duration", step.get("duration_seconds", 8))
+    """Use the same omitted-duration policy as direct calls."""
+    op = str(step.get("op")).strip().lower().replace("-", "_")
+    default = (defaults.EXTENSION_SECONDS if op in {"extend", "extend_video"}
+               else defaults.generation_seconds(str(step.get("model") or defaults.VIDEO)))
+    value = step.get("duration", step.get("duration_seconds", default))
     if isinstance(value, str) and value.strip().isdecimal():
         value = int(value)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -181,7 +185,7 @@ def _validate_generation(
         check_image_options(step)
         rep.count = _generation_count(step)
         rep.model_key = check_image_request(
-            str(step.get("model") or "3"),
+            str(step.get("model") or defaults.IMAGE),
             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
             count=rep.count,
             n_references=n_refs,
@@ -190,13 +194,13 @@ def _validate_generation(
         rep.mode = "IMAGE"
         if rep.model_key == "GEM_PIX_2":
             rep.warnings.append(
-                f"Google lists Nano Banana Pro as Ultra-only with retirement on {NB_PRO_RETIREMENT}. "
+                f"Google lists Nano Banana Pro as Ultra-only with retirement on {defaults.NB_PRO_RETIREMENT}. "
                 "Verify availability before using it."
             )
     elif op == "generate_video":
         rep.count = _generation_count(step)
         plan = check_video_request(
-            str(step.get("model") or "fast"),
+            str(step.get("model") or defaults.VIDEO),
             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
             resolution=str(step.get("resolution") or "720p"),
             duration_seconds=_video_duration(step),
@@ -212,7 +216,7 @@ def _validate_generation(
             rep.fail("missing 'video_media_id'.", field_name="video_media_id")
             return
         plan = check_video_request(
-            str(step.get("model") or "fast"),
+            str(step.get("model") or defaults.VIDEO),
             mode="EXTEND_VIDEO",
             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
             resolution=str(step.get("resolution") or "720p"),
@@ -228,7 +232,7 @@ def _validate_generation(
         if "count" in step:
             rep.warnings.append("`gflow batch` submits one edit per step; 'count' is ignored.")
         rep.model_key = check_edit_request(
-            str(step.get("model") or "omni"),
+            str(step.get("model") or defaults.VIDEO_EDIT),
             prompt=str(step.get("prompt") or ""),
             resolution=str(step.get("resolution") or "720p"),
             aspect_ratio=step.get("aspect") or step.get("aspect_ratio"),
@@ -275,6 +279,9 @@ def _check_step(
         return rep
     try:
         _validate_generation(rep, step, valid_keys, service_tier)
+    except RetiredImageModel as exc:
+        rep.fail(str(exc), field_name="model")
+        rep.errors[-1]["reason"] = "retired"
     except GFlowError as exc:
         rep.fail(str(exc))
     return rep

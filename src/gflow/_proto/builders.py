@@ -7,6 +7,7 @@ import random
 import uuid
 from typing import Any
 
+from .. import _model_policy as defaults
 from ..exceptions import ValidationError
 from .common import (
     build_client_context,
@@ -170,10 +171,10 @@ def build_generate_video_req(
     project_id: str,
     prompt: str,
     *,
-    model: str = "fast",
+    model: str = defaults.VIDEO,
     aspect_ratio: str = "16:9",
     resolution: str = "720p",
-    duration_seconds: int = 8,
+    duration_seconds: int | None = None,
     count: int = 1,
     start_frame_media_id: str | None = None,
     end_frame_media_id: str | None = None,

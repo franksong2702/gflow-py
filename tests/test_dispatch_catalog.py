@@ -11,7 +11,7 @@ from gflow.client import FlowClient
 from gflow.exceptions import CreditCapExceededError, RpcError, ValidationError
 from gflow.mcp.server import create_server
 
-FAST = "veo_3_1_i2v_s_fast_ultra"
+OMNI = "macaron_cookie_i2v_4s"
 PID = "00000000-0000-0000-0000-000000000001"
 
 
@@ -62,8 +62,8 @@ async def test_missing_keys_block_before_upload_or_render(client, op, args, kwar
 
 
 async def test_disabled_even_if_other_kind_enabled(client):
-    client._rpc.videos = [family(FAST, False)]
-    client._rpc.images = [family(FAST)]
+    client._rpc.videos = [family(OMNI, False)]
+    client._rpc.images = [family(OMNI)]
     with pytest.raises(ValidationError) as error:
         await client.generate_video(PID, "sample", start_frame="test")
     assert error.value.details["catalog_status"] == "disabled"
@@ -100,17 +100,17 @@ async def test_direct_mcp_rejection_does_not_create_an_uncertain_job(client):
 
 
 async def test_expired_catalog_is_refreshed_and_new_disable_is_honored(client):
-    client._rpc.videos = [family(FAST)]
+    client._rpc.videos = [family(OMNI)]
     await client.list_models()
     client._catalog_expires = 0
-    client._rpc.videos = [family(FAST, False)]
+    client._rpc.videos = [family(OMNI, False)]
     with pytest.raises(ValidationError, match="disabled"):
         await client.generate_video(PID, "sample", start_frame="test")
     assert client._rpc.call.await_count == 2
 
 
 async def test_failed_refresh_does_not_restore_cached_access(client):
-    client._rpc.videos = [family(FAST)]
+    client._rpc.videos = [family(OMNI)]
     await client.list_models()
     client._rpc.call.side_effect = RpcError("catalog offline")
     with pytest.raises(RpcError):
@@ -123,7 +123,7 @@ async def test_failed_refresh_does_not_restore_cached_access(client):
 
 @pytest.mark.parametrize("prices", [(1, 20), (20, 1), (-1,)])
 async def test_malformed_or_duplicate_quotes_cannot_underprice_a_capped_call(client, prices):
-    client._rpc.videos = [family(FAST, price=p) for p in prices]
+    client._rpc.videos = [family(OMNI, price=p) for p in prices]
     with pytest.raises(CreditCapExceededError):
         await client.generate_video(PID, "sample", start_frame="test", max_credits=5)
     client._ensure_media_id.assert_not_called()
@@ -140,3 +140,24 @@ async def test_uncapped_batch_rejection_stays_pending_across_restart(client):
     status = (await again.call_tool("flow_batch_status", args)).structured_content
     assert status["status"] == "pending"
     client._call_guarded.assert_not_called()
+
+
+async def test_default_mcp_quote_matches_standalone_and_batch(client):
+    from gflow.mcp.tools_batch import _arguments
+    from gflow._proto import build_generate_video_req
+
+    client._rpc.videos = [family(OMNI, price=7), family("veo_3_1_i2v_s_fast_ultra", price=17)]
+    server = create_server(profile="test", client_factory=lambda: client, restricted=True)
+    step = dict(op="generate_video", prompt="clip", start_frame=PID, step_id="v")
+    report = (await server.call_tool("flow_preflight", {"steps": [step]})).structured_content
+    assert report["ok"] and report["total_known_credits"] == 7
+    assert report["steps"][0]["model_key"] == OMNI
+    batch = _arguments(step, [])
+    assert (batch["model"], batch["duration_seconds"]) == ("omni", 4)
+    _, payload, _ = build_generate_video_req(PID, "clip", start_frame_media_id=PID)
+    assert payload[0][0][1] == OMNI
+    client.generate_video = AsyncMock(side_effect=CreditCapExceededError("offline stop"))
+    with pytest.raises(ToolError, match="offline stop"):
+        await server.call_tool("flow_generate_video", dict(prompt="clip", project_id=PID, start_frame_media_id=PID))
+    args = client.generate_video.await_args.kwargs
+    assert (args["model"], args["duration_seconds"]) == ("omni", 4)

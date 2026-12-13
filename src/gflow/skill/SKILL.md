@@ -80,7 +80,7 @@ gflow upload ./puppy_front.png ./puppy_side.png
 gflow generate image "Same puppy holding a megaphone on a wooden crate" \
   --ref <media_id_or_local_path> --base-image <optional_prev_frame_id> --aspect 9:16 --download
 
-# Synchronously upscale an image to 2K (0 Veo credits) or 4K (`SPrCad`, MCP: `flow_upsample_image`)
+# From 2026-12-22 UTC only Pro-generated images are blocked. Upscale to 2K (0 Veo credits) or 4K (`SPrCad`, MCP: `flow_upsample_image`)
 gflow upscale-image <image_media_id> --scale 2k -o ./shot_2k.jpg
 
 # Decompose an image into background + transparent RGBA foreground PNG layers (`b7qELb`, 0 Veo credits, MCP: `flow_decompose_image_layers`)
@@ -100,7 +100,7 @@ gflow --profile <name> --json batch --resume -P <project_id> ./storyboard_steps.
 
 **Check the exact model.** For online plans inspect each step's `catalog_status`. Stop on `not_listed` or `disabled`. Check account capabilities for the requested mode and duration before proposing another model. Never silently substitute a different model. Treat `unknown` as unverified. A listed model may still lack a quote (`price_unknown`). Keep the budget guard in place.
 
-**Keep estimates aligned.** Set the same model, duration, aspect, resolution, count and references in planning and execution. For example, preflight a video with `model="omni", duration=4` and pass `model="omni", duration_seconds=4` to `flow_generate_video`. Omitting both fields plans Fast 8s in a batch but requests Omni 4s in the standalone MCP tool. If a catalog check fails before submission (`charged="no"`), correct the input or refresh the catalog. For an uncertain outcome, check the original job before any new submission.
+**Keep estimates aligned.** Set the same model, duration, aspect, resolution, count and references in planning and execution. For example, preflight a video with `model="omni", duration=4` and pass `model="omni", duration_seconds=4` to `flow_generate_video`. Omitting both fields selects Omni 4s for generation and Omni 8s for extension across all entry points. If a catalog check fails before submission (`charged="no"`), correct the input or refresh the catalog. For an uncertain outcome, check the original job before any new submission.
 
 **Plan before you spend.** Run `gflow batch plan.json --dry-run` (CLI) or call `flow_preflight(steps=[...])` (MCP) first. It checks every step with the same validators the real run uses, resolves model keys, and prices each step from Flow's model catalog, **without uploading, opening a browser, submitting or spending credits**. Each step reports `ok`, `errors` (with the field and a fix), `warnings` and `estimated_credits` (`cost_basis`: `catalog`, `no_generation`, `price_unknown`, `unknown`). With a budget (`GFLOW_MAX_CREDITS` for the CLI, `max_credits` for MCP), `budget.status` is `within_budget`, `over_budget`, or `unverifiable` when any price is unknown. Fix every error and decide about unknown prices before the real run. Add `--offline` to skip the catalog lookup (costs are then unknown). The CLI exits `2` when the plan has problems.
 

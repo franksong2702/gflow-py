@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-
 from ._errors import structured_tool
 from ._toolctx import ToolContext
 

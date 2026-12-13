@@ -236,7 +236,7 @@ async def test_cli_video_poll_failure_and_recovery(monkeypatch):
     from gflow.cli.main import CliState
 
     c = client()
-    key, _ = resolve_video_model_key("fast", mode="TEXT")
+    key, _ = resolve_video_model_key("omni", mode="TEXT", duration_seconds=4)
     c._cached_model_keys = {"video": {key}}
     c._cached_models = [
         ModelVariant(key, "v", "v", "video", enabled=True, credits_by_tier={1: 7})
@@ -252,9 +252,9 @@ async def test_cli_video_poll_failure_and_recovery(monkeypatch):
     response(monkeypatch, [media("secret")])
     await client().poll_media(["secret"])
     r = _stats.report("work")
-    assert r["by_source"] == {"cli": 1} and r["by_model"] == {"fast": 1}
+    assert r["by_source"] == {"cli": 1} and r["by_model"] == {"omni": 1}
     assert r["completion_rate"] == 1 and r["events"] == {"rate_limit": 1}
-    assert r["recent"][0]["seconds"] == 8 and r["recent"][0]["estimate"] == 7
+    assert r["recent"][0]["seconds"] == 4 and r["recent"][0]["estimate"] == 7
 
 
 async def test_locked_stats_does_not_wait_for_worker_or_replay(monkeypatch):

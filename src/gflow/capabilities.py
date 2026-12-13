@@ -6,9 +6,10 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from ._model_policy import NB_PRO_RETIREMENT, pro_retired
 from ._validate import (
     MAX_COUNT, MAX_EDIT_VIDEO_SECONDS, MAX_REFERENCES, MIN_EDIT_VIDEO_SECONDS,
-    MAX_NB3_REFERENCES, NB_PRO_RETIREMENT,
+    MAX_NB3_REFERENCES,
     check_edit_request, check_image_request, check_video_request,
 )
 from .exceptions import ValidationError
@@ -25,7 +26,7 @@ def _documented(model: str, mode: str) -> dict[str, Any]:
             return {"supported": True, "native_resolutions": ["1K", "2K"], "max_references": MAX_NB3_REFERENCES,
                     "2K_requires_subscription": True, "style_presets": True}
         if model == "pro":
-            return {"supported": True, "plan": "Ultra", "retirement_date": NB_PRO_RETIREMENT}
+            return {"supported": not pro_retired(), "plan": "Ultra", "retirement_date": NB_PRO_RETIREMENT}
         return {"supported": True, "quota_pool": "nano_banana_2_shared"}
     if model == "lite":
         if mode in ("EXTEND_VIDEO", "EDIT_VIDEO"):

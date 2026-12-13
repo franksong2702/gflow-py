@@ -12,6 +12,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from . import _model_policy
 from ._proto import (
     IMAGE_MODEL_ALIASES,
     resolve_image_aspect,
@@ -26,7 +27,6 @@ from .exceptions import ValidationError
 MAX_COUNT = 4
 MAX_REFERENCES = 3
 MAX_NB3_REFERENCES = 14
-NB_PRO_RETIREMENT = "2026-12-22"
 MIN_EDIT_VIDEO_SECONDS = 3.0
 MAX_EDIT_VIDEO_SECONDS = 15.0
 
@@ -153,6 +153,21 @@ def check_image_options(step: Mapping[str, Any]) -> None:
         raise ValidationError("Image refs must be a list, even for a single reference.")
 
 
+class RetiredImageModel(ValidationError):
+    """An existing output can be read, but a new request cannot be submitted."""
+
+
+def check_image_lifecycle(model: str) -> None:
+    """Gate new generation only. Old media and checkpoint IDs stay usable."""
+    key = model.strip().upper()
+    key = IMAGE_MODEL_ALIASES.get(key.lower(), key)
+    if key in {"GEM_PIX_2", "GEM_PIX_2_UPSAMPLE_2K", "GEM_PIX_2_UPSAMPLE_4K"} and _model_policy.pro_retired():
+        raise RetiredImageModel(
+            f"Nano Banana Pro retired on {_model_policy.NB_PRO_RETIREMENT} UTC. "
+            "Choose another model for new images. Existing results can still be downloaded."
+        )
+
+
 def check_image_request(
     model: str,
     *,
@@ -165,4 +180,5 @@ def check_image_request(
     check_count(count, what="Image generation")
     check_image_references(model, n_references)
     resolve_image_aspect(aspect_ratio)
+    check_image_lifecycle(model)
     return resolve_image_model_key(model, extra_valid_keys=set(valid_keys) if valid_keys is not None else None)

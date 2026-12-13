@@ -820,3 +820,26 @@ async def test_metrics_separate_legacy_plans_and_clean_resume(batch, monkeypatch
     data = _stats.report("work")["workflows"]["mcp"]
     assert data["observed"] == 2 and data["started"] == 1
     assert data["completion_rate"] == data["unassisted_proxy_rate"] == 1
+
+
+async def test_retired_tail_does_not_block_recovery_of_prior_job(batch, monkeypatch):
+    from datetime import date
+    from gflow import _model_policy
+
+    client, steps = batch
+    steps[2]["model"] = "pro"
+    call = endpoint(client)
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 21))
+    await call("submit", steps)
+    client.poll_media.side_effect = [
+        [MediaItem("b", "proj", status="running")],
+        [MediaItem("b", "proj", image_url="ready")],
+    ]
+    assert (await call("resume", steps))["status"] == "running"
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 22))
+    assert (await call("resume", steps))["current_step"] == "third"
+    with pytest.raises(ToolError, match="retired") as error:
+        await call("resume", steps)
+    assert json.loads(str(error.value))["error"]["charged"] == "no"
+    client.generate_image.assert_awaited_once()
+    client.generate_video.assert_awaited_once()

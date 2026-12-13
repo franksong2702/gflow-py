@@ -81,6 +81,9 @@ def _params(op: str, args: Row) -> Row:
     aspect = args.get("aspect_ratio")
     resolution = args.get("resolution") or args.get("scale") or args.get("target")
     seconds = args.get("duration_seconds")
+    if seconds is None and op == "generate_video":
+        from ._model_policy import generation_seconds
+        seconds = generation_seconds(model)
     return dict(
         started=time.time(),
         operation=op,

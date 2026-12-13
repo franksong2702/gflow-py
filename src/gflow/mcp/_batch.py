@@ -74,26 +74,48 @@ def _dependencies(step: Row, prior: dict[str, Row]) -> list[str]:
     return sorted(names)
 
 
-def plan_steps(steps: list[Row]) -> list[Row]:
+def _step_digest(step: Row, deps: list[str], prior: dict[str, Row], historical: set[str]) -> str:
+    inputs = [(d, prior[d]["fingerprint"]) for d in deps]
+    params = dict(step, count=_generation_count(step))
+    if step["op"] in {"generate_video", "extend_video"}:
+        params["duration"] = _video_duration(step)
+        # v0.8.2 normalized an omitted duration to 8. Preserve the original
+        # job identity for recovery only, never price a fresh render this way.
+        if historical and "duration" not in step and params["duration"] != 8:
+            previous = digest([dict(params, duration=8), inputs])
+            if previous in historical:
+                return previous
+    return digest([params, inputs])
+
+
+def plan_steps(steps: list[Row], old: Row | None = None) -> list[Row]:
     if not 1 <= len(steps) <= 100:
         raise ValidationError("Provide 1–100 named batch steps.")
     for step in steps:
         _validate(step)
     report = preflight_steps(steps, check_local_files=False)
-    if not report["ok"]:
+    # Do not strand completed outputs or work awaiting reconciliation across a cutoff.
+    previous = old["steps"] if old else []
+    active = next((r["status"] for r in previous if r["status"] != "completed"), None)
+    # revise() forbids changes while running. This advance can only recover one
+    # existing job. Recheck the pending tail on the next call before dispatch.
+    recovering = active in {"running", "submitting"}
+    historical = {r["fingerprint"] for r in previous if recovering or r["status"] != "pending"}
+    errors = [e for row in report["steps"] for e in row["errors"]]
+    if errors and (not historical or any(e.get("reason") != "retired" for e in errors)):
         raise ValidationError("Fix the batch before submitting.", details={"steps": report["steps"]})
     prior: dict[str, Row] = {}
     for step in steps:
         name = step["step_id"]
         deps = _dependencies(step, prior)
-        params = dict(step, count=_generation_count(step))
-        if step["op"] in {"generate_video", "extend_video"}:
-            params["duration"] = _video_duration(step)
         prior[name] = {
-            "step_id": name, "op": step["op"], "count": params["count"], "dependencies": deps,
-            "fingerprint": digest([params, [(d, prior[d]["fingerprint"]) for d in deps]]),
+            "step_id": name, "op": step["op"], "count": _generation_count(step), "dependencies": deps,
+            "fingerprint": _step_digest(step, deps, prior, historical),
             "status": "pending", "attempt": 0, "media_ids": [],
         }
+    for row, result in zip(prior.values(), report["steps"], strict=True):
+        if not result["ok"] and row["fingerprint"] not in historical:
+            raise ValidationError("Cannot submit a retired model.", details={"step": result})
     return list(prior.values())
 
 
