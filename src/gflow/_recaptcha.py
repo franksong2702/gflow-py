@@ -204,6 +204,11 @@ class RecaptchaTokenProvider:
     and execute reCAPTCHA-guarded mutations in the exact same browser TLS/cookie context.
     """
 
+    def _guarded_event(self) -> str:
+        if self.mcp_keepalive_scheduled is None:
+            return "request_browser_guarded"
+        return "guarded_mcp_scheduled" if self.mcp_keepalive_scheduled() else "guarded_mcp_idle"
+
     def __init__(
         self,
         storage_state_path: Path,
@@ -223,6 +228,7 @@ class RecaptchaTokenProvider:
         self._idle_task: asyncio.Task[None] | None = None
         self._last_used_ts: float = time.monotonic()
         self._profile = profile
+        self.mcp_keepalive_scheduled: Callable[[], bool] | None = None
         self._headless = _resolve_headless(headless)
         self._min_mutation_interval = _resolve_min_mutation_interval(min_mutation_interval)
         self._browser_profile_dir = browser_profile_dir
@@ -677,7 +683,7 @@ class RecaptchaTokenProvider:
                     )
                     self._check_risk_stop()
                     # From here a lost reply can hide a successful, billable submission.
-                    event(self._profile, "request_browser_guarded")
+                    event(self._profile, self._guarded_event())
                     dispatched = True
                     resp = await page.evaluate(
                         """async ({ url, body }) => {

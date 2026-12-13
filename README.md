@@ -313,6 +313,14 @@ gflow --json stats --period week        # this week, starting Monday
 gflow --json stats --period day --offset 1   # yesterday
 ```
 
+The JSON report includes `guarded_writes` (newest 20 in the period). It derives
+the last observed session update, successful HTTP verification, recovery route
+and prior write age from retained profile events across day boundaries.
+`recovery_within_600s` describes the preceding ten minutes. A verification
+alone does not update storage. `mcp_keepalive_scheduled` describes the submitting
+MCP process at dispatch. CLI, legacy and missing observations are null.
+History is best effort and cannot prove that an account is safe to use.
+
 The equivalent MCP call is `flow_stats(period="week", offset=0)`. No session or extra balance check is needed. The local profile database stores sanitized metadata by default. Set `GFLOW_STATS=0` in each process to disable it. See [report semantics and privacy](docs/MCP_CONNECTOR_LIMITS.md#local-usage-reports) before interpreting credits.
 
 ### Session controls
