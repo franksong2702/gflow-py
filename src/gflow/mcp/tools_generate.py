@@ -8,7 +8,6 @@ from typing import Any
 
 from .. import _model_policy as defaults
 from .._proto import (
-    OMNI_VIDEO_ALIASES,
     resolve_video_aspect,
     resolve_video_model_key,
     video_generation_mode,
@@ -96,7 +95,7 @@ def register(ctx: ToolContext) -> None:
     async def flow_generate_video(
         prompt: str,
         project_id: str | None = None,
-        model: str = defaults.MCP_SINGLE_VIDEO,
+        model: str = defaults.VIDEO,
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
         duration_seconds: int | None = None,
@@ -113,8 +112,7 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Generate video clips in Google Flow using Omni 1.2 Flash (`omni`, default, 3..15s) or Veo 3.1 (`fast`, `quality`, `lite`).
 
-        For matching estimates set model and duration explicitly in both calls. Use duration in
-        flow_preflight and duration_seconds here. Batch defaults differ. On not_listed or disabled,
+        Use duration in flow_preflight and duration_seconds here. Defaults match across tools. On not_listed or disabled,
         check flow_capabilities(offline=false) before proposing a different model.
         Omit duration_seconds for the default (4s on Omni, 8 on Veo). Only Omni accepts
         a duration override in this client. Frames and references are mutually exclusive.
@@ -141,7 +139,7 @@ def register(ctx: ToolContext) -> None:
             start=bool(start_frame_media_id), end=bool(end_frame_media_id), references=bool(reference_media_ids)
         )
         if duration_seconds is None:
-            duration_seconds = 4 if model.strip().lower() in OMNI_VIDEO_ALIASES else 8
+            duration_seconds = defaults.generation_seconds(model)
         resolve_video_model_key(
             model,
             mode=v_mode,
@@ -193,10 +191,10 @@ def register(ctx: ToolContext) -> None:
         video_media_id: str,
         prompt: str,
         project_id: str | None = None,
-        model: str = defaults.MCP_SINGLE_VIDEO,
+        model: str = defaults.VIDEO,
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
-        duration_seconds: int = 8,
+        duration_seconds: int = defaults.EXTENSION_SECONDS,
         reference_media_ids: list[str] | None = None,
         idempotency_key: str | None = None,
         max_credits: int | None = None,

@@ -174,7 +174,7 @@ def build_generate_video_req(
     model: str = defaults.VIDEO,
     aspect_ratio: str = "16:9",
     resolution: str = "720p",
-    duration_seconds: int = 8,
+    duration_seconds: int | None = None,
     count: int = 1,
     start_frame_media_id: str | None = None,
     end_frame_media_id: str | None = None,

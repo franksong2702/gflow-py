@@ -55,3 +55,16 @@ def test_targeted_revision_and_stale_writers():
 def test_reject_invalid_steps(extra):
     with pytest.raises(ValidationError):
         plan_steps([{**dict(op="generate_image", step_id="img", prompt="p"), **extra}])
+
+
+def test_legacy_implicit_duration_can_recover_without_repricing_new_jobs():
+    step = dict(op="generate_video", step_id="clip", prompt="move")
+    old = revise(plan_steps([dict(step, duration=8)]), None)
+    old["steps"][0].update(status="running", media_ids=["video"])
+    assert revise(plan_steps([step], old), old) is old
+    explicit = plan_steps([dict(step, duration=4)], old)
+    assert explicit == plan_steps([step])
+    with pytest.raises(ValidationError):
+        revise(explicit, old)
+    with pytest.raises(ValidationError):
+        revise(plan_steps([dict(step, prompt="changed")], old), old)

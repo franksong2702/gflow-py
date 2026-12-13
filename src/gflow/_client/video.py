@@ -53,7 +53,7 @@ class _VideoMixin(ClientBase):
         model: str = defaults.VIDEO,
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
-        duration_seconds: int = 8,
+        duration_seconds: int | None = None,
         count: int = 1,
         start_frame: str | Path | None = None,
         end_frame: str | Path | None = None,
@@ -66,6 +66,8 @@ class _VideoMixin(ClientBase):
         timeout: float = 600.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
+        if duration_seconds is None:
+            duration_seconds = defaults.generation_seconds(model)
         valid_vid_keys = await self._get_valid_model_keys("video")
         plan = check_video_request(
             model,
@@ -134,7 +136,7 @@ class _VideoMixin(ClientBase):
         model: str = defaults.VIDEO,
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
-        duration_seconds: int = 8,
+        duration_seconds: int = defaults.EXTENSION_SECONDS,
         start_frame_index: int | None = None,
         end_frame_index: int | None = None,
         references: list[str | Path] | None = None,

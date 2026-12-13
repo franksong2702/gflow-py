@@ -74,6 +74,20 @@ def _dependencies(step: Row, prior: dict[str, Row]) -> list[str]:
     return sorted(names)
 
 
+def _step_digest(step: Row, deps: list[str], prior: dict[str, Row], historical: set[str]) -> str:
+    inputs = [(d, prior[d]["fingerprint"]) for d in deps]
+    params = dict(step, count=_generation_count(step))
+    if step["op"] in {"generate_video", "extend_video"}:
+        params["duration"] = _video_duration(step)
+        # v0.8.2 normalized an omitted duration to 8. Preserve the original
+        # job identity for recovery only, never price a fresh render this way.
+        if historical and "duration" not in step and params["duration"] != 8:
+            previous = digest([dict(params, duration=8), inputs])
+            if previous in historical:
+                return previous
+    return digest([params, inputs])
+
+
 def plan_steps(steps: list[Row], old: Row | None = None) -> list[Row]:
     if not 1 <= len(steps) <= 100:
         raise ValidationError("Provide 1–100 named batch steps.")
@@ -94,12 +108,9 @@ def plan_steps(steps: list[Row], old: Row | None = None) -> list[Row]:
     for step in steps:
         name = step["step_id"]
         deps = _dependencies(step, prior)
-        params = dict(step, count=_generation_count(step))
-        if step["op"] in {"generate_video", "extend_video"}:
-            params["duration"] = _video_duration(step)
         prior[name] = {
-            "step_id": name, "op": step["op"], "count": params["count"], "dependencies": deps,
-            "fingerprint": digest([params, [(d, prior[d]["fingerprint"]) for d in deps]]),
+            "step_id": name, "op": step["op"], "count": _generation_count(step), "dependencies": deps,
+            "fingerprint": _step_digest(step, deps, prior, historical),
             "status": "pending", "attempt": 0, "media_ids": [],
         }
     for row, result in zip(prior.values(), report["steps"], strict=True):

@@ -63,6 +63,10 @@ def _setup(monkeypatch, tmp_path: Path) -> tuple[_FakeClient, Path]:
 
 
 def test_upscale_image_without_output_uses_default_dir(monkeypatch, tmp_path: Path) -> None:
+    from datetime import date
+    from gflow import _model_policy
+
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 21))
     fake, out_dir = _setup(monkeypatch, tmp_path)
     res = CliRunner().invoke(cli, ["--json", "upscale-image", "media-123"])
     assert res.exit_code == 0, res.output

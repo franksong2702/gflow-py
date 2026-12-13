@@ -26,7 +26,7 @@ from ..exceptions import (
     AuthError,
     GenerationError, QuotaExceededError, RateLimitedError, RiskChallengedError,
 )
-from .._validate import check_image_lifecycle, check_image_request
+from .._validate import check_image_lifecycle, check_image_request, check_image_upscale
 from ..types import (
     DecomposedLayer,
     MediaItem,
@@ -150,6 +150,7 @@ class _ImageMixin(ClientBase):
         max_credits: int | None = None,
     ) -> dict[str, Any]:
         """Synchronously upscale an image to 2K (0 Veo credits) or 4K via `SPrCad`."""
+        check_image_upscale(scale)
         norm_scale = scale.strip().lower()
         known_cost = 0 if norm_scale in ("2k", "2048") else None
         await self._enforce_credit_budget(

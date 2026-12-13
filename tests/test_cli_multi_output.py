@@ -284,3 +284,66 @@ def test_legacy_video_upload_requires_review(client, tmp_path, monkeypatch):
     (tmp_path / "plan.json.state.json").write_text(json.dumps({"scopes": {"test:p": {"step_0": cached}}}))
     result = CliRunner().invoke(cli, ["--json", "batch", str(path)])
     assert json.loads(result.output)["error"]["next_action"] == "reconcile"
+
+
+@pytest.mark.parametrize("change", ["none", "new", "prompt", "project", "dependency", "skip", "fresh", "count"])
+def test_retired_tail_checked_before_billable_prefix(client, tmp_path, monkeypatch, change):
+    from datetime import date
+    from gflow import _model_policy
+
+    plan = tmp_path / "plan.json"
+    first = dict(op="generate_image", step_id="first", prompt="source", download=False)
+    old = dict(op="generate_image", step_id="old", model="pro", refs=["$first"],
+               prompt="old", count=2, download=False)
+    steps = [first, old]
+
+    def run():
+        plan.write_text(json.dumps({"steps": steps, "project_id": "p"}))
+        args = ["--json", "batch", str(plan)]
+        return CliRunner().invoke(cli, args + (["--no-resume"] if change == "fresh" else []))
+
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 21))
+    assert run().exit_code == 0 and client.calls == 2
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 22))
+    steps.insert(0, dict(first, step_id="billable"))
+    if change == "new":
+        steps.append(dict(old, step_id="new"))
+    elif change == "prompt":
+        old["prompt"] = "changed"
+    elif change == "project":
+        old["project_id"] = "other"
+    elif change == "dependency":
+        first["prompt"] = "changed"
+    elif change == "skip":
+        old["skip_existing"] = False
+    elif change == "count":
+        old["count"] = 1
+    result = run()
+    if change == "none":
+        assert result.exit_code == 0, result.output
+        assert client.calls == 3
+        assert json.loads(result.output)["results"][-1]["skipped"]
+    else:
+        assert result.exit_code == 2 and "retired" in result.output
+        assert client.calls == 2
+
+
+@pytest.mark.parametrize("model,seconds", [(None, 4), ("fast", 8), ("omni", 4)])
+def test_cli_and_batch_video_duration(client, tmp_path, monkeypatch, model, seconds):
+    from unittest.mock import AsyncMock
+
+    generate = AsyncMock(wraps=client.generate_video)
+    monkeypatch.setattr(client, "generate_video", generate)
+    step = dict(op="generate_video", prompt="start", download=False)
+    args = ["--json", "generate", "video", "start"]
+    if model:
+        step["model"] = model
+        args.extend(["--model", model])
+    runner = CliRunner()
+    assert runner.invoke(cli, args).exit_code == 0
+    result = runner.invoke(cli, ["--json", "batch", "-"], input=json.dumps({"steps": [step]}))
+    assert result.exit_code == 0, result.output
+    assert generate.await_count == 2
+    for call in generate.await_args_list:
+        assert call.kwargs["model"] == (model or "omni")
+        assert call.kwargs["duration_seconds"] == seconds

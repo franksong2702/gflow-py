@@ -100,7 +100,7 @@ def test_cli_rejects_unsupported_image_tail_before_creating_project(options, rea
     factory.assert_not_called()
 
 
-@pytest.mark.parametrize("model", ["pro", "Nano-Banana-Pro", "nano_banana_pro", " GEM_PIX_2 "])
+@pytest.mark.parametrize("model", ["pro", "Nano-Banana-Pro", "nano_banana_pro", " GEM_PIX_2 ", "GEM_PIX_2_UPSAMPLE_2K", "gem_pix_2_upsample_4k"])
 def test_retired_even_with_stale_catalog(monkeypatch, model):
     monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 22))
     for models in (None, [ModelVariant("GEM_PIX_2", "pro", "Pro", "image", enabled=True)]):
@@ -153,3 +153,30 @@ def test_retirement_preserves_only_matching_history(monkeypatch):
         assert revise(plan_steps(steps, old), old) is old
     with pytest.raises(ValidationError):
         plan_steps([dict(steps[0], prompt="changed"), steps[1]], old)
+
+
+@pytest.mark.parametrize("scale", ["2k", "4k"])
+async def test_retired_upscale_before_mcp_or_sdk_io(monkeypatch, tmp_path, scale):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 22))
+    factory = Mock(side_effect=AssertionError("unexpected session"))
+    server = create_server(client_factory=factory, restricted=True)
+    with pytest.raises(ToolError, match="retired"):
+        await server.call_tool("flow_upsample_image", {"media_id": "old", "scale": scale})
+    factory.assert_not_called()
+    fake = MagicMock()
+    with pytest.raises(ValidationError, match="retired"):
+        await FlowClient.upsample_image(fake, "p", "old", scale=scale.upper())
+    fake._enforce_credit_budget.assert_not_called()
+    fake._call_guarded.assert_not_called()
+
+
+@pytest.mark.parametrize("scale", ["2k", "4k"])
+def test_retired_upscale_cli(monkeypatch, tmp_path, scale):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 22))
+    factory = Mock(side_effect=AssertionError("unexpected session"))
+    monkeypatch.setattr(CliState, "make_client", factory)
+    result = CliRunner().invoke(cli, ["--json", "upscale-image", "old", "--scale", scale])
+    assert result.exit_code == 2 and "retired" in result.output
+    factory.assert_not_called()

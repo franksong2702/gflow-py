@@ -9,7 +9,7 @@ import click
 from rich.table import Table
 
 from .. import _model_policy as defaults
-from .._validate import check_image_references, check_image_lifecycle
+from .._validate import check_image_references, check_image_lifecycle, check_image_upscale
 from ..paths import (
     get_default_output_dir,
 )
@@ -30,6 +30,7 @@ def cmd_upscale_image(state: CliState, media_id: str, project: str | None, scale
     """Synchronously upscale a Flow image to 2K (0 Veo credits) or 4K via SPrCad."""
     async def _do() -> dict[str, Any]:
         state.check_write(render=True)
+        check_image_upscale(scale)
         async with state.make_client() as client:
             dest = Path(output) if output else (get_default_output_dir() / f"{media_id}_{scale}")
             res = await client.upsample_image(project, media_id, scale=scale, output_path=dest, max_credits=max_credits)
@@ -296,7 +297,7 @@ def cmd_generate_image(
 @click.option("--model", default=defaults.VIDEO, show_default=True, help="Model: fast, quality, lite, omni (Omni 1.2 Flash), or raw key.")
 @click.option("--aspect", default="16:9", show_default=True, help="Aspect ratio: 16:9, 9:16, 1:1.")
 @click.option("--resolution", default="720p", show_default=True, help="Resolution: 720p, 1080p, 4k, 360p.")
-@click.option("--duration", default=8, show_default=True, type=int, help="Use omni for custom durations. Veo only accepts the default (8).")
+@click.option("--duration", default=None, type=int, help="Defaults to 4s for Omni, 8s for Veo.")
 @click.option("-n", "--count", default=1, show_default=True, type=int, help="Number of videos (1..4).")
 @click.option("--start-frame", default=None, help="First-frame image media_id or local file path.")
 @click.option("--end-frame", default=None, help="Last-frame image media_id or local file path (enables Start+End Frame mode).")
@@ -314,7 +315,7 @@ def cmd_generate_video(
     model: str,
     aspect: str,
     resolution: str,
-    duration: int,
+    duration: int | None,
     count: int,
     start_frame: str | None,
     end_frame: str | None,
@@ -335,7 +336,7 @@ def cmd_generate_video(
                 model=model,
                 aspect_ratio=aspect,
                 resolution=resolution,
-                duration_seconds=duration,
+                duration_seconds=defaults.generation_seconds(model) if duration is None else duration,
                 count=count,
                 start_frame=start_frame,
                 end_frame=end_frame,
@@ -365,7 +366,7 @@ def cmd_generate_video(
 @click.option("--model", default=defaults.VIDEO, show_default=True, help="Model: fast, quality, lite, omni (Omni 1.2 Flash), or raw key.")
 @click.option("--aspect", default="16:9", show_default=True, help="Aspect ratio: 16:9 or 9:16.")
 @click.option("--resolution", default="720p", show_default=True, help="Resolution: 720p or 360p.")
-@click.option("--duration", default=8, show_default=True, type=int, help="Extension duration in seconds (3..10 for Omni 1.2 Flash).")
+@click.option("--duration", default=defaults.EXTENSION_SECONDS, show_default=True, type=int, help="Extension duration in seconds (3..10 for Omni 1.2 Flash).")
 @click.option("--ref", "refs", multiple=True, help="Optional reference image media_id or path.")
 @click.option("--max-credits", default=None, type=int, help="Abort before submit if estimated cost exceeds this budget (or set GFLOW_MAX_CREDITS).")
 @click.option("--wait/--no-wait", default=True, show_default=True)

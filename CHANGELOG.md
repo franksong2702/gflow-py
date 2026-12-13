@@ -11,7 +11,12 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Changed
 
-- Reject Nano Banana Pro image generation from 2026-12-22 UTC, including offline preflight (#130). **Migration** — explicitly replace Pro in new requests, for example with `3`. No automatic substitution. Centralized defaults preserve current choices.
+- CLI, SDK and batches now default to Omni 1.2 Flash instead of Fast, matching MCP (#131). New videos default to 4 seconds (previously 8), extensions to 8 seconds. **Migration** — pricing depends on the model, duration, resolution, output count and plan. The new default may cost more or less. Re-run `flow_preflight` with the account catalog and set a credit cap. To request the previous behavior, specify `--model fast --duration 8` or `{"model":"fast","duration":8}` where available. Review unfinished plans before resuming.
+- From 2026-12-22 00:00 UTC, reject new Nano Banana Pro generation and both Pro image upscales (2K/4K) offline. **Migration** — select an available image model explicitly. Existing results can still be queried and downloaded.
+
+### Fixed
+
+- CLI batches check each retired step before any new submission. Only matching completed results are reused, even when a checkpoint already exists.
 
 ## [0.8.2] - 2026-12-12
 

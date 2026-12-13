@@ -126,7 +126,7 @@ gflow create "Cyberpunk Short Film" --use
 # Generate a Nano Banana 3 keyframe image (default model='3')
 gflow generate image "Neon-lit rainy alley in Neo-Tokyo, anamorphic 35mm" --aspect 16:9 -d -o start.jpg
 
-# Synchronously upscale an image to 2K (0 Veo credits) or 4K via SPrCad
+# Only before 2026-12-22 UTC: upscale an image to 2K or 4K
 gflow upscale-image <image_media_id> --scale 2k -o start_2k.jpg
 
 # Split an image into background + transparent RGBA foreground PNG layers (0 Veo credits, paid Google AI plan)
@@ -235,8 +235,12 @@ have no client selector yet. Upscaling is a separate operation. Preflight
 warns about Nano Banana Pro retirement in advance. From 2026-12-22 00:00 UTC,
 offline preflight and new generation reject Pro aliases and `GEM_PIX_2`, even
 with a stale catalog. Select another model explicitly. Existing media remain
-readable. Video defaults still use `fast` for CLI and batch generation and
-`omni` for standalone MCP generation. Specify a model for consistent results.
+readable and downloadable. Pro 2K/4K image upscaling stops at the same cutoff.
+
+CLI, SDK, MCP and batch generation default to Omni 4s, with Omni 8s for extensions.
+Explicit Veo requests still default to 8s. Previously the CLI, SDK and batches
+defaulted to Fast 8s. Costs can change. Check `flow_preflight` with an account
+catalog and use a credit cap, or specify `--model fast --duration 8` if available.
 
 Discover supported modes before picking a model. Run `gflow --json capabilities --kind video` or call `flow_capabilities(kind="video")` for an offline comparison. Use `image` for image aliases. The [Google Flow model matrix](https://support.google.com/flow/answer/16352836?hl=en) is a dated snapshot. For example, Veo Lite lists 4, 6 and 8 seconds for text generation, while this client accepts only 8.
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .. import _model_policy as defaults
 from ..exceptions import ValidationError
 
 # ── Aspect Ratio & Resolution Encoders ───────────────────────────────────────
@@ -131,6 +132,8 @@ KNOWN_IMAGE_MODEL_KEYS: frozenset[str] = frozenset(
 OMNI_VIDEO_ALIASES: frozenset[str] = frozenset(
     {
         "omni",
+        "default",
+        "",
         "omni-1.2",
         "omni-1.2-flash",
         "omni flash 1.2",
@@ -224,7 +227,7 @@ def resolve_video_model_key(
     *,
     mode: str,
     is_portrait: bool = False,
-    duration_seconds: int = 8,
+    duration_seconds: int | None = None,
     resolution: str = "720p",
     service_tier: int | None = None,
     extra_valid_keys: set[str] | frozenset[str] | None = None,
@@ -236,6 +239,8 @@ def resolve_video_model_key(
     """
     raw = model.strip()
     low = raw.lower()
+    if duration_seconds is None:
+        duration_seconds = defaults.EXTENSION_SECONDS if mode == "EXTEND_VIDEO" else defaults.generation_seconds(model)
     is_360p = resolution.strip().lower() == "360p"
 
     if mode == "UPSAMPLE_VIDEO":
@@ -314,7 +319,7 @@ def resolve_video_model_key(
         tier = "quality"
     elif low in ("lite", "veo-3.1-lite", "veo_3_1_lite"):
         tier = "lite"
-    elif low in ("fast", "veo-3.1-fast", "veo_3_1_fast", "default", ""):
+    elif low in ("fast", "veo-3.1-fast", "veo_3_1_fast"):
         tier = "fast"
 
     if tier is None:

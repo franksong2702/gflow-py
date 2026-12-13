@@ -159,11 +159,17 @@ class RetiredImageModel(ValidationError):
 
 def check_image_lifecycle(model: str) -> None:
     """Gate new generation only. Old media and checkpoint IDs stay usable."""
-    if IMAGE_MODEL_ALIASES.get(model.strip().lower()) == "GEM_PIX_2" and _model_policy.pro_retired():
+    key = model.strip().upper()
+    key = IMAGE_MODEL_ALIASES.get(key.lower(), key)
+    if key in {"GEM_PIX_2", "GEM_PIX_2_UPSAMPLE_2K", "GEM_PIX_2_UPSAMPLE_4K"} and _model_policy.pro_retired():
         raise RetiredImageModel(
             f"Nano Banana Pro retired on {_model_policy.NB_PRO_RETIREMENT} UTC. "
-            "Choose an available image model explicitly, e.g. '3'."
+            "Generation and 2K/4K image upscaling are unavailable for Pro. Existing results can still be downloaded."
         )
+
+
+def check_image_upscale(scale: str) -> None:
+    check_image_lifecycle(f"GEM_PIX_2_UPSAMPLE_{scale.strip().upper()}")
 
 
 def check_image_request(

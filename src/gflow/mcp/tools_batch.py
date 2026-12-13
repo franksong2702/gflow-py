@@ -37,7 +37,7 @@ def _arguments(step: Row, previous: list[Row]) -> Row:
         if key in step:
             args[key] = step[key]
     if step["op"] in {"generate_video", "extend_video"}:
-        args.setdefault("model", defaults.VIDEO)  # Match preflight, including the 8 s default.
+        args.setdefault("model", defaults.VIDEO)
         args["duration_seconds"] = _video_duration(step)
     for field in ("base_image", "start_frame", "end_frame"):
         if field in step:

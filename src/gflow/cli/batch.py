@@ -14,7 +14,7 @@ import click
 from .. import _model_policy as defaults
 from .._stats import event, workflow
 from ..client import FlowClient
-from .._validate import check_image_lifecycle, check_image_options, check_image_references
+from .._validate import RetiredImageModel, check_image_lifecycle, check_image_options, check_image_references
 from .._budget import resolve_max_credits
 from ..exceptions import GFlowError, ValidationError
 from ..preflight import _generation_count, _video_duration, preflight_steps, preflight_with_client
@@ -34,18 +34,21 @@ from ..types import Project
 # ── Single-Session Batch Pipeline Command ────────────────────────────────────
 
 
-def _check_image_steps(steps: list[Any], *, has_history: bool) -> None:
+def _check_image_steps(steps: list[Any]) -> dict[int, RetiredImageModel]:
+    retired = {}
     for index, step in enumerate(steps):
         if isinstance(step, dict) and str(step.get("op")).strip().lower().replace("-", "_") == "generate_image":
             try:
                 check_image_options(step)
                 refs = step.get("refs", step.get("references")) or []
                 model = str(step.get("model") or defaults.IMAGE)
-                if not has_history:
-                    check_image_lifecycle(model)
                 check_image_references(model, len(refs))
+                check_image_lifecycle(model)
+            except RetiredImageModel as exc:
+                retired[index] = exc
             except ValidationError as exc:
                 raise ValidationError(f"Step #{index}: {exc}") from exc
+    return retired
 
 
 def _resolve_batch_var(value: Any, step_vars: dict[str, str], prev_id: str | None) -> Any:
@@ -77,6 +80,70 @@ def _batch_file_sig(path_like: str | Path) -> str | None:
 
 
 _RENDERS = {"generate_image", "generate_video", "extend", "extend_video", "edit", "edit_video"}
+
+
+def _matches_upload(step: dict, op: str, row: dict) -> bool:
+    if row.get("op") != op or not row.get("media_id"):
+        return False
+    if op in ("upload", "upload_image") and "paths" in step:
+        paths = step["paths"]
+        if not isinstance(paths, list) or not paths:
+            return False
+        source = "|".join(_batch_file_sig(x) or "?" for x in paths)
+    else:
+        path = step.get("path") or step.get("file_path")
+        source = _batch_file_sig(path) if path else None
+    return upload_matches(row, source, step)
+
+
+def _cached_id(step: dict, op: str, row: dict, variables: dict[str, str], prev: str | None) -> str | None:
+    if op in ("upload", "upload_image", "upload_video") and _matches_upload(step, op, row):
+        return str(row["media_id"])
+    if op in _RENDERS:
+        signature = fingerprint(step, lambda v: _resolve_batch_var(v, variables, prev))
+        count = 1 if op in ("extend", "extend_video") else _generation_count(step)
+        checkpoint = RenderCheckpoint(step, count, signature, lambda _: None)
+        if checkpoint.reuse(row):
+            return str(checkpoint.record["media_ids"][0])
+    return None
+
+
+def _verify_retired_steps(
+    steps: list[Any], retired: dict[int, RetiredImageModel], state: dict, profile: str,
+    project: str | None, root_title: str | None, resume: bool | None, reuse: bool,
+) -> None:
+    """Replay only provable IDs locally. An unresolved dependency cannot justify reuse."""
+    def project_id(key: str, title: str, allow: bool) -> str | None:
+        row = state.get("projects", {}).get(profile, {}).get(key)
+        if allow and row and row["signature"] == fingerprint({"title": title}, str):
+            return row["id"]
+        return None
+
+    if root_title:
+        project = project_id("root", root_title, reuse)
+    variables: dict[str, str] = {}
+    prev = None
+    for i, step in enumerate(steps[:max(retired) + 1]):
+        if not isinstance(step, dict):
+            raise ValidationError(f"Invalid batch step #{i}.")
+        op = str(step.get("op")).strip().lower().replace("-", "_")
+        name = str(step["step_id"]).strip() if step.get("step_id") else ""
+        key = name or f"step_{i}"
+        allow = resume is not False and bool(step.get("skip_existing", reuse))
+        if op == "create_project":
+            project = project_id("step:" + key, str(step.get("title") or "Untitled project"), allow)
+            prev = project
+        else:
+            try:
+                pid = _resolve_batch_var(step.get("project_id"), variables, prev) or project
+                row = state["scopes"].get(f"{profile}:{pid}", {}).get(key) if pid and allow else None
+                prev = _cached_id(step, op, row, variables, prev) if row else None
+            except ValidationError:
+                prev = None
+        if i in retired and not prev:
+            raise ValidationError(f"Step #{i}: {retired[i]}") from retired[i]
+        if name and prev:
+            variables[name] = prev
 
 
 def _load_manifest(manifest_path: str) -> dict[str, Any]:
@@ -220,7 +287,10 @@ def cmd_batch(
             except (OSError, ValueError) as exc:
                 raise reconcile() from exc
 
-        _check_image_steps(steps, has_history=resume is not False and bool(state_doc["scopes"]))
+        retired = _check_image_steps(steps)
+        if retired:
+            _verify_retired_steps(steps, retired, state_doc, prof, current_pid or active_ctx_pid or "_active_",
+                                  manifest.get("create_project"), resume, reuse_steps)
 
         def _scope_key_for(pid_val: str | None) -> str:
             effective = pid_val or active_ctx_pid or "_active_"
@@ -302,23 +372,8 @@ def cmd_batch(
 
                     # 2. Resume check for upload steps with unchanged local source signature in same project scope
                     if should_try_skip and op in ("upload", "upload_image", "upload_video"):
-                        if op in ("upload", "upload_image") and "paths" in step:
-                            raw_paths = step["paths"]
-                            src_sig = (
-                                "|".join(sig or "?" for sig in (_batch_file_sig(x) for x in raw_paths))
-                                if isinstance(raw_paths, list) and raw_paths
-                                else None
-                            )
-                        else:
-                            single_p = step.get("path") or step.get("file_path")
-                            src_sig = _batch_file_sig(single_p) if single_p else None
                         cached_up = scope_bucket.get(skey)
-                        if (
-                            isinstance(cached_up, dict)
-                            and cached_up.get("op") == op
-                            and upload_matches(cached_up, src_sig, step)
-                            and cached_up.get("media_id")
-                        ):
+                        if cached_up and _matches_upload(step, op, cached_up):
                             produced_up = str(cached_up["media_id"])
                             entry_up: dict[str, Any] = {
                                 "index": idx,

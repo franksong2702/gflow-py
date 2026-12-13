@@ -1,13 +1,18 @@
 """Model defaults and dated generation policy shared by CLI, SDK and MCP."""
 from datetime import date, datetime, timezone
 
-# Preserve the existing single-call MCP exception until a common default is selected.
 IMAGE = "3"
-VIDEO = "fast"
-MCP_SINGLE_VIDEO = "omni"
-VIDEO_EDIT = "omni"
-
+VIDEO = "omni"
+VIDEO_EDIT = VIDEO
+EXTENSION_SECONDS = 8
 NB_PRO_RETIREMENT = "2026-12-22"
+
+
+def generation_seconds(model: str) -> int:
+    from ._proto.models import OMNI_VIDEO_ALIASES
+
+    return 4 if model.strip().lower() in OMNI_VIDEO_ALIASES else 8
+
 
 
 def _utc_today() -> date:

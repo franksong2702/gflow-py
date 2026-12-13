@@ -58,8 +58,8 @@ also check the resolved model before dispatch. The SDK caches the catalog for
 up to five minutes. Explicit model listing refreshes it. A failed refresh
 blocks dispatch until a successful read. A listed model with unclear flags
 remains unverified. Use preflight for the complete plan and pass a credit cap
-to the actual call to enforce a budget. A standalone video defaults to Omni
-4s in MCP while a batch defaults to Fast 8s. Supply both fields explicitly.
+to the actual call to enforce a budget. Standalone and batch video generation both default to Omni
+4s. Extensions default to Omni 8s.
 
 ### Caller-driven generation batches
 
@@ -104,7 +104,7 @@ For example, these three steps animate a generated frame and create a separate p
   then resume with the original manifest.
 - Both generation ops accept `prompt`, `model`, `count`, `aspect_ratio` and `refs` (list).
   Images also accept `base_image`, videos accept `start_frame`, `end_frame`,
-  `resolution` and `duration`. Video defaults match preflight (fast, 8 seconds).
+  `resolution` and `duration`. Video defaults match preflight (Omni, 4 seconds for generation, 8 for extension).
   References must be media UUIDs or earlier single-output images (`$step_id`
   or `$prev`). Uploads and local paths are excluded.
 - For `frame_save`, `extend_video` and `edit_video`, set `video_media_id` to

@@ -67,8 +67,11 @@ class StepReport:
 
 
 def _video_duration(step: Mapping[str, Any]) -> int:
-    """Same rules as ``gflow batch``: a positive integer, default 8."""
-    value = step.get("duration", step.get("duration_seconds", 8))
+    """Use the same omitted-duration policy as direct calls."""
+    op = str(step.get("op")).strip().lower().replace("-", "_")
+    default = (defaults.EXTENSION_SECONDS if op in {"extend", "extend_video"}
+               else defaults.generation_seconds(str(step.get("model") or defaults.VIDEO)))
+    value = step.get("duration", step.get("duration_seconds", default))
     if isinstance(value, str) and value.strip().isdecimal():
         value = int(value)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
