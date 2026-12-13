@@ -5,8 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-
-from .._validate import check_image_upscale
 from ._errors import structured_tool
 from ._toolctx import ToolContext
 
@@ -32,7 +30,6 @@ def register(ctx: ToolContext) -> None:
         max_credits: int | None = None,
     ) -> dict[str, Any]:
         """Synchronously upscale an image to 2K (0 Veo credits) or 4K via `SPrCad`."""
-        check_image_upscale(scale)
         client = await manager.get()
         dest = Path(output_path) if output_path else None
         async with scheduler.guard("flow_upsample_image"):

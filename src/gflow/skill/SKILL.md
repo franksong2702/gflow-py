@@ -80,7 +80,7 @@ gflow upload ./puppy_front.png ./puppy_side.png
 gflow generate image "Same puppy holding a megaphone on a wooden crate" \
   --ref <media_id_or_local_path> --base-image <optional_prev_frame_id> --aspect 9:16 --download
 
-# Before 2026-12-22 UTC only: upscale an image to 2K (0 Veo credits) or 4K (`SPrCad`, MCP: `flow_upsample_image`)
+# From 2026-12-22 UTC only Pro-generated images are blocked. Upscale to 2K (0 Veo credits) or 4K (`SPrCad`, MCP: `flow_upsample_image`)
 gflow upscale-image <image_media_id> --scale 2k -o ./shot_2k.jpg
 
 # Decompose an image into background + transparent RGBA foreground PNG layers (`b7qELb`, 0 Veo credits, MCP: `flow_decompose_image_layers`)

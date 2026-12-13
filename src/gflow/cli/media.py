@@ -9,7 +9,7 @@ import click
 from rich.table import Table
 
 from .. import _model_policy as defaults
-from .._validate import check_image_references, check_image_lifecycle, check_image_upscale
+from .._validate import check_image_references, check_image_lifecycle
 from ..paths import (
     get_default_output_dir,
 )
@@ -30,7 +30,6 @@ def cmd_upscale_image(state: CliState, media_id: str, project: str | None, scale
     """Synchronously upscale a Flow image to 2K (0 Veo credits) or 4K via SPrCad."""
     async def _do() -> dict[str, Any]:
         state.check_write(render=True)
-        check_image_upscale(scale)
         async with state.make_client() as client:
             dest = Path(output) if output else (get_default_output_dir() / f"{media_id}_{scale}")
             res = await client.upsample_image(project, media_id, scale=scale, output_path=dest, max_credits=max_credits)

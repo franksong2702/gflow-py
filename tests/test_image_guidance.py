@@ -11,10 +11,10 @@ from gflow import _model_policy
 from gflow.capabilities import capabilities
 from gflow.cli.main import CliState, cli
 from gflow.client import FlowClient
-from gflow.exceptions import ValidationError
+from gflow.exceptions import RiskChallengedError, ValidationError
 from gflow.mcp.server import create_server
 from gflow.preflight import preflight_steps
-from gflow.types import ModelVariant
+from gflow.types import MediaItem, ModelVariant
 
 
 def image(model, count):
@@ -155,28 +155,61 @@ def test_retirement_preserves_only_matching_history(monkeypatch):
         plan_steps([dict(steps[0], prompt="changed"), steps[1]], old)
 
 
-@pytest.mark.parametrize("scale", ["2k", "4k"])
-async def test_retired_upscale_before_mcp_or_sdk_io(monkeypatch, tmp_path, scale):
+@pytest.fixture
+def upscale_client(monkeypatch, tmp_path):
     monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
     monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 22))
-    factory = Mock(side_effect=AssertionError("unexpected session"))
-    server = create_server(client_factory=factory, restricted=True)
+    client = MagicMock(spec=FlowClient)
+    client.__aenter__.return_value = client
+    client.upsample_image = FlowClient.upsample_image.__get__(client)
+    client.get_media.return_value = MediaItem("old", "p", model_key="GEM_PIX_2")
+    client.resolve_project_id.return_value = "p"
+    monkeypatch.setattr("gflow._client.image.parse_upsample_image_sync_resp", lambda raw, scale: (b"png", ".png"))
+    return client
+
+
+@pytest.mark.parametrize("scale", ["2k", "4k"])
+async def test_pro_upscale_stops_inside_mcp_session(upscale_client, scale):
+    server = create_server(client_factory=lambda: upscale_client, restricted=True)
     with pytest.raises(ToolError, match="retired"):
         await server.call_tool("flow_upsample_image", {"media_id": "old", "scale": scale})
-    factory.assert_not_called()
-    fake = MagicMock()
-    with pytest.raises(ValidationError, match="retired"):
-        await FlowClient.upsample_image(fake, "p", "old", scale=scale.upper())
-    fake._enforce_credit_budget.assert_not_called()
-    fake._call_guarded.assert_not_called()
+    upscale_client.get_media.assert_awaited_once_with("old")
+    upscale_client._enforce_credit_budget.assert_not_called()
+    upscale_client._call_guarded.assert_not_called()
 
 
-@pytest.mark.parametrize("scale", ["2k", "4k"])
-def test_retired_upscale_cli(monkeypatch, tmp_path, scale):
-    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
-    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 22))
-    factory = Mock(side_effect=AssertionError("unexpected session"))
-    monkeypatch.setattr(CliState, "make_client", factory)
-    result = CliRunner().invoke(cli, ["--json", "upscale-image", "old", "--scale", scale])
+def test_pro_upscale_stops_inside_cli_session(monkeypatch, upscale_client):
+    monkeypatch.setattr(CliState, "make_client", lambda self: upscale_client)
+    result = CliRunner().invoke(cli, ["--json", "upscale-image", "old", "--scale", "4k"])
     assert result.exit_code == 2 and "retired" in result.output
-    factory.assert_not_called()
+    upscale_client.__aenter__.assert_awaited_once()
+    upscale_client.get_media.assert_awaited_once_with("old")
+    upscale_client._call_guarded.assert_not_called()
+
+
+@pytest.mark.parametrize("scale,cost", [("2k", 0), ("4k", None)])
+@pytest.mark.parametrize("key", ["BELUGA_THINKING_MED", None, "GEM_PIX_2_UPSAMPLE_2K"])
+async def test_other_or_missing_source_model_keeps_upscale_budget(upscale_client, scale, cost, key):
+    upscale_client.get_media.return_value = MediaItem("img", "p", model_key=key)
+    result = await upscale_client.upsample_image("p", "img", scale=scale, max_credits=5)
+    upscale_client.get_media.assert_awaited_once_with("img")
+    upscale_client._enforce_credit_budget.assert_awaited_once_with(
+        f"image_upsample_{scale}", count=1, max_credits=5, known_unit_cost=cost,
+    )
+    upscale_client._call_guarded.assert_awaited_once()
+    assert result["data"] == b"png"
+
+
+async def test_before_cutoff_no_source_lookup(monkeypatch, upscale_client):
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 21))
+    await upscale_client.upsample_image("p", "old")
+    upscale_client.get_media.assert_not_called()
+    upscale_client._enforce_credit_budget.assert_awaited_once()
+    upscale_client._call_guarded.assert_awaited_once()
+
+
+async def test_source_read_stop_is_not_an_unknown_model(upscale_client):
+    upscale_client.get_media.side_effect = RiskChallengedError("stop")
+    with pytest.raises(RiskChallengedError):
+        await upscale_client.upsample_image("p", "old")
+    upscale_client._call_guarded.assert_not_called()
