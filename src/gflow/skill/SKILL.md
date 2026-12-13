@@ -25,7 +25,7 @@ or `gflow stats --diagnostic`. Check status and pending/dropped writes. Summariz
 only linked outcomes and relative session events. Null means unknown. Never infer
 a cause or retry from this report. Review before sharing and never auto-post.
 
-In v0.8.4, inspect `workflows.cli` for command exits and `workflows.mcp` for
+In v0.8.5, inspect `workflows.cli` for command exits and `workflows.mcp` for
 plan outcomes. A returned CLI command may still have pending media. Check
 `missing_start` and pending or dropped writes. The unassisted proxy cannot
 identify who resumed a plan. Keep the original batch key across restarts.

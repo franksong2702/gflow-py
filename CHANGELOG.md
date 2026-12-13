@@ -9,9 +9,15 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-13
+
 ### Added
 
 - #119: `gflow stats --diagnostic` and `flow_stats(diagnostic=True)` show recent guarded writes with relative session context, linked outcomes and expected quote checks. Local only, no additional Flow requests.
+
+### Migration note
+
+- #134 (shipped in v0.8.3): Omni video editing on a verified paid plan prefers the standard edit model when available, with an entry fallback. This can change the credit cost. Refresh the account preflight quote and set a credit cap before submitting.
 
 ### Fixed
 
@@ -331,7 +337,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.5...HEAD
+[0.8.5]: https://github.com/franksong2702/gflow-py/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/franksong2702/gflow-py/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/franksong2702/gflow-py/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/franksong2702/gflow-py/compare/v0.8.1...v0.8.2
