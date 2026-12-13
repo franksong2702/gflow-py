@@ -213,7 +213,56 @@ successful inspection. Unsupported, unreadable or undecodable media exits 2.
 Inspection limits the primary frame to 40 megapixels and each subprocess to
 30 seconds. It uses no Flow account and spends zero credits.
 
-### 3. Single-Session Batching (`gflow batch`) & Safe Multi-Batch Pacing
+### 3. Batch execution and safe recovery
+
+#### Named plans shared by the CLI and MCP
+
+To continue the same plan across both clients, upgrade both ends together and
+use the same `GFLOW_HOME`, profile, project ID and `batch_key`. A named plan uses
+the existing MCP checkpoint format. The CLI runs the SDK directly and needs
+neither FastMCP nor a second server. Keep the original manifest private.
+
+```json
+{
+  "project_id": "PROJECT_ID",
+  "batch_key": "lake-01",
+  "max_credits": 10,
+  "steps": [
+    {"step_id": "frame", "op": "generate_image", "prompt": "A paper boat on a lake"},
+    {"step_id": "clip", "op": "generate_video", "start_frame": "$frame", "prompt": "The boat drifts"}
+  ]
+}
+```
+
+The example cap is illustrative. Check a current quote before spending.
+`gflow batch shots.json --dry-run --offline` validates the plan without a session.
+Use the [MCP step schema](docs/MCP_CONNECTOR_LIMITS.md#caller-driven-generation-batches)
+with 1–100 named steps, Flow media UUIDs or references to prior single outputs.
+Use file batches for uploads, local paths, downloads and project creation.
+
+| CLI | MCP | Effect |
+| --- | --- | --- |
+| `gflow batch shots.json` | `flow_batch_submit` | Submit once. A duplicate returns local status. |
+| `gflow batch-status shots.json` | `flow_batch_status` | Inspect the checkpoint without contacting Flow. |
+| `gflow batch --resume shots.json` | `flow_batch_resume` | Poll existing work or advance one pending step. May spend credits. |
+| `gflow batch-resolve shots.json …` | `flow_batch_resolve` | Reconcile only the current blocked step. |
+| `gflow batch-cancel shots.json --expected-revision N` | `flow_batch_cancel` | Prevent future submissions. Add `--reopen` to allow a later resume. |
+
+Read `status`, `current_step` and `revision` before advancing. A running plan needs
+another resume after the normal polling interval. Cancellation permits collecting
+existing work. To revise inputs, use `--resume --expected-revision N` with the
+current revision. An interrupted MCP submission with no saved media IDs must
+be checked through MCP, which owns the job store. Never start a fresh plan to
+recover uncertain work. The plan lock protects one checkpoint. Process-local
+scheduler limits and cooldowns still belong to their original process.
+
+An optional top-level integer `max_credits` sets an immutable cumulative estimate
+cap for either format at creation. A reservation is saved before dispatch.
+Revisions, retries and uncertain outcomes retain prior commitments. Only proven
+uncharged rejections release a reservation. Unknown prices block capped work.
+`GFLOW_MAX_CREDITS` still limits individual calls. Estimates do not prove charges.
+
+#### File batches with local inputs and downloads
 
 File batches now save and resume by default. Keep `<manifest>.state.json` private
 and out of version control. It contains profile, project and media identifiers.
@@ -246,7 +295,12 @@ Resolution does not generate or download anything. Read status again after a sta
 Only run `gflow batch --resume shots.json` when ready to spend credits on remaining work.
 Keep reuse enabled on completed steps. A step with `skip_existing: false` explicitly opts out.
 A legacy checkpoint with no trustworthy input fingerprint or an unknown project cannot establish a verified match.
-CLI sidecars and MCP plans still use separate stores. Do not switch between them to resume work.
+Existing files without `batch_key` retain their sidecar and sequential behavior.
+Keep the original manifest and state file together. Do not add a key to convert
+a running file batch or remove a key from a named plan. A sidecar next to a
+named manifest blocks execution. A file batch now saves pending IDs before
+waiting. Resume polls those IDs without a new submission. An unverified old
+frame save requires manual review. A capped stdin plan needs `state_file`.
 
 See the [Flow capability audit](docs/FLOW_CAPABILITIES.md) for documented features, implementation gaps and checks still needed. Nano Banana 3 accepts up to 14 reference images per request. In image steps
 pass `refs` as a list. Omit `resolution`, `native_resolution` and `style_preset`

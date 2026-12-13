@@ -37,7 +37,16 @@ writes in one session and respect polling backoff. Do not speed up retries. Gene
 Submission can take longer. Use a stable idempotency key from the first call and
 poll by key after a timeout. Empty items with a running job do not justify resubmission.
 
-File batches automatically save and resume. Keep the private sidecar. Use
+For a shared CLI/MCP plan, keep the same home, profile, project_id, batch_key
+and named steps. Use `gflow batch MANIFEST` once, then `batch-status` and
+`batch --resume` for one action at a time. Use `--expected-revision N` with
+resume only for approved edits. `batch-cancel MANIFEST --expected-revision N`
+stops future submissions. Reopening needs `--reopen` and never generates.
+Only MCP can check its own interrupted submission against the job store.
+Respect cooldowns across clients. Use the original entry point if versions differ.
+Set an optional cumulative `max_credits` at creation. It cannot be raised later.
+
+File batches without batch_key automatically save and resume. Keep the private sidecar. Use
 `state_file` for stdin. Avoid `--no-resume` unless explicitly asked to rerun. Checkpoints
 are scoped to the profile, project and effective inputs. Changing them can
 spend credits. If a submission is uncertain, check existing media first.
@@ -48,7 +57,7 @@ to verify existing results. Repeat IDs in order. Accept fewer only with explicit
 consent and `--accept-partial`. Use `missing` only after confirming no work exists,
 or `retry` for a fully failed step. Neither accepts IDs. A later `batch --resume`
 may spend credits. Preserve the original profile, project and manifest. Never
-resume a CLI checkpoint through the separate MCP store.
+convert an existing sidecar to a named plan by adding a key.
 
 ## 1. Session, Profiles & Project Context
 

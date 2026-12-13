@@ -222,7 +222,9 @@ def test_concurrent_edit_during_lookup_not_overwritten(plan, change):
 def test_incomplete_render_stops_before_later_steps(plan):
     client, _, path, _ = plan
     client.generate_image.side_effect = [[item("unfinished", status="running")]]
+    client.poll_media = AsyncMock(return_value=[item("unfinished", status="running")])
     error = call(path, "batch", ok=False)
+    client.poll_media.assert_awaited_once()
     assert error["error"]["next_action"] == "reconcile"
     assert client.generate_image.await_count == 1
     assert call(path, "batch-status")["current_step"] == "a"

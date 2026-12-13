@@ -12,6 +12,11 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 ### Added
 
 - #143: CLI `batch-status` and `batch-resolve` inspect and reconcile the first blocked render without generating. CLI and MCP share result verification and failure classification. CLI writers lock the checkpoint and stop before later steps on an incomplete render.
+- #143: Named CLI plans share MCP checkpoints, cumulative budgets, cancellation and revision checks. Each resume advances at most one step. Standalone CLI runs require no MCP installation.
+
+### Changed
+
+- #143 migration: Upgrade both clients together before alternating. Keep legacy manifests without `batch_key` and retain their sidecars. File renders now save media IDs before polling. Top-level `max_credits` is enforced across attempts. Existing unpriced history cannot retroactively adopt a cap.
 
 ### Fixed
 

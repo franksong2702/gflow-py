@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, Callable, Awaitable
 from uuid import uuid4
 
-from .._batch_resolution import settled_outcome
 from ..client import FlowClient
 from ..exceptions import GFlowError
 from ..types import MediaItem
@@ -66,10 +65,17 @@ def _validate_step(row: Row) -> None:
         raise reconcile()
 
 
+def _validate_budget(doc: Row) -> None:
+    if "budget" in doc or "budget_checksum" in doc:
+        if not isinstance(doc.get("budget"), dict) or doc.get("budget_checksum") != _digest(doc["budget"]):
+            raise reconcile()
+
+
 def validate_checkpoint(doc: Any) -> Row:
     """Validate nested records before a project, upload or render can be created."""
     if not isinstance(doc, dict) or "scopes" not in doc:
         raise reconcile()
+    _validate_budget(doc)
     for section in ("projects", "scopes"):
         buckets = doc.get(section, {})
         if not isinstance(buckets, dict):
@@ -122,33 +128,18 @@ class RenderCheckpoint:
         self.record: Row = {"fingerprint": signature, "op": step["op"], "state": "uncertain",
                             "attempt_id": uuid4().hex}
 
-    def begin(self) -> None:
-        # Written before dispatch. An interruption inside the SDK leaves a durable stop.
-        self.save(self.record)
-
-    def settled(self, details: Row) -> None:
-        ids = details["settled_media_ids"]
-        completed = details.get("completed_media_ids", [])
-        state = settled_outcome(ids, self.count, details.get("failed_media_ids", []), completed)
-        self.record.update(media_ids=ids, state=state, completed_media_ids=completed,
-                           failed_media_ids=details.get("failed_media_ids", []))
-
-    def accepted(self, items: list[MediaItem]) -> None:
-        ids = [item.id for item in items]
-        complete = (len(set(ids)) == len(ids) == self.count and all(ids)
-                    and all(item.status == "completed" for item in items))
-        self.settled({"settled_media_ids": ids,
-                      "failed_media_ids": [m.id for m in items if m.status == "failed"],
-                      "completed_media_ids": [m.id for m in items if m.status == "completed"]})
-        self.record.update(media_id=ids[0] if ids else None, files={})
-        if complete:
-            self.record["state"] = "completed"
-        self.save(self.record)
-
     def reuse(self, old: Row | None) -> bool:
         if old is None:
             return False
-        if not isinstance(old, dict) or old.get("state") != "completed":
+        if old.get("state") == "pending" and not old.get("media_ids"):
+            return False
+        if old.get("state") == "running":
+            ids = old.get("media_ids", [])
+            if old.get("fingerprint") != self.signature or len(set(ids)) != self.count or len(ids) != self.count:
+                raise reconcile(ids)
+            self.record = old
+            return False
+        if old.get("state") != "completed":
             raise reconcile(old.get("media_ids") if isinstance(old, dict) else None)
         if old.get("fingerprint") != self.signature:
             return False
