@@ -9,10 +9,21 @@ from .._stats import report
 from ..exceptions import ValidationError
 from .._budget import resolve_max_credits
 from ..capabilities import capabilities, capabilities_with_client
-from ..preflight import preflight_steps, preflight_with_client
+from ..preflight import GENERATION_OPS, preflight_steps, preflight_with_client
 from ._batch import BatchStore
 from ._errors import structured_tool
 from ._toolctx import ToolContext
+
+
+async def _plan(ctx: ToolContext, steps: list[dict[str, Any]], max_credits: int | None, offline: bool) -> dict[str, Any]:
+    cap = resolve_max_credits(max_credits)
+    if offline:
+        return preflight_steps(steps, max_credits=cap, check_local_files=False, compare_models=True)
+    with ctx.scheduler.mutation():
+        client = await ctx.manager.get()
+        return await preflight_with_client(
+            client, steps, max_credits=cap, check_local_files=False, require_session=True, compare_models=True,
+        )
 
 
 def register(ctx: ToolContext) -> None:
@@ -41,13 +52,22 @@ def register(ctx: ToolContext) -> None:
     async def flow_capabilities(
         kind: Literal["image", "video"] | None = None,
         offline: bool = True,
+        step: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Discover generation modes before planning. Defaults to offline, without a Flow session.
 
+        Supply a single manifest step to get a focused model comparison instead of the full
+        matrix. Keep duration explicit when switching aliases. Online comparisons read the
+        catalog and credits once each. Only enabled, priced choices can produce a quote_id.
         Compare documented and implemented seconds for each alias. With offline=false, read
         the model catalog once. An enabled family is not proof of access. live_verified=null
         means no render was tested. Use flow_preflight for exact parameters and pricing.
         """
+        if step is not None:
+            family = GENERATION_OPS.get(str(step.get("op", "")))
+            if not family or (kind and kind != family):
+                raise ValidationError("Provide a generation step matching kind.")
+            return await _plan(ctx, [step], None, offline)
         if offline:
             return capabilities(kind)
         with ctx.scheduler.mutation():
@@ -69,6 +89,13 @@ def register(ctx: ToolContext) -> None:
         Omni 11–15s requires a verified paid plan. Offline plans flag requires_paid_plan.
         Later steps may reference earlier outputs as `$step_id` or `$prev`.
 
+        options compares aliases at the same duration and input shape. compatible covers model
+        constraints only. quotable requires enabled access, a known tier and a price. Check the
+        top-level ok and budget as well. No automatic fallback.
+        Pass the selected step's quote_id as expected_quote to the matching direct MCP generation,
+        extension or edit call. Use the same inputs and max_credits. A missing quote_id means
+        no confirmable price or access. Run preflight again after changing any option.
+
         Returns per step: `ok`, resolved `mode` and `model_key`, `estimated_credits` with its
         `cost_basis` (`catalog`, `no_generation`, `price_unknown`, `unknown`), and actionable
         `errors` / `warnings`. Totals: `total_known_credits`, `unknown_cost_steps`, and
@@ -84,14 +111,7 @@ def register(ctx: ToolContext) -> None:
         checked here: the server may not share your filesystem. If live planning reports a stop,
         honor it. Offline validation remains available and never clears a pause.
         """
-        cap = resolve_max_credits(max_credits)
-        if offline:
-            return preflight_steps(steps, max_credits=cap, check_local_files=False)
-        with ctx.scheduler.mutation():
-            client = await manager.get()
-            return await preflight_with_client(
-                client, steps, max_credits=cap, check_local_files=False, require_session=True,
-            )
+        return await _plan(ctx, steps, max_credits, offline)
 
     @mcp.tool()
     @structured_tool

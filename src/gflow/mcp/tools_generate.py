@@ -49,9 +49,11 @@ def register(ctx: ToolContext) -> None:
         max_credits: int | None = None,
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
+        expected_quote: str | None = None,
     ) -> dict[str, Any]:
         """Generate Nano Banana images (`3`=BELUGA_THINKING_MED [Nano Banana 3, default], `pro`=GEM_PIX_2, `2`/`2.1`=BELUGA, `lite`=HARBOR_SEAL).
 
+        Pass expected_quote from flow_preflight (quote_id) to stop on changes.
         Nano Banana 3 accepts up to 14 reference images. Check flow_preflight for retirement warnings.
         Returns `job_id`, `status`, `media_ids`, and `items` (each with `media_id` & 24h `download_link`).
         Use `idempotency_key` to reuse an in-flight or retained job with matching parameters.
@@ -74,6 +76,7 @@ def register(ctx: ToolContext) -> None:
                 "seed": seed,
             },
             idempotency_key=idempotency_key,
+            expected_quote=expected_quote,
             wait=wait,
             wait_timeout_seconds=wait_timeout_seconds,
             submit_coro_fn=lambda client: client.generate_image(
@@ -109,9 +112,11 @@ def register(ctx: ToolContext) -> None:
         max_credits: int | None = None,
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
+        expected_quote: str | None = None,
     ) -> dict[str, Any]:
         """Generate video clips in Google Flow using Omni 1.2 Flash (`omni`, default, 3..10s free, up to 15s paid) or Veo 3.1 (`fast`, `quality`, `lite`).
 
+        Pass expected_quote from flow_preflight (quote_id) to stop on changes.
         Use duration in flow_preflight and duration_seconds here. Defaults match across tools. On not_listed or disabled,
         check flow_capabilities(offline=false) before proposing a different model.
         Omit duration_seconds for the default (4s on Omni, 8 on Veo). Only Omni accepts
@@ -165,6 +170,7 @@ def register(ctx: ToolContext) -> None:
                 "seed": seed,
             },
             idempotency_key=idempotency_key,
+            expected_quote=expected_quote,
             wait=wait,
             wait_timeout_seconds=wait_timeout_seconds,
             submit_coro_fn=lambda client: client.generate_video(
@@ -200,8 +206,12 @@ def register(ctx: ToolContext) -> None:
         max_credits: int | None = None,
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
+        expected_quote: str | None = None,
     ) -> dict[str, Any]:
-        """Extend an existing Flow video clip (`video_media_id`) with `duration_seconds` (`3..10` for Omni 1.2 Flash, default `8`), `job_id`, & `idempotency_key` safety."""
+        """Extend an existing Flow video clip (`video_media_id`) with `duration_seconds` (`3..10` for Omni 1.2 Flash, default `8`), `job_id`, & `idempotency_key` safety.
+
+        Pass expected_quote from flow_preflight (quote_id) to stop on changes.
+        """
         if not prompt.strip():
             raise ValidationError("prompt must not be empty.")
         if not video_media_id.strip():
@@ -231,6 +241,7 @@ def register(ctx: ToolContext) -> None:
                 "reference_media_ids": list(reference_media_ids) if reference_media_ids else None,
             },
             idempotency_key=idempotency_key,
+            expected_quote=expected_quote,
             wait=wait,
             wait_timeout_seconds=wait_timeout_seconds,
             submit_coro_fn=lambda client: client.extend_video(
@@ -265,9 +276,11 @@ def register(ctx: ToolContext) -> None:
         max_credits: int | None = None,
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
+        expected_quote: str | None = None,
     ) -> dict[str, Any]:
         """Conversationally edit an uploaded or generated 3-15s video clip (`video_media_id`) by prompt using Omni 1.2 Flash (`jIps6`).
 
+        Pass expected_quote from flow_preflight (quote_id) to stop on changes.
         Check the account tier and price with flow_preflight. Entry edits are limited to 10 seconds.
         Upload your own 3-15s clip first via `flow_upload_video` or `flow_create_upload_link(kind='video')`.
         When `aspect_ratio` is omitted, the source clip's orientation (`16:9` / `9:16` / `1:1`) is preserved automatically.
@@ -326,6 +339,7 @@ def register(ctx: ToolContext) -> None:
                 "seed": seed,
             },
             idempotency_key=idempotency_key,
+            expected_quote=expected_quote,
             wait=wait,
             wait_timeout_seconds=wait_timeout_seconds,
             submit_coro_fn=lambda client: client.edit_video(

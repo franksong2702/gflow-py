@@ -26,7 +26,8 @@ from ._validate import (
 )
 from .exceptions import GFlowError, ValidationError
 from .exceptions import AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError
-from .capabilities import catalog_status
+from .capabilities import ALIASES, catalog_status
+from ._creation_quote import quote_id
 from .types import ModelVariant
 
 GENERATION_OPS = {
@@ -61,6 +62,9 @@ class StepReport:
     errors: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     requires_paid_plan: bool = False
+    duration_seconds: int | None = None
+    quote_id: str | None = None
+    options: list[dict[str, Any]] = field(default_factory=list)
 
     def fail(self, message: str, *, field_name: str | None = None) -> None:
         self.ok = False
@@ -295,6 +299,57 @@ def _check_step(
     return rep
 
 
+def _assess(rep: StepReport, step: Mapping[str, Any], models: Sequence[ModelVariant] | None,
+            tier: int | None, paid: bool, conditional: bool) -> None:
+    if not rep.ok or not rep.model_key or not rep.mode:
+        return
+    if rep.mode not in ("IMAGE", "EDIT_VIDEO"):
+        rep.duration_seconds = _video_duration(step)
+    if rep.requires_paid_plan:
+        if conditional and "edit_entry" not in rep.model_key:
+            rep.warnings.append("Omni 11–15s requires a paid plan. Verify account access before submitting.")
+        else:
+            try:
+                check_long_omni(paid, rep.model_key)
+            except ValidationError as exc:
+                rep.fail(str(exc), field_name="end_time_seconds" if rep.mode == "EDIT_VIDEO" else "duration")
+                return
+    matches = _check_catalog(rep, models)
+    if not rep.ok:
+        return
+    _price(rep, matches, tier)
+    if rep.catalog_status == "enabled" and rep.estimated_credits is not None and tier is not None:
+        rep.quote_id = quote_id(step, mode=rep.mode, key=rep.model_key, count=rep.count,
+                                cost=rep.estimated_credits, seconds=rep.duration_seconds)
+
+
+def _options(rep: StepReport, step: Mapping[str, Any], keys: Mapping[str, Collection[str] | None],
+             models: Sequence[ModelVariant] | None, tier: int | None, paid: bool,
+             conditional: bool) -> list[dict[str, Any]]:
+    """Compare model substitutions only. Preserve the original effective duration."""
+    fixed = dict(step)
+    if rep.op in ("generate_video", "extend", "extend_video"):
+        try:
+            fixed["duration"] = _video_duration(step)
+        except ValidationError:
+            return []
+    options = []
+    for alias in ALIASES[GENERATION_OPS[rep.op or ""]]:
+        candidate = dict(fixed, model=alias)
+        row = StepReport(rep.index, rep.op, None)
+        try:
+            _validate_generation(row, candidate, keys, None if paid else tier)
+            _assess(row, candidate, models, tier, paid, conditional)
+        except GFlowError as exc:
+            row.fail(str(exc))
+        options.append(dict(model=alias, model_key=row.model_key, mode=row.mode,
+                            duration_seconds=row.duration_seconds, catalog_status=row.catalog_status,
+                            estimated_credits=row.estimated_credits, requires_paid_plan=row.requires_paid_plan,
+                            compatible=row.ok, quotable=row.quote_id is not None,
+                            errors=row.errors, warnings=row.warnings))
+    return options
+
+
 def preflight_steps(
     steps: Sequence[Any],
     *,
@@ -306,6 +361,7 @@ def preflight_steps(
     base_dir: str | Path | None = None,
     check_local_files: bool = True,
     require_plan: bool = False,
+    compare_models: bool = False,
 ) -> dict[str, Any]:
     """Validate and price a batch plan without uploading, submitting or spending credits.
 
@@ -327,19 +383,10 @@ def preflight_steps(
             index, step, seen_ids=seen_ids, has_prev=has_prev, valid_keys=keys,
             service_tier=None if paid else service_tier, base_dir=root if check_local_files else None
         )
-        if rep.ok and rep.requires_paid_plan and rep.model_key:
-            if (service_tier is None and paygate_tier is None and models is None
-                    and not require_plan and "edit_entry" not in rep.model_key):
-                rep.warnings.append("Omni 11–15s requires a paid plan. Verify account access before submitting.")
-            else:
-                try:
-                    check_long_omni(paid, rep.model_key)
-                except ValidationError as exc:
-                    rep.fail(str(exc), field_name="end_time_seconds" if rep.mode == "EDIT_VIDEO" else "duration")
-        if rep.ok:
-            matches = _check_catalog(rep, models)
-            if rep.ok:
-                _price(rep, matches, service_tier)
+        conditional = service_tier is None and paygate_tier is None and models is None and not require_plan
+        _assess(rep, step, models, service_tier, paid, conditional)
+        if compare_models and rep.op in GENERATION_OPS:
+            rep.options = _options(rep, step, keys, models, service_tier, paid, conditional)
         if rep.step_id:
             seen_ids.add(rep.step_id)
         has_prev = has_prev or (rep.op in _PRODUCING_OPS)
@@ -384,6 +431,7 @@ async def preflight_with_client(
     base_dir: str | Path | None = None,
     check_local_files: bool = True,
     require_session: bool = False,
+    compare_models: bool = False,
 ) -> dict[str, Any]:
     """``preflight_steps`` with Flow's model catalog and service tier loaded through ``client``.
 
@@ -418,7 +466,7 @@ async def preflight_with_client(
         service_tier=tier, paygate_tier=paygate,
         max_credits=max_credits,
         base_dir=base_dir,
-        check_local_files=check_local_files, require_plan=True,
+        check_local_files=check_local_files, require_plan=True, compare_models=compare_models,
     )
     report["service_tier"] = tier
     if catalog_error is not None:
