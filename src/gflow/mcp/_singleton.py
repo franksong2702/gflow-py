@@ -5,20 +5,12 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from .._file_lock import lock_exclusive
 from ..paths import get_home_dir
 
 
 class ServerBusyError(RuntimeError):
     pass
-
-
-def _lock(fd: int) -> None:
-    if os.name == "nt":
-        import msvcrt
-        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @contextmanager
@@ -27,7 +19,7 @@ def server_lease() -> Iterator[None]:
     fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         try:
-            _lock(fd)
+            lock_exclusive(fd)
         except OSError as exc:
             raise ServerBusyError(
                 "Cannot acquire the exclusive MCP lock for GFLOW_HOME. "

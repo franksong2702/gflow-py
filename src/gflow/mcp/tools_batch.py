@@ -15,6 +15,7 @@ from ..exceptions import GFlowError, NotFoundError, ValidationError
 from ..preflight import _ref_token, _video_duration
 from ._batch import BatchStore, Row, digest, plan_steps, revise
 from ._batch_budget import configure, release_unsubmitted, reserve
+from .._batch_resolution import settled_outcome
 from ._batch_resolve import _verify_membership, resolve, verify_ready
 from ._errors import structured_tool
 from ._toolctx import ToolContext
@@ -178,7 +179,7 @@ def _record_outcomes(row: Row, details: Row) -> None:
     completed = [m for m in ids if m in details.get("completed_media_ids", [])]
     row.update(
         failed_media_ids=failed, completed_media_ids=completed,
-        status="failed" if not completed and len(failed) == len(ids) == row["count"] else "uncertain",
+        status=settled_outcome(ids, row["count"], failed, completed),
     )
 
 

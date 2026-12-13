@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from .._stats import event
+from .._batch_resolution import check_action, check_outputs, verify_media, verify_membership
+from ..types import MediaItem, ProjectContents
 
 from ..exceptions import NotFoundError, ValidationError
 from ._batch import BatchStore, Row, output_kind
@@ -15,9 +17,7 @@ def _blocked(ctx: ToolContext, record: Row, step_id: str, revision: int, action:
     step = next((s for s in record["steps"] if s["status"] != "completed"), None)
     if not step or step["step_id"] != step_id:
         raise ValidationError("Only the current blocked step can be resolved.")
-    allowed = {"failed": {"retry"}, "uncertain": {"found", "missing"}, "submitting": {"found", "missing"}}
-    if action not in allowed.get(step["status"], set()):
-        raise ValidationError("Action does not match the current step status.")
+    check_action(step["status"], action)
     if step["status"] == "submitting":
         key = step["idempotency_key"]
         if ctx.jobs.is_submitting(step["op"], key):
@@ -31,38 +31,21 @@ def _blocked(ctx: ToolContext, record: Row, step_id: str, revision: int, action:
     return step
 
 
-async def _verify(ctx: ToolContext, project_id: str, row: Row, ids: list[str], partial: bool) -> None:
-    if not ids or len(set(ids)) != len(ids) or any(not i or i != i.strip() for i in ids):
-        raise ValidationError("Provide distinct, nonempty media IDs.")
-    if len(ids) > row["count"] or (len(ids) < row["count"] and not partial):
-        raise ValidationError("Output count mismatch. Accept fewer results only with accept_partial=true.")
-    await verify_ready(ctx, project_id, output_kind(row["op"]), ids)
+async def _contents(ctx: ToolContext, project: str) -> ProjectContents:
+    with ctx.scheduler.mutation():
+        return await (await ctx.manager.get()).get_project_contents(project)
 
 
 async def verify_ready(ctx: ToolContext, project_id: str, expected: str, ids: list[str]) -> None:
-    unscoped = set()
-    for mid in ids:
-        # Share the existing risk and cooldown checks without reserving render slots.
+    async def read(mid: str) -> MediaItem:
         with ctx.scheduler.mutation():
-            item = await (await ctx.manager.get()).get_media(mid)
-        if item.id != mid or item.media_type != expected:
-            raise ValidationError("Media ID or kind does not match the expected asset.")
-        if not item.project_id:
-            unscoped.add(mid)
-        elif item.project_id != project_id:
-            raise ValidationError("Media belongs to a different project.")
-        if item.status != "completed" or not item.download_url:
-            raise ValidationError("Only finished, downloadable media can resolve a step.")
-    if unscoped:
-        await _verify_membership(ctx, project_id, unscoped)
+            return await (await ctx.manager.get()).get_media(mid)
+
+    await verify_media(project_id, expected, ids, read, lambda pid: _contents(ctx, pid))
 
 
 async def _verify_membership(ctx: ToolContext, project_id: str, ids: set[str]) -> None:
-    with ctx.scheduler.mutation():
-        contents = await (await ctx.manager.get()).get_project_contents(project_id)
-    members = {m.id for m in contents.media if not m.project_id or m.project_id == project_id}
-    if contents.project_id != project_id or not ids <= members:
-        raise ValidationError("Could not verify project membership. Check project media before resolving.")
+    verify_membership(await _contents(ctx, project_id), project_id, ids)
 
 
 def _invalidate_dependents(rows: list[Row], step_id: str) -> None:
@@ -93,9 +76,8 @@ async def resolve(
     if action == "found":
         ids = media_ids or []
         used = {mid for other in record["steps"] if other is not row for mid in other["media_ids"]}
-        if used.intersection(ids):
-            raise ValidationError("Media already belongs to another step in this batch.")
-        await _verify(ctx, project_id, row, ids, accept_partial)
+        check_outputs(ids, row["count"], accept_partial, used)
+        await verify_ready(ctx, project_id, output_kind(row["op"]), ids)
         row.pop("failed_media_ids", None)
         row.pop("completed_media_ids", None)
         row.update(status="completed", media_ids=ids, accepted_partial=len(ids) < row["count"])

@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Added
+
+- #143: CLI `batch-status` and `batch-resolve` inspect and reconcile the first blocked render without generating. CLI and MCP share result verification and failure classification. CLI writers lock the checkpoint and stop before later steps on an incomplete render.
+
 ### Fixed
 
 - #142: Handle transient SQLite contention during local stats setup, including the first WAL probe. Never replay a write callback or generation. Report failure categories in contention test assertions.

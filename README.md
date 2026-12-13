@@ -225,7 +225,28 @@ executed steps. It can spend credits again. A manifest can set `resume: false`
 or a step can opt out via `skip_existing: false`. Check existing results first. Older video uploads lack trim metadata and require
 reconciliation before reuse.
 
-Matching profile, project and inputs reuse all completed media IDs, including steps without downloads. Missing downloads are recovered by ID. Edited inputs or a different scope may cost credits even if an old output file exists. A legacy render row without a fingerprint, an interrupted SDK wait or an incomplete result requires reconciliation. Check Flow before choosing `skip_existing: false` to explicitly regenerate. Do not run the same CLI plan concurrently.
+Matching profile, project and inputs reuse all completed media IDs, including steps without downloads. Missing downloads are recovered by ID. Edited inputs or a different scope may cost credits even if an old output file exists. A legacy render row without a fingerprint, an interrupted SDK wait or an incomplete result requires reconciliation. Inspect the checkpoint before deciding whether any work is missing. The CLI holds an exclusive lock while running or resolving the same checkpoint. Do not remove the lock file.
+
+#### Resolve an interrupted CLI batch
+
+Keep the original manifest, working directory, profile and project override. First run
+`gflow batch-status shots.json`. This local JSON report shows the first incomplete
+step. For a blocked render, copy its `current_step` and opaque `revision`. Review
+the project media. Choose exactly one action, for example:
+
+```bash
+gflow batch-resolve shots.json --step shot2 --expected-revision "$REV" --action found --media-id "$ID"
+```
+
+- `found` only reads Flow to verify completed, downloadable media of the right kind and project. Repeat `--media-id` in output order. Use `--accept-partial` only if fewer outputs are acceptable.
+- `missing` explicitly confirms that no result exists for an uncertain submission. Never use this while the outcome is unclear. Recorded successes prevent this action.
+- `retry` reopens a step with a complete set of failed outputs.
+
+Resolution does not generate or download anything. Read status again after a stale revision or interruption.
+Only run `gflow batch --resume shots.json` when ready to spend credits on remaining work.
+Keep reuse enabled on completed steps. A step with `skip_existing: false` explicitly opts out.
+A legacy checkpoint with no trustworthy input fingerprint or an unknown project cannot establish a verified match.
+CLI sidecars and MCP plans still use separate stores. Do not switch between them to resume work.
 
 See the [Flow capability audit](docs/FLOW_CAPABILITIES.md) for documented features, implementation gaps and checks still needed. Nano Banana 3 accepts up to 14 reference images per request. In image steps
 pass `refs` as a list. Omit `resolution`, `native_resolution` and `style_preset`

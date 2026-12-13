@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, ExitStack
 import json
 import sys
 from uuid import uuid4
@@ -27,7 +27,8 @@ from ..paths import (
 
 
 from ._common import CliState, _emit_json, _run, cli, console
-from ._render_checkpoint import RenderCheckpoint, fingerprint, reconcile, upload_matches, upload_signature, validate_checkpoint
+from ._batch_state import checkpoint_path, exclusive_checkpoint, read_checkpoint
+from ._render_checkpoint import RenderCheckpoint, fingerprint, reconcile, upload_matches, upload_signature
 from ..types import Project
 
 
@@ -271,21 +272,11 @@ def cmd_batch(
         any_step_skip = any(isinstance(s, dict) and "skip_existing" in s for s in steps)
         persist_state = state_enabled or reuse_steps or any_step_skip
 
-        sidecar_path: Path | None = None
-        if persist_state:
-            if manifest.get("state_file"):
-                sidecar_path = Path(str(manifest["state_file"])).expanduser()
-            elif file_plan:
-                sidecar_path = Path(f"{Path(manifest_path).expanduser()}.state.json")
-
+        sidecar_path = checkpoint_path(manifest, manifest_path)
         if persist_state and sidecar_path is None:
             raise ValidationError("Batch resume from stdin requires state_file.")
-        state_doc: dict[str, Any] = {"scopes": {}}
-        if sidecar_path is not None and sidecar_path.is_file():
-            try:
-                state_doc = validate_checkpoint(json.loads(sidecar_path.read_text(encoding="utf-8")))
-            except (OSError, ValueError) as exc:
-                raise reconcile() from exc
+        locks.enter_context(exclusive_checkpoint(sidecar_path))
+        state_doc = read_checkpoint(sidecar_path)
 
         retired = _check_image_steps(steps)
         if retired:
@@ -557,6 +548,8 @@ def cmd_batch(
                         )
                     if checkpoint is not None:
                         checkpoint.accepted(items)
+                        if checkpoint.record["state"] != "completed" and idx + 1 < len(steps):
+                            raise reconcile(checkpoint.record["media_ids"])
                         out_items = await checkpoint.deliver(_get_client, items)
                         produced_id = items[0].id if items else None
                         entry = {"index": idx, "op": op, "step_id": step_id, "media_id": produced_id, "items": out_items}
@@ -564,7 +557,7 @@ def cmd_batch(
                             raise reconcile()
                 except GFlowError as exc:
                     if checkpoint and exc.details.get("settled_media_ids") and "media_ids" not in checkpoint.record:
-                        checkpoint.record.update(media_ids=exc.details["settled_media_ids"])
+                        checkpoint.settled(exc.details)
                         try:
                             checkpoint.save(checkpoint.record)
                         except OSError:
@@ -603,7 +596,8 @@ def cmd_batch(
     run_id = uuid4().hex
     workflow(profile, run_id, "cli", "started", start=True)
     try:
-        result = _run(_do())
+        with ExitStack() as locks:
+            result = _run(_do())
     except BaseException:
         workflow(profile, run_id, "cli", "stopped")
         raise

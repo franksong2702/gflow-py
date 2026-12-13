@@ -42,6 +42,13 @@ File batches automatically save and resume. Keep the private sidecar. Use
 are scoped to the profile, project and effective inputs. Changing them can
 spend credits. If a submission is uncertain, check existing media first.
 Never delete a checkpoint or force a fresh run to bypass a stop.
+Read `gflow batch-status MANIFEST` locally. For the current blocked step only,
+use `gflow batch-resolve MANIFEST --step STEP --expected-revision REV --action found --media-id ID`
+to verify existing results. Repeat IDs in order. Accept fewer only with explicit
+consent and `--accept-partial`. Use `missing` only after confirming no work exists,
+or `retry` for a fully failed step. Neither accepts IDs. A later `batch --resume`
+may spend credits. Preserve the original profile, project and manifest. Never
+resume a CLI checkpoint through the separate MCP store.
 
 ## 1. Session, Profiles & Project Context
 
