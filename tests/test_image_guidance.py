@@ -1,11 +1,13 @@
 """Image planning limits use synthetic data without accessing an account."""
 import json
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from click.testing import CliRunner
 from fastmcp.exceptions import ToolError
 
+from gflow import _model_policy
 from gflow.capabilities import capabilities
 from gflow.cli.main import CliState, cli
 from gflow.client import FlowClient
@@ -27,7 +29,8 @@ def test_reference_ceiling_is_per_image_request(model):
     assert "14" in report["steps"][0]["errors"][0]["message"]
 
 
-def test_documented_image_features_are_distinct_from_supported_fields():
+def test_documented_image_features_are_distinct_from_supported_fields(monkeypatch):
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 21))
     report = capabilities("image")
     by_model = {r["model"]: r for r in report["capabilities"]}
     nb = by_model["3"]
@@ -41,7 +44,8 @@ def test_documented_image_features_are_distinct_from_supported_fields():
     assert preflight_steps([image("2.1", 15)], check_local_files=False)["ok"]
 
 
-def test_announce_catalog_and_documented_retirement_without_model_switching():
+def test_announce_catalog_and_documented_retirement_without_model_switching(monkeypatch):
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 21))
     pro = image("pro", 0)
     report = preflight_steps([pro])
     row = report["steps"][0]
@@ -94,3 +98,58 @@ def test_cli_rejects_unsupported_image_tail_before_creating_project(options, rea
     result = CliRunner().invoke(cli, ["--json", "batch", "-"], input=json.dumps({"create_project": "film", "steps": steps}))
     assert result.exit_code == 2 and reason in json.loads(result.output)["error"]["message"]
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("model", ["pro", "Nano-Banana-Pro", "nano_banana_pro", " GEM_PIX_2 "])
+def test_retired_even_with_stale_catalog(monkeypatch, model):
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 22))
+    for models in (None, [ModelVariant("GEM_PIX_2", "pro", "Pro", "image", enabled=True)]):
+        row = preflight_steps([image(model, 0)], models=models)["steps"][0]
+        assert not row["ok"] and row["model_key"] is None
+        assert "retired" in row["errors"][0]["message"]
+        pro = next(r for r in capabilities("image", models=models)["capabilities"] if r["model"] == "pro")
+        assert not pro["implemented"]["supported"] and not pro["documented"]["supported"]
+    assert preflight_steps([image("3", 0)])["ok"]
+
+
+async def test_retired_before_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2027, 1, 1))
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    factory = Mock(side_effect=AssertionError("unexpected client"))
+    monkeypatch.setattr(CliState, "make_client", factory)
+    server = create_server(client_factory=factory, restricted=True)
+    with pytest.raises(ToolError, match="retired"):
+        await server.call_tool("flow_generate_image", {"prompt": "lake", "model": "pro"})
+    factory.assert_not_called()
+    fake = MagicMock()
+    with pytest.raises(ValidationError, match="retired"):
+        await FlowClient.generate_image(fake, "p", "lake", model="GEM_PIX_2")
+    fake._get_valid_model_keys.assert_not_called()
+
+
+def test_retired_cli_before_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2027, 1, 1))
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    factory = Mock(side_effect=AssertionError("unexpected client"))
+    monkeypatch.setattr(CliState, "make_client", factory)
+    manifest = json.dumps({"create_project": "film", "steps": [image("3", 0), image("pro", 0)]})
+    for args in (["batch", "-"], ["generate", "image", "lake", "--model", "pro"]):
+        result = CliRunner().invoke(cli, ["--json", *args], input=manifest)
+        assert result.exit_code == 2 and "retired" in result.output
+    factory.assert_not_called()
+
+
+def test_retirement_preserves_only_matching_history(monkeypatch):
+    from gflow.mcp._batch import plan_steps, revise
+
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 21))
+    steps = [dict(image("pro", 0), step_id="a"), dict(image("3", 0), step_id="b")]
+    old = revise(plan_steps(steps), None)
+    monkeypatch.setattr(_model_policy, "_utc_today", lambda: date(2026, 12, 22))
+    with pytest.raises(ValidationError):
+        plan_steps(steps, old)
+    for status in ("running", "completed"):
+        old["steps"][0].update(status=status, media_ids=["original"])
+        assert revise(plan_steps(steps, old), old) is old
+    with pytest.raises(ValidationError):
+        plan_steps([dict(steps[0], prompt="changed"), steps[1]], old)

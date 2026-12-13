@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from fastmcp.exceptions import ToolError
 
+from .. import _model_policy as defaults
 from .._client.media import RemoteMediaId
 from ..exceptions import GFlowError, NotFoundError, ValidationError
 from ..preflight import _ref_token, _video_duration
@@ -36,7 +37,7 @@ def _arguments(step: Row, previous: list[Row]) -> Row:
         if key in step:
             args[key] = step[key]
     if step["op"] in {"generate_video", "extend_video"}:
-        args.setdefault("model", "fast")  # Match preflight, including the 8 s default.
+        args.setdefault("model", defaults.VIDEO)  # Match preflight, including the 8 s default.
         args["duration_seconds"] = _video_duration(step)
     for field in ("base_image", "start_frame", "end_frame"):
         if field in step:
@@ -233,7 +234,7 @@ async def _run(ctx: ToolContext, store: BatchStore, project: str, steps: list[Ro
         if resume and active and active["status"] in {"submitting", "running"}:
             await _recover(ctx, store, old, active, project)
         return store.status()
-    record = revise(plan_steps(steps), old, revision)
+    record = revise(plan_steps(steps, old), old, revision)
     configure(record, cap, new=old is None)
     if old and not resume:
         return store.status()

@@ -232,8 +232,11 @@ pass `refs` as a list. Omit `resolution`, `native_resolution` and `style_preset`
 from `generate_image` manifests. These fields previously had no effect and
 now fail validation before generation. Native image size and style presets
 have no client selector yet. Upscaling is a separate operation. Preflight
-warns about documented Nano Banana Pro retirement and catalog dates without
-changing the selected model.
+warns about Nano Banana Pro retirement in advance. From 2026-12-22 00:00 UTC,
+offline preflight and new generation reject Pro aliases and `GEM_PIX_2`, even
+with a stale catalog. Select another model explicitly. Existing media remain
+readable. Video defaults still use `fast` for CLI and batch generation and
+`omni` for standalone MCP generation. Specify a model for consistent results.
 
 Discover supported modes before picking a model. Run `gflow --json capabilities --kind video` or call `flow_capabilities(kind="video")` for an offline comparison. Use `image` for image aliases. The [Google Flow model matrix](https://support.google.com/flow/answer/16352836?hl=en) is a dated snapshot. For example, Veo Lite lists 4, 6 and 8 seconds for text generation, while this client accepts only 8.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .. import _model_policy as defaults
 from .._polling import DEFAULT_POLL_INTERVAL, poll_delays
 
 import asyncio
@@ -25,7 +26,7 @@ from ..exceptions import (
     AuthError,
     GenerationError, QuotaExceededError, RateLimitedError, RiskChallengedError,
 )
-from .._validate import check_image_request
+from .._validate import check_image_lifecycle, check_image_request
 from ..types import (
     DecomposedLayer,
     MediaItem,
@@ -44,7 +45,7 @@ class _ImageMixin(ClientBase):
         project_id: str | None,
         prompt: str,
         *,
-        model: str = "3",
+        model: str = defaults.IMAGE,
         aspect_ratio: str = "16:9",
         count: int = 1,
         references: list[str | Path] | None = None,
@@ -56,6 +57,7 @@ class _ImageMixin(ClientBase):
         timeout: float = 180.0,
         max_credits: int | None = None,
     ) -> list[MediaItem]:
+        check_image_lifecycle(model)
         model_key = check_image_request(
             model,
             aspect_ratio=aspect_ratio,

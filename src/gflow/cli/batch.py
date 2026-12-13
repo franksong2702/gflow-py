@@ -11,9 +11,10 @@ from typing import Any
 
 import click
 
+from .. import _model_policy as defaults
 from .._stats import event, workflow
 from ..client import FlowClient
-from .._validate import check_image_options, check_image_references
+from .._validate import check_image_lifecycle, check_image_options, check_image_references
 from .._budget import resolve_max_credits
 from ..exceptions import GFlowError, ValidationError
 from ..preflight import _generation_count, _video_duration, preflight_steps, preflight_with_client
@@ -33,13 +34,16 @@ from ..types import Project
 # ── Single-Session Batch Pipeline Command ────────────────────────────────────
 
 
-def _check_image_steps(steps: list[Any]) -> None:
+def _check_image_steps(steps: list[Any], *, has_history: bool) -> None:
     for index, step in enumerate(steps):
         if isinstance(step, dict) and str(step.get("op")).strip().lower().replace("-", "_") == "generate_image":
             try:
                 check_image_options(step)
                 refs = step.get("refs", step.get("references")) or []
-                check_image_references(str(step.get("model") or "3"), len(refs))
+                model = str(step.get("model") or defaults.IMAGE)
+                if not has_history:
+                    check_image_lifecycle(model)
+                check_image_references(model, len(refs))
             except ValidationError as exc:
                 raise ValidationError(f"Step #{index}: {exc}") from exc
 
@@ -187,7 +191,6 @@ def cmd_batch(
             isinstance(step, dict) and str(step.get("op")).strip().lower().replace("-", "_") in _RENDERS
             for step in steps
         ))
-        _check_image_steps(steps)
         prof = get_active_profile(state.profile)
         step_vars: dict[str, str] = {}
         step_results: list[dict[str, Any]] = []
@@ -216,6 +219,8 @@ def cmd_batch(
                 state_doc = validate_checkpoint(json.loads(sidecar_path.read_text(encoding="utf-8")))
             except (OSError, ValueError) as exc:
                 raise reconcile() from exc
+
+        _check_image_steps(steps, has_history=resume is not False and bool(state_doc["scopes"]))
 
         def _scope_key_for(pid_val: str | None) -> str:
             effective = pid_val or active_ctx_pid or "_active_"
@@ -332,6 +337,8 @@ def cmd_batch(
                             step_results.append(entry_up)
                             continue
 
+                    if op == "generate_image":
+                        check_image_lifecycle(str(step.get("model") or defaults.IMAGE))
                     state.check_write(render=op in _RENDERS)
                     client = await _get_client()
 
@@ -408,7 +415,7 @@ def cmd_batch(
                         items = await client.generate_image(
                             eff_pid,
                             str(step.get("prompt") or ""),
-                            model=str(step.get("model") or "3"),
+                            model=str(step.get("model") or defaults.IMAGE),
                             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
                             count=count,
                             references=refs_resolved,
@@ -426,7 +433,7 @@ def cmd_batch(
                         items = await client.generate_video(
                             eff_pid,
                             str(step.get("prompt") or ""),
-                            model=str(step.get("model") or "fast"),
+                            model=str(step.get("model") or defaults.VIDEO),
                             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
                             resolution=str(step.get("resolution") or "720p"),
                             duration_seconds=_video_duration(step),
@@ -459,7 +466,7 @@ def cmd_batch(
                             eff_pid,
                             str(vid_id),
                             str(step.get("prompt") or ""),
-                            model=str(step.get("model") or "fast"),
+                            model=str(step.get("model") or defaults.VIDEO),
                             aspect_ratio=str(step.get("aspect") or step.get("aspect_ratio") or "16:9"),
                             resolution=str(step.get("resolution") or "720p"),
                             duration_seconds=_video_duration(step),
@@ -478,7 +485,7 @@ def cmd_batch(
                             eff_pid,
                             str(vid_src),
                             str(step.get("prompt") or ""),
-                            model=str(step.get("model") or "omni"),
+                            model=str(step.get("model") or defaults.VIDEO_EDIT),
                             aspect_ratio=step.get("aspect") or step.get("aspect_ratio"),
                             resolution=str(step.get("resolution") or "720p"),
                             count=count,

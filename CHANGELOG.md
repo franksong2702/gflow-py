@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Changed
+
+- Reject Nano Banana Pro image generation from 2026-12-22 UTC, including offline preflight (#130). **Migration** — explicitly replace Pro in new requests, for example with `3`. No automatic substitution. Centralized defaults preserve current choices.
+
 ## [0.8.2] - 2026-12-12
 
 ### Changed

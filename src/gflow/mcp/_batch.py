@@ -74,13 +74,21 @@ def _dependencies(step: Row, prior: dict[str, Row]) -> list[str]:
     return sorted(names)
 
 
-def plan_steps(steps: list[Row]) -> list[Row]:
+def plan_steps(steps: list[Row], old: Row | None = None) -> list[Row]:
     if not 1 <= len(steps) <= 100:
         raise ValidationError("Provide 1–100 named batch steps.")
     for step in steps:
         _validate(step)
     report = preflight_steps(steps, check_local_files=False)
-    if not report["ok"]:
+    # Do not strand completed outputs or work awaiting reconciliation across a cutoff.
+    previous = old["steps"] if old else []
+    active = next((r["status"] for r in previous if r["status"] != "completed"), None)
+    # revise() forbids changes while running. This advance can only recover one
+    # existing job. Recheck the pending tail on the next call before dispatch.
+    recovering = active in {"running", "submitting"}
+    historical = {r["fingerprint"] for r in previous if recovering or r["status"] != "pending"}
+    errors = [e for row in report["steps"] for e in row["errors"]]
+    if errors and (not historical or any(e.get("reason") != "retired" for e in errors)):
         raise ValidationError("Fix the batch before submitting.", details={"steps": report["steps"]})
     prior: dict[str, Row] = {}
     for step in steps:
@@ -94,6 +102,9 @@ def plan_steps(steps: list[Row]) -> list[Row]:
             "fingerprint": digest([params, [(d, prior[d]["fingerprint"]) for d in deps]]),
             "status": "pending", "attempt": 0, "media_ids": [],
         }
+    for row, result in zip(prior.values(), report["steps"], strict=True):
+        if not result["ok"] and row["fingerprint"] not in historical:
+            raise ValidationError("Cannot submit a retired model.", details={"step": result})
     return list(prior.values())
 
 

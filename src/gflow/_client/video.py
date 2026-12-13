@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .. import _model_policy as defaults
 from .._polling import DEFAULT_POLL_INTERVAL, poll_delays
 
 import asyncio
@@ -49,7 +50,7 @@ class _VideoMixin(ClientBase):
         project_id: str | None,
         prompt: str,
         *,
-        model: str = "fast",
+        model: str = defaults.VIDEO,
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
         duration_seconds: int = 8,
@@ -130,7 +131,7 @@ class _VideoMixin(ClientBase):
         video_media_id: str,
         prompt: str,
         *,
-        model: str = "fast",
+        model: str = defaults.VIDEO,
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
         duration_seconds: int = 8,
@@ -193,7 +194,7 @@ class _VideoMixin(ClientBase):
         video: str | Path,
         prompt: str,
         *,
-        model: str = "omni",
+        model: str = defaults.VIDEO_EDIT,
         aspect_ratio: str | None = None,
         resolution: str = "720p",
         start_time_seconds: float | None = None,

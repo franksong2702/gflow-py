@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 
+from .. import _model_policy as defaults
 from .._proto import (
     OMNI_VIDEO_ALIASES,
     resolve_video_aspect,
@@ -39,7 +40,7 @@ def register(ctx: ToolContext) -> None:
     async def flow_generate_image(
         prompt: str,
         project_id: str | None = None,
-        model: str = "3",
+        model: str = defaults.IMAGE,
         aspect_ratio: str = "16:9",
         count: int = 1,
         reference_media_ids: list[str] | None = None,
@@ -95,7 +96,7 @@ def register(ctx: ToolContext) -> None:
     async def flow_generate_video(
         prompt: str,
         project_id: str | None = None,
-        model: str = "omni",
+        model: str = defaults.MCP_SINGLE_VIDEO,
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
         duration_seconds: int | None = None,
@@ -192,7 +193,7 @@ def register(ctx: ToolContext) -> None:
         video_media_id: str,
         prompt: str,
         project_id: str | None = None,
-        model: str = "omni",
+        model: str = defaults.MCP_SINGLE_VIDEO,
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
         duration_seconds: int = 8,
@@ -254,7 +255,7 @@ def register(ctx: ToolContext) -> None:
         video_media_id: str,
         prompt: str,
         project_id: str | None = None,
-        model: str = "omni",
+        model: str = defaults.VIDEO_EDIT,
         aspect_ratio: str | None = None,
         resolution: str = "720p",
         start_time_seconds: float | None = None,

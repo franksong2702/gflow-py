@@ -8,7 +8,8 @@ from typing import Any
 import click
 from rich.table import Table
 
-from .._validate import check_image_references
+from .. import _model_policy as defaults
+from .._validate import check_image_references, check_image_lifecycle
 from ..paths import (
     get_default_output_dir,
 )
@@ -231,7 +232,7 @@ def grp_generate() -> None:
 @grp_generate.command("image")
 @click.argument("prompt")
 @click.option("-P", "--project", default=None, help="Project ID (default: active project).")
-@click.option("--model", default="3", show_default=True, help="Model: 3 (Nano Banana 3), pro (Nano Banana Pro), 2.1 (Beluga), lite, or raw key.")
+@click.option("--model", default=defaults.IMAGE, show_default=True, help="Model: 3 (Nano Banana 3), pro (Nano Banana Pro), 2.1 (Beluga), lite, or raw key.")
 @click.option("--aspect", default="16:9", show_default=True, help="Aspect ratio: 16:9, 9:16, 1:1, 4:3, 3:4.")
 @click.option("-n", "--count", default=1, show_default=True, type=int, help="Number of images (1..4).")
 @click.option("--ref", "refs", multiple=True, help="Reference image media_id or local path (repeatable).")
@@ -260,6 +261,7 @@ def cmd_generate_image(
     """Generate Nano Banana images from text and optional reference images."""
     async def _do() -> list[dict[str, Any]]:
         state.check_write(render=True)
+        check_image_lifecycle(model)
         check_image_references(model, len(refs))
         async with state.make_client() as client:
             items = await client.generate_image(
@@ -291,7 +293,7 @@ def cmd_generate_image(
 @grp_generate.command("video")
 @click.argument("prompt")
 @click.option("-P", "--project", default=None, help="Project ID (default: active project).")
-@click.option("--model", default="fast", show_default=True, help="Model: fast, quality, lite, omni (Omni 1.2 Flash), or raw key.")
+@click.option("--model", default=defaults.VIDEO, show_default=True, help="Model: fast, quality, lite, omni (Omni 1.2 Flash), or raw key.")
 @click.option("--aspect", default="16:9", show_default=True, help="Aspect ratio: 16:9, 9:16, 1:1.")
 @click.option("--resolution", default="720p", show_default=True, help="Resolution: 720p, 1080p, 4k, 360p.")
 @click.option("--duration", default=8, show_default=True, type=int, help="Use omni for custom durations. Veo only accepts the default (8).")
@@ -360,7 +362,7 @@ def cmd_generate_video(
 @click.argument("video_media_id")
 @click.argument("prompt")
 @click.option("-P", "--project", default=None, help="Project ID (default: active project).")
-@click.option("--model", default="fast", show_default=True, help="Model: fast, quality, lite, omni (Omni 1.2 Flash), or raw key.")
+@click.option("--model", default=defaults.VIDEO, show_default=True, help="Model: fast, quality, lite, omni (Omni 1.2 Flash), or raw key.")
 @click.option("--aspect", default="16:9", show_default=True, help="Aspect ratio: 16:9 or 9:16.")
 @click.option("--resolution", default="720p", show_default=True, help="Resolution: 720p or 360p.")
 @click.option("--duration", default=8, show_default=True, type=int, help="Extension duration in seconds (3..10 for Omni 1.2 Flash).")
@@ -419,7 +421,7 @@ def cmd_extend(
 @click.argument("video")
 @click.argument("prompt")
 @click.option("-P", "--project", default=None, help="Project ID (default: active project).")
-@click.option("--model", default="omni", show_default=True, help="Model: omni (Omni 1.2 Flash) or raw edit model key.")
+@click.option("--model", default=defaults.VIDEO_EDIT, show_default=True, help="Model: omni (Omni 1.2 Flash) or raw edit model key.")
 @click.option("--aspect", default=None, help="Aspect ratio: 16:9, 9:16, or 1:1 (default: preserve source).")
 @click.option("--resolution", default="720p", show_default=True, help="Resolution: 720p or 360p.")
 @click.option("--start-time", default=None, type=float, help="Optional clip start time in seconds.")
