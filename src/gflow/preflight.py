@@ -20,7 +20,10 @@ from typing import Any
 
 from . import _model_policy as defaults
 from ._budget import estimate_credits_from_catalog
-from ._validate import RetiredImageModel, check_count, check_edit_request, check_image_options, check_image_request, check_video_request
+from ._validate import (
+    RetiredImageModel, check_count, check_edit_request, check_image_options,
+    check_image_request, check_long_omni, check_video_request, omni_paid,
+)
 from .exceptions import GFlowError, ValidationError
 from .exceptions import AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError
 from .capabilities import catalog_status
@@ -57,6 +60,7 @@ class StepReport:
     cost_basis: str = "unknown"  # "catalog" | "no_generation" | "price_unknown" | "unknown"
     errors: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    requires_paid_plan: bool = False
 
     def fail(self, message: str, *, field_name: str | None = None) -> None:
         self.ok = False
@@ -211,6 +215,7 @@ def _validate_generation(
             valid_keys=valid_keys.get("video"),
         )
         rep.mode, rep.model_key = plan.mode, plan.model_key
+        rep.requires_paid_plan = plan.requires_paid
     elif op in ("extend", "extend_video"):
         if not step.get("video_media_id"):
             rep.fail("missing 'video_media_id'.", field_name="video_media_id")
@@ -225,6 +230,7 @@ def _validate_generation(
             valid_keys=valid_keys.get("video"),
         )
         rep.mode, rep.model_key = plan.mode, plan.model_key
+        rep.requires_paid_plan = plan.requires_paid
     else:  # edit / edit_video
         if not (step.get("video") or step.get("video_media_id")):
             rep.fail("missing 'video' or 'video_media_id'.", field_name="video")
@@ -244,6 +250,8 @@ def _validate_generation(
             valid_keys=valid_keys.get("video"),
         )
         rep.mode = "EDIT_VIDEO"
+        end = step.get("end_time_seconds")
+        rep.requires_paid_plan = end is not None and float(end) - float(step.get("start_time_seconds") or 0) > 10
 
 
 def _check_step(
@@ -293,9 +301,11 @@ def preflight_steps(
     models: Sequence[ModelVariant] | None = None,
     valid_keys: Mapping[str, Collection[str] | None] | None = None,
     service_tier: int | None = None,
+    paygate_tier: int | None = None,
     max_credits: int | None = None,
     base_dir: str | Path | None = None,
     check_local_files: bool = True,
+    require_plan: bool = False,
 ) -> dict[str, Any]:
     """Validate and price a batch plan without uploading, submitting or spending credits.
 
@@ -310,12 +320,22 @@ def preflight_steps(
     root = Path(base_dir).expanduser() if base_dir is not None else Path.cwd()
     seen_ids: set[str] = set()
     reports: list[StepReport] = []
+    paid = omni_paid(service_tier, paygate_tier)
     has_prev = False
     for index, step in enumerate(steps):
         rep = _check_step(
             index, step, seen_ids=seen_ids, has_prev=has_prev, valid_keys=keys,
-            service_tier=service_tier, base_dir=root if check_local_files else None
+            service_tier=None if paid else service_tier, base_dir=root if check_local_files else None
         )
+        if rep.ok and rep.requires_paid_plan and rep.model_key:
+            if (service_tier is None and paygate_tier is None and models is None
+                    and not require_plan and "edit_entry" not in rep.model_key):
+                rep.warnings.append("Omni 11–15s requires a paid plan. Verify account access before submitting.")
+            else:
+                try:
+                    check_long_omni(paid, rep.model_key)
+                except ValidationError as exc:
+                    rep.fail(str(exc), field_name="end_time_seconds" if rep.mode == "EDIT_VIDEO" else "duration")
         if rep.ok:
             matches = _check_catalog(rep, models)
             if rep.ok:
@@ -374,6 +394,7 @@ async def preflight_with_client(
     models: list[ModelVariant] | None = None
     keys: dict[str, set[str]] | None = None
     tier: int | None = None
+    paygate: int | None = None
     catalog_error: dict[str, Any] | None = None
     try:
         loaded: list[ModelVariant] = list(await client.list_models())
@@ -381,7 +402,9 @@ async def preflight_with_client(
         keys = {}
         for m in loaded:
             keys.setdefault(m.kind, set()).add(m.key)
-        tier = (await client.get_credits()).service_tier
+        credits = await client.get_credits()
+        tier = credits.service_tier
+        paygate = getattr(credits, "paygate_tier", None)
     except (QuotaExceededError, RateLimitedError, RiskChallengedError):
         raise
     except GFlowError as exc:
@@ -392,10 +415,10 @@ async def preflight_with_client(
         steps,
         models=models,
         valid_keys=keys,
-        service_tier=tier,
+        service_tier=tier, paygate_tier=paygate,
         max_credits=max_credits,
         base_dir=base_dir,
-        check_local_files=check_local_files,
+        check_local_files=check_local_files, require_plan=True,
     )
     report["service_tier"] = tier
     if catalog_error is not None:

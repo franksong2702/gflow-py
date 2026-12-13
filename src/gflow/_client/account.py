@@ -58,10 +58,13 @@ class _AccountMixin(ClientBase):
         return parse_user_account(raw)
 
     async def get_credits(self) -> AccountCredits:
+        # A failed refresh must not leave a previously paid plan authorized.
+        self._cached_service_tier = None
+        self._cached_paygate_tier = None
         raw = await self._rpc.call(RPC_CREDITS, [])
         credits = parse_credits(raw)
-        if credits.service_tier is not None:
-            self._cached_service_tier = credits.service_tier
+        self._cached_service_tier = credits.service_tier
+        self._cached_paygate_tier = credits.paygate_tier
         balance(getattr(self, "_profile", None), raw)
         return credits
 
@@ -70,6 +73,7 @@ class _AccountMixin(ClientBase):
         self._catalog_expires = 0.0
         if self._cached_models is not None:
             self._cached_service_tier = None
+            self._cached_paygate_tier = None
         raw = await self._rpc.call(RPC_MODELS, [])
         models = parse_models(raw)
         by_kind: dict[str, set[str]] = {}
@@ -95,12 +99,12 @@ class _AccountMixin(ClientBase):
                                rpc_id=RPC_MODELS, charged="no", next_action="retry") from exc
         return (self._cached_model_keys or {}).get(kind)
 
-    async def _edit_tier(self) -> int | None:
+    async def _video_tier(self) -> int | None:
         if self._cached_service_tier is None:
             try:
                 await self.get_credits()
             except RpcError as exc:
-                raise RpcError("Cannot verify the editing tier.", rpc_id=RPC_CREDITS, charged="no") from exc
+                raise RpcError("Cannot verify the video plan.", rpc_id=RPC_CREDITS, charged="no") from exc
         return self._cached_service_tier
 
     async def _enforce_credit_budget(

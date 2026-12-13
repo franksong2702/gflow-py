@@ -135,7 +135,7 @@ Each step can declare `"step_id"` and later steps reference `"$<step_id>"` or `"
 
 Choose either reference images or frame inputs. An end frame requires a start frame. For custom durations use `omni`. The current client only accepts the default duration (8) for Veo aliases. Veo Lite cannot extend clips.
 
-`gflow generate video` selects a generation mode from the inputs. **Model tip**: `--model omni` (**Omni 1.2 Flash**) natively supports **Start+End Frame Interpolation** (`16:9` and `9:16`) with flexible integer durations **`3..10s`** (ideal for tight 5s multi-shot shorts, whereas Veo 3.1 `fast`/`quality` are fixed at 8s), plus `3..15s` single-shot/edit clips. *Empirical benchmark*: a 15s short built via one `gflow batch` (2 uploads + 4 Nano Banana 3 9:16 keyframes + 3 × 5s Omni 1.2 720p start+end clips) completes in **~2 minutes** and costs **`~45 credits`** with zero local/cloud GPU usage.
+`gflow generate video` selects a generation mode from the inputs. **Model tip**: `--model omni` (**Omni 1.2 Flash**) natively supports **Start+End Frame Interpolation** (`16:9` and `9:16`) with flexible integer durations **`3..10s`** (ideal for tight 5s multi-shot shorts, whereas Veo 3.1 `fast`/`quality` are fixed at 8s), plus 3–10s single-shot/edit clips (up to 15s on a verified paid plan). Check `requires_paid_plan` with online preflight before long clips. *Empirical benchmark*: a 15s short built via one `gflow batch` (2 uploads + 4 Nano Banana 3 9:16 keyframes + 3 × 5s Omni 1.2 720p start+end clips) completes in **~2 minutes** and costs **`~45 credits`** with zero local/cloud GPU usage.
 
 ```bash
 # 1) Text-to-Video (models: fast, quality, lite, omni [Omni 1.2 Flash])

@@ -8,6 +8,7 @@ to plan a whole batch up front, so the two can never disagree about what is acce
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -38,6 +39,45 @@ class VideoPlan:
     mode: str
     model_key: str
     is_portrait: bool
+    requires_paid: bool = False
+
+
+def omni_paid(service_tier: int | None, paygate_tier: int | None) -> bool:
+    """Allow only a tier pair observed with a selectable 15s duration."""
+    return (type(service_tier) is int and type(paygate_tier) is int
+            and (service_tier, paygate_tier) == (1, 2))
+
+
+def omni_limit(paid: bool, model_key: str) -> int:
+    """Only the recognized subscription tier can authorize a longer clip."""
+    if "edit_entry" in model_key.lower() or not paid:
+        return 10
+    return 15
+
+
+def check_long_omni(paid: bool, model_key: str) -> None:
+    if omni_limit(paid, model_key) == 10:
+        reason = "Unverified plan"
+        if "edit_entry" in model_key.lower():
+            reason = "Entry model"
+        raise ValidationError(
+            f"{reason}: maximum 10s for Omni. Choose 3–10s or verify a paid plan for 11–15s."
+        )
+
+
+def _requires_paid(model_key: str, duration: int, mode: str) -> bool:
+    # A raw model key can encode a longer clip than the caller's duration.
+    if not model_key.lower().startswith("macaron_cookie_"):
+        return False
+    match = re.match(r"macaron_cookie_(t2v|i2v_fl|i2v|r2v|extend)_(\d+)s", model_key.lower())
+    if type(duration) is not int or duration < 3:
+        raise ValidationError("Omni duration must be an integer of at least 3 seconds.")
+    seconds = max(duration, int(match[2])) if match else duration
+    short_only = mode in {"START_END_FRAMES", "EXTEND_VIDEO"} or (match and match[1] in {"i2v_fl", "extend"})
+    limit = 10 if short_only else 15
+    if seconds > limit:
+        raise ValidationError(f"Omni {mode} supports at most {limit}s.")
+    return seconds > 10
 
 
 def check_count(count: object, *, what: str = "Video generation") -> int:
@@ -79,7 +119,7 @@ def check_video_request(
         resolution=resolution,
         extra_valid_keys=set(valid_keys) if valid_keys is not None else None,
     )
-    return VideoPlan(mode=mode, model_key=model_key, is_portrait=is_portrait)
+    return VideoPlan(mode, model_key, is_portrait, _requires_paid(model_key, duration_seconds, mode))
 
 
 def check_edit_window(start_time_seconds: float | None, end_time_seconds: float | None) -> None:

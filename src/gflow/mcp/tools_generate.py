@@ -110,7 +110,7 @@ def register(ctx: ToolContext) -> None:
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
     ) -> dict[str, Any]:
-        """Generate video clips in Google Flow using Omni 1.2 Flash (`omni`, default, 3..15s) or Veo 3.1 (`fast`, `quality`, `lite`).
+        """Generate video clips in Google Flow using Omni 1.2 Flash (`omni`, default, 3..10s free, up to 15s paid) or Veo 3.1 (`fast`, `quality`, `lite`).
 
         Use duration in flow_preflight and duration_seconds here. Defaults match across tools. On not_listed or disabled,
         check flow_capabilities(offline=false) before proposing a different model.
@@ -271,7 +271,7 @@ def register(ctx: ToolContext) -> None:
         Check the account tier and price with flow_preflight. Entry edits are limited to 10 seconds.
         Upload your own 3-15s clip first via `flow_upload_video` or `flow_create_upload_link(kind='video')`.
         When `aspect_ratio` is omitted, the source clip's orientation (`16:9` / `9:16` / `1:1`) is preserved automatically.
-        Optionally narrow the edited segment with `start_time_seconds` / `end_time_seconds` (3..15s span)
+        Optionally narrow the edited segment with `start_time_seconds` / `end_time_seconds` (3..10s free, up to 15s paid)
         and attach up to 3 image `reference_media_ids`.
         """
         if not prompt.strip():

@@ -85,6 +85,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
         self._cached_model_keys: dict[str, set[str]] | None = None
         self._cached_models: list[ModelVariant] | None = None
         self._cached_service_tier: int | None = None
+        self._cached_paygate_tier: int | None = None
 
     async def _recover_session(self) -> httpx.Cookies:
         if not auto_recover_enabled():
