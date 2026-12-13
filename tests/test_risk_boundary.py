@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+
+from _stats_support import settled_report
 from click.testing import CliRunner
 
 from gflow import _stats, auth
@@ -85,7 +87,7 @@ def test_allowlisted_risk_codes_and_no_duplicate_event(monkeypatch, code):
     monkeypatch.setenv("GFLOW_STATS", "1")
     signal(monkeypatch, code)
     assert run("generate", "image", "again").exit_code == 6
-    events = _stats.report("work")["events"]
+    events = settled_report("work")["events"]
     assert events.pop("paused_risk") == 1
     assert events == ({f"public_error_{code}": 1} if type(code) is int else {})
 
@@ -132,7 +134,7 @@ async def test_sdk_rejected_then_stopped(monkeypatch, tmp_path):
     with pytest.raises(RiskChallengedError):
         await simulated(client)
     assert responses.await_count == 2
-    r = _stats.report("work")
+    r = settled_report("work")
     assert r["terminal_attempts"] == 2 and r["completion_rate"] == 0.5
 
 
@@ -176,7 +178,7 @@ async def test_recovery_paths_are_explicit(monkeypatch, tmp_path, route):
     monkeypatch.setattr(auth, "_remint_from_browser_profile", remint)
     assert await auth.recover_google_session(profile="work", storage_path=path) is jar
     assert remint.await_count == int(route == "browser")
-    assert _stats.report("work")["events"] == {"recovery_" + route: 1}
+    assert settled_report("work")["events"] == {"recovery_" + route: 1}
 
 
 async def test_recovery_browser_is_headed(monkeypatch, tmp_path):
@@ -188,7 +190,7 @@ async def test_recovery_browser_is_headed(monkeypatch, tmp_path):
         launcher.chromium.launch_persistent_context.await_args.kwargs["headless"]
         is False
     )
-    assert _stats.report("work")["events"] == {"recovery_browser_headed": 1}
+    assert settled_report("work")["events"] == {"recovery_browser_headed": 1}
 
 
 def test_cli_headless_rejected_before_client_bootstrap():
@@ -217,7 +219,7 @@ async def test_sibling_recovery_route(monkeypatch, tmp_path):
         )
         is jar
     )
-    assert _stats.report("work")["events"] == {"recovery_sibling": 1}
+    assert settled_report("work")["events"] == {"recovery_sibling": 1}
 
 
 async def test_pause_appears_during_preparation(monkeypatch, tmp_path):

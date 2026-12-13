@@ -7,6 +7,8 @@ from datetime import date, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+from _stats_support import settled_report
 from click.testing import CliRunner
 
 from gflow import _stats
@@ -74,8 +76,8 @@ async def test_async_resume_privacy_and_balance(monkeypatch):
     await c.get_credits()
     response(monkeypatch, [media("secret-id", "running")])
     await c.generate_image(None, "secret-text", wait=False)
-    assert _stats.report("work")["outcomes"] == {"running": 1}
-    assert _stats.report("work")["credits"]["difference"] is None
+    assert settled_report("work")["outcomes"] == {"running": 1}
+    assert settled_report("work")["credits"]["difference"] is None
     await c.get_credits()
     await c.get_credits()
     assert c._rpc.call.await_count == 3
@@ -83,11 +85,11 @@ async def test_async_resume_privacy_and_balance(monkeypatch):
     other = client("other")
     response(monkeypatch, [media("secret-id")])
     await other.poll_media(["secret-id"])
-    assert _stats.report("work")["outcomes"] == {"running": 1}
+    assert settled_report("work")["outcomes"] == {"running": 1}
     again = client()
     await again.poll_media(["secret-id"])
     await again.poll_media(["secret-id"])
-    r = _stats.report("work")
+    r = settled_report("work")
     assert r["attempts"] == 1 and r["outcomes"] == {"completed": 1}
     assert r["by_source"] == {"mcp": 1} and r["by_model"] == {"3": 1}
     assert r["mean_completed_ms"] >= 0
@@ -110,7 +112,7 @@ async def test_wait_partial_and_unpriced(monkeypatch):
     with pytest.raises(GenerationError):
         await c.generate_image(None, "test", count=2)
     _stats.event("work", "balance", 25)
-    r = _stats.report("work")
+    r = settled_report("work")
     assert r["outcomes"] == {"partial": 1}
     assert r["credits"]["observed_net_decrease"] == -5
     assert r["credits"]["unknown_estimates"] == 1
@@ -132,7 +134,7 @@ async def test_error_preserved(exc, reason):
     with pytest.raises(exc) as caught:
         await c.generate_image(None, "secret")
     assert caught.value is failure
-    r = _stats.report("work")
+    r = settled_report("work")
     assert r["reasons"] == {reason: 1}
     assert r["advice"] and "secret" not in json.dumps(r)
     if reason == "timeout":
@@ -172,6 +174,7 @@ async def test_cli_matches_restricted_mcp_without_session():
     assert _stats.report("work")["status"] == "empty"
     assert not (get_profile_dir("work") / "stats.sqlite3").exists()
     _stats.event("work", "resolved_found")
+    settled_report("work")
     factory = MagicMock(side_effect=AssertionError("must not open Flow"))
     server = create_server(profile="work", restricted=True, client_factory=factory)
     tool = await server.get_tool("flow_stats")
@@ -197,7 +200,7 @@ async def test_parallel_context(monkeypatch):
         a.generate_image(None, "test", wait=False),
         b.generate_image(None, "test", wait=False),
     )
-    r = _stats.report("work")
+    r = settled_report("work")
     assert r["attempts"] == 2 and r["credits"]["estimated_known"] == 15
 
 
@@ -213,7 +216,7 @@ async def test_scheduler_recovery_history():
         cli, ["--profile", "work", "mcp", "resume", "--reason", "risk", "--confirm"]
     )
     assert result.exit_code == 0
-    r = _stats.report("work")
+    r = settled_report("work")
     assert [e["kind"] for e in r["recent_events"]] == ["paused_risk", "resumed_risk"]
     assert r["attempts"] == 0 and r["advice"]
 
@@ -225,7 +228,7 @@ async def test_rejected_before_dispatch_and_unknown_model():
             None, "secret", model="secret-alias", aspect_ratio="secret"
         )
     c._call_guarded.assert_not_called()
-    r = _stats.report("work")
+    r = settled_report("work")
     assert r["outcomes"] == {"rejected": 1}
     assert r["by_model"] == {"custom": 1} and not r["credits"]["estimated_known"]
     assert "secret" not in json.dumps(r)
@@ -248,10 +251,10 @@ async def test_cli_video_poll_failure_and_recovery(monkeypatch):
     c._rpc.call.side_effect = RateLimitedError("secret")
     with pytest.raises(RateLimitedError):
         await cli_client.poll_media(["secret"])
-    assert _stats.report("work")["outcomes"] == {"running": 1}
+    assert settled_report("work")["outcomes"] == {"running": 1}
     response(monkeypatch, [media("secret")])
     await client().poll_media(["secret"])
-    r = _stats.report("work")
+    r = settled_report("work")
     assert r["by_source"] == {"cli": 1} and r["by_model"] == {"omni": 1}
     assert r["completion_rate"] == 1 and r["events"] == {"rate_limit": 1}
     assert r["recent"][0]["seconds"] == 4 and r["recent"][0]["estimate"] == 7
@@ -263,7 +266,7 @@ async def test_locked_stats_does_not_wait_for_worker_or_replay(monkeypatch):
     c = client()
     response(monkeypatch, [media("a")])
     _stats.event("work", "balance", 20)
-    assert _stats.report("work")["credits"]["balance_samples"] == 1
+    assert settled_report("work")["credits"]["balance_samples"] == 1
     db = sqlite3.connect(get_profile_dir("work") / "stats.sqlite3")
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -275,11 +278,7 @@ async def test_locked_stats_does_not_wait_for_worker_or_replay(monkeypatch):
         assert _stats.report("work")["pending_writes"] == 1
     finally:
         db.close()
-    for _ in range(20):
-        report = _stats.report("work")
-        if not report["pending_writes"]:
-            break
-        await asyncio.sleep(0.01)
+    report = settled_report("work")
     assert report["outcomes"] == {"completed": 1}
     c._call_guarded.assert_awaited_once()
 
@@ -294,8 +293,8 @@ def test_workflow_upgrade_from_v1_is_lazy():
         assert _stats.report("work")["workflows"]["mcp"]["observed"] == 0
         assert db.execute("PRAGMA user_version").fetchone()[0] == 1
         _stats.workflow("work", "k", "mcp", "running", start=True)
+        report = settled_report("work")
         assert db.execute("PRAGMA user_version").fetchone()[0] == 2
-        report = _stats.report("work")
         assert report["events"] == {"cooldown": 1}
         assert report["workflows"]["mcp"]["incomplete"] == 1
     finally:
