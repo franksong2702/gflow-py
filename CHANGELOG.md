@@ -9,10 +9,11 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-13
+
 ### Added
 
 - Compare model options for the same shot in `flow_capabilities` and `flow_preflight`. Direct MCP generation, extension and single-output edits can pass `expected_quote` to reject changed or unavailable quotes before submission (#130).
-
 - Local guarded-write history with session update, verification, recovery and scheduling context in JSON stats and flow_stats (#119).
 
 ## [0.8.3] - 2026-12-13
@@ -322,7 +323,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/franksong2702/gflow-py/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/franksong2702/gflow-py/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/franksong2702/gflow-py/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/franksong2702/gflow-py/compare/v0.8.0...v0.8.1
