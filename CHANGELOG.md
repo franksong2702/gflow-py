@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-13
+
 ### Changed
 
 - Check Omni video duration against account tier before input uploads and rendering (#133). **Migration** — use 3–10s for free or unverified plans. Longer generations and edit windows require verified paid access (up to 15s). Only the verified service/paygate combination is recognized, so some paid plans may still be limited to 10s. Extension and paired frames retain the 10s cap. Offline preflight flags conditional requests with `requires_paid_plan`.
@@ -314,7 +316,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/franksong2702/gflow-py/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/franksong2702/gflow-py/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/franksong2702/gflow-py/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/franksong2702/gflow-py/compare/v0.7.1...v0.8.0
