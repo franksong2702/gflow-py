@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .. import _model_policy as defaults
-from ..exceptions import ValidationError
+from ..exceptions import ValidationError, VideoShapeError
 
 # ── Aspect Ratio & Resolution Encoders ───────────────────────────────────────
 
@@ -222,6 +222,9 @@ def video_generation_mode(*, start: bool, end: bool, references: bool) -> str:
     return "REFERENCES" if references else "TEXT"
 
 
+LITE_KEYS = frozenset({"veo_3_1_t2v_lite", "veo_3_1_i2v_lite", "veo_3_1_interpolation_lite", "veo_3_1_r2v_lite"})
+
+
 def resolve_video_model_key(
     model: str,
     *,
@@ -321,6 +324,11 @@ def resolve_video_model_key(
         tier = "lite"
     elif low in ("fast", "veo-3.1-fast", "veo_3_1_fast"):
         tier = "fast"
+
+    if (tier == "lite" or low in LITE_KEYS) and duration_seconds != 8:
+        reason = ("Lite ingredients require 8s." if mode == "REFERENCES"
+                  else "Only the 8s Lite request layout is verified in this client.")
+        raise VideoShapeError(f"Cannot encode duration_seconds={duration_seconds!r}. {reason}")
 
     if tier is None:
         # Caller passed a raw model key rather than a friendly alias: validate strictly.

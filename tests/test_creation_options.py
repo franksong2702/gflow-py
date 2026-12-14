@@ -207,6 +207,7 @@ def test_documented_lite_duration_is_separate_from_client_support(field, value, 
     assert report["documentation"] == capabilities()["documentation"]
     assert lite["mode"] == mode and lite["duration_seconds"] == 6
     assert lite["documented"]["seconds"] == seconds
+    assert lite["client_seconds"] == [8]
     assert not lite["compatible"] and lite["next_action"] == "review_exclusion"
     assert lite["price_rank"] is lite["credits_per_output"] is None
     assert "catalog_read_at" not in report

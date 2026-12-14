@@ -32,8 +32,11 @@ def describe(alias: str, row: StepReport, step: Mapping[str, Any]) -> dict[str, 
     doc = documented_mode(alias, mode) if mode else {}
     seconds = row.duration_seconds if row.duration_seconds is not None else step.get("duration")
     unit = None if row.estimated_credits is None else row.estimated_credits // row.count
+    controls: dict[str, Any] = {}
+    if alias == "lite" and mode in {"TEXT", "START_FRAME", "START_END_FRAMES", "REFERENCES"}:
+        controls["client_seconds"] = [8]
     return dict(
-        provider="flow", model=alias, model_key=row.model_key, mode=mode,
+        **controls, provider="flow", model=alias, model_key=row.model_key, mode=mode,
         aspect_ratio=step.get("aspect") or step.get("aspect_ratio") or ("source" if mode == "EDIT_VIDEO" else "16:9"),
         resolution=None if mode == "IMAGE" else step.get("resolution") or "720p",
         duration_seconds=seconds if row.op in ("generate_video", "extend", "extend_video") else None,

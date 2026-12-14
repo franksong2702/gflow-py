@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Fixed
+
+- #130: Catch unsupported short Lite clips before earlier CLI batch writes. Withhold quotes and refuse dispatch when catalog durations conflict with the 8-second Lite layout.
+
 ### Changed
 
 - #152: Omni Extend requires a recognized subscription and an unambiguously enabled key even for short clips. Offline plans remain conditional.

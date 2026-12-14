@@ -348,7 +348,9 @@ lists client resolution inputs, which do not guarantee native output dimensions.
 For example, ask whether the input image is a starting frame (`start_frame`)
 or an ingredient (`refs`). At 6 seconds the Lite documentation snapshot lists
 frame support and excludes ingredients. This client cannot submit either Lite
-request at that duration. Each option reports the requested mode, documented
+request at that duration. Lite options show `client_seconds` separately from
+`documented.seconds`. A conflicting catalog duration blocks a new submission.
+Each option reports the requested mode, documented
 limits, and validation errors separately.
 
 Omni Extend requires subscription evidence even at 3–10 seconds. Check

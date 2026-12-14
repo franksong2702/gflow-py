@@ -23,12 +23,12 @@ from . import _model_policy as defaults
 from ._budget import duration_priced, estimate_credits_from_catalog
 from ._validate import (
     EXTENSION_REQUIREMENT, extension_eligibility,
-    RetiredImageModel, VideoShapeError, check_count, check_edit_request, check_image_options,
+    RetiredImageModel, check_count, check_edit_request, check_image_options,
     check_image_request, check_long_omni, check_video_inputs, check_video_request, omni_paid,
 )
-from .exceptions import GFlowError, ValidationError
+from .exceptions import GFlowError, ValidationError, VideoShapeError
 from .exceptions import AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError
-from .capabilities import ALIASES, DOCUMENTATION, catalog_status
+from .capabilities import ALIASES, DOCUMENTATION, catalog_status, lite_duration_conflict
 from ._creation_options import compare, describe
 from ._creation_quote import quote_id
 from .types import ModelVariant
@@ -153,6 +153,9 @@ def _check_catalog(rep: StepReport, models: Sequence[ModelVariant] | None) -> Se
             "Check account capabilities for this mode and duration before submitting.",
             field_name="model",
         )
+    elif any(lite_duration_conflict(m) for m in matches):
+        rep.catalog_status = "unknown"
+        rep.fail("Catalog duration conflicts with the 8s Lite request.", field_name="duration")
     elif rep.catalog_status == "unknown":
         rep.warnings.append("The model is listed but its enabled status is unclear. Verify access before submitting.")
     return matches
