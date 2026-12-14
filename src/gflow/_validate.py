@@ -91,6 +91,11 @@ def check_references(n_references: int) -> None:
         raise ValidationError(f"reference_media_ids supports at most {MAX_REFERENCES} reference images.")
 
 
+def check_video_inputs(step: Mapping[str, Any]) -> None:
+    if any(step.get(k) for k in ("image", "images", "reference_image", "image_media_id")):
+        raise ValidationError("Specify the image role: use start_frame for a frame or refs for ingredients.")
+
+
 def check_video_request(
     model: str,
     *,

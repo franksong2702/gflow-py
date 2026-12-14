@@ -73,15 +73,16 @@ def compare(reports: list[StepReport], loaded: bool, cap: int | None) -> None:
         for o in row.options:
             price = o["estimated_credits"]
             o["price_rank"] = costs.index(price) + 1 if o["quotable"] else None
-            total = others + price if others_known and o["quotable"] else None
-            o["plan_estimated_credits"] = total
-            o["plan_budget_status"] = _budget(total, cap)
+            known = others + (price if o["quotable"] else 0)
+            complete = others_known and o["quotable"]
+            o["plan_estimated_credits"] = known if complete else None
+            o["plan_budget_status"] = _budget(known, complete, cap)
             o["next_action"] = _action(o, loaded)
 
 
-def _budget(total: int | None, cap: int | None) -> str:
-    if total is None:
+def _budget(known: int, complete: bool, cap: int | None) -> str:
+    if cap is not None and known > cap:
+        return "over_budget"
+    if not complete:
         return "unverifiable"
-    if cap is None:
-        return "not_set"
-    return "within_budget" if total <= cap else "over_budget"
+    return "not_set" if cap is None else "within_budget"

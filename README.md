@@ -357,7 +357,7 @@ include options. Use `credits_per_output` and `estimated_credits` (all outputs).
 a rank. Unknown or conflicting tier prices have no rank or quote ID. A
 conservative estimate can still inform the budget guard. `plan_estimated_credits`
 and `plan_budget_status` replace just this step, keeping other choices fixed.
-An unverifiable total means some choice still needs checking. Follow `next_action`
+If confirmed costs alone exceed the cap, the plan is over budget even when the full total is unknown. Follow `next_action`
 and recheck the entire plan after choosing alternatives. No model is switched
 automatically. Online reports include `catalog_read_at` when the catalog was read.
 

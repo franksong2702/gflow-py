@@ -304,3 +304,29 @@ async def test_discovery_budget_and_ambiguous_input(endpoint):
     broken = await call("preflight", steps=[step(start_frame="$unknown")])
     assert not broken["ok"] and not broken["steps"][0]["options"]
     client.generate_video.assert_not_called()
+
+
+async def test_known_subtotal_alone_exceeds_cap_with_unknown_other_step(endpoint):
+    client, call = endpoint
+    client.list_models.return_value = [model("macaron_cookie_t2v_4s", 4), model("BELUGA_THINKING_MED", None)]
+    report = await call("preflight", steps=[step(count=2), step(op="generate_image")], max_credits=7)
+    assert report["budget"]["status"] == "over_budget"
+    candidate = options(report["steps"][0])["omni"]
+    assert candidate["plan_estimated_credits"] is None
+    assert candidate["plan_budget_status"] == "over_budget"
+    assert candidate["next_action"] == "reduce_cost"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_zero_cost_ties_and_replacement_of_unlisted_original(endpoint, reverse):
+    client, call = endpoint
+    catalog = [model("macaron_cookie_t2v_8s", 0), model("veo_3_1_t2v_lite", 0),
+               model("veo_3_1_t2v", 3), model("BELUGA_THINKING_MED", 2)]
+    client.list_models.return_value = list(reversed(catalog)) if reverse else catalog
+    report = await call("preflight", steps=[step(op="generate_image", count=2), step(model="fast")], max_credits=4)
+    assert not report["ok"] and report["steps"][1]["catalog_status"] == "not_listed"
+    opts = options(report["steps"][1])
+    assert [opts[k]["price_rank"] for k in ("omni", "lite", "quality", "fast")] == [1, 1, 2, None]
+    assert opts["omni"]["plan_estimated_credits"] == 4
+    assert opts["lite"]["plan_budget_status"] == "within_budget"
+    assert opts["quality"]["plan_budget_status"] == "over_budget"

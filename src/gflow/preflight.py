@@ -23,7 +23,7 @@ from . import _model_policy as defaults
 from ._budget import estimate_credits_from_catalog
 from ._validate import (
     RetiredImageModel, check_count, check_edit_request, check_image_options,
-    check_image_request, check_long_omni, check_video_request, omni_paid,
+    check_image_request, check_long_omni, check_video_inputs, check_video_request, omni_paid,
 )
 from .exceptions import GFlowError, ValidationError
 from .exceptions import AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError
@@ -208,8 +208,7 @@ def _validate_generation(
                 "Verify availability before using it."
             )
     elif op == "generate_video":
-        if any(step.get(k) for k in ("image", "images", "reference_image", "image_media_id")):
-            raise ValidationError("Specify the image role: use start_frame for a frame or refs for ingredients.")
+        check_video_inputs(step)
         rep.count = _generation_count(step)
         plan = check_video_request(
             str(step.get("model") or defaults.VIDEO),

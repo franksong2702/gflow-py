@@ -15,7 +15,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Changed
 
-- #130: A fallback or conflicting tier price can still inform estimates but no longer produces a quote ID. Refresh the chosen model and verify its tier price. For ambiguous video image inputs, specify `start_frame` or `refs`.
+- #130: A fallback or conflicting tier price can still inform estimates but no longer produces a quote ID. Refresh the chosen model and verify its tier price. For ambiguous video image inputs, specify `start_frame` or `refs`. File batches check this before spending and preserve reusable results.
 
 ## [0.9.0] - 2026-12-14
 
