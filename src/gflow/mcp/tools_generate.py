@@ -54,6 +54,7 @@ def register(ctx: ToolContext) -> None:
         """Generate Nano Banana images (`3`=BELUGA_THINKING_MED [Nano Banana 3, default], `pro`=GEM_PIX_2, `2`/`2.1`=BELUGA, `lite`=HARBOR_SEAL).
 
         Pass expected_quote from flow_preflight (quote_id) to stop on changes.
+        Native 1K/2K selection is unavailable. Do not promise a specific native size.
         Nano Banana 3 accepts up to 14 reference images. Check flow_preflight for retirement warnings.
         Returns `job_id`, `status`, `media_ids`, and `items` (each with `media_id` & 24h `download_link`).
         Use `idempotency_key` to reuse an in-flight or retained job with matching parameters.

@@ -33,6 +33,11 @@ def describe(alias: str, row: StepReport, step: Mapping[str, Any]) -> dict[str, 
     seconds = row.duration_seconds if row.duration_seconds is not None else step.get("duration")
     unit = None if row.estimated_credits is None else row.estimated_credits // row.count
     controls: dict[str, Any] = {}
+    if mode == "IMAGE":
+        controls["native_resolution_selector"] = False
+        requested = step.get("native_resolution") or step.get("resolution")
+        if isinstance(requested, str) and requested.strip().upper() in ("1K", "2K"):
+            controls["requested_native_resolution"] = requested.strip().upper()
     if alias == "lite" and mode in {"TEXT", "START_FRAME", "START_END_FRAMES", "REFERENCES"}:
         controls["client_seconds"] = [8]
     return dict(

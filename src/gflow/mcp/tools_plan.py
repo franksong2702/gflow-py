@@ -73,6 +73,8 @@ def register(ctx: ToolContext) -> None:
         matrix. Pass max_credits with step to compare against a cap. Ask whether an
         image is a start_frame or an ingredient (refs) before planning. Keep duration explicit when switching aliases. Online comparisons read the
         catalog and credits once each. Only enabled, priced choices can produce a quote_id.
+        For Lite, client_seconds lists encodable durations in focused options.
+        For images, native_resolution_selector=false means only the service default is available.
         Compare documented and implemented seconds for each alias. With offline=false, read
         the model catalog once. An enabled family is not proof of access. live_verified=null
         means no render was tested. Use flow_preflight for exact parameters and pricing.
@@ -108,7 +110,7 @@ def register(ctx: ToolContext) -> None:
         Check plan_budget_status for the cost of replacing just this step. Re-run
         preflight with the chosen model and explicit duration. No automatic switching.
         Pass the selected step's quote_id as expected_quote to the matching direct MCP generation,
-        extension or edit call. Use the same inputs and max_credits. A missing quote_id means
+        or extension call. Edits have no verified quote. Keep the original max_credits. A missing quote_id means
         no confirmable price or access. Run preflight again after changing any option.
 
         Returns per step: `ok`, resolved `mode` and `model_key`, `estimated_credits` with its

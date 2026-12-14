@@ -1,5 +1,27 @@
 # Google Flow capability audit
 
+## v0.11.0 investigation · 2026-12-14
+
+Offline review for [#130](https://github.com/franksong2702/gflow-py/issues/130). The product column uses the previously recorded help snapshot. The client column is based on local source and synthetic tests. No new account or output verification was performed.
+
+| Operation | Recorded web choices | Current client and decision |
+| --- | --- | --- |
+| Lite text, first frame, first and last frames | 4, 6, 8 seconds | Only 8 seconds. The three layouts use distinct keys but none encodes a verified duration selector. A conflicting catalog duration blocks a quote and dispatch. |
+| Lite ingredients | 8 seconds | Keep 8 seconds. Never infer a shorter ingredient mode from a text or frame option. |
+| Nano Banana 3 generation and edits | Native 1K or 2K with plan restrictions | Service default only. Neither the sync nor async image builder has a verified size selector. Aspect ratio, a default output that happens to be 2K, and a separate upscale cannot prove native selection. |
+
+In focused planning, inspect `client_seconds` for Lite and `native_resolution_selector` for images. An explicit size may be echoed as `requested_native_resolution` even when incompatible. Changing duration, model or delivery method needs explicit intent.
+
+### Evidence needed to enable new choices
+
+- Compare sanitized same-mode examples that vary a single choice. For each Lite mode, identify whether the key or a request field changes with duration. Verify output duration and applicable price separately. A duration on a catalog row alone cannot encode a request.
+- For NB3, compare the 1K and 2K selection with identical aspect ratio and input roles. Establish the native size selector, entitlement and quota behavior. Check original dimensions before postprocessing. Verify sync and async layouts separately.
+- Keep only a minimal structural fixture with synthetic values. Exclude credentials, prompts, media IDs and URLs. Before enabling a combination, cover planning, dispatch, quote identity, batch fingerprints and recovery in offline tests. Existing jobs must remain reusable.
+
+See [builders](../src/gflow/_proto/builders.py), [Lite tests](../tests/test_lite_duration.py) and [image tests](../tests/test_image_guidance.py).
+
+## Historical baseline
+
 [Issue #40 P2](https://github.com/franksong2702/gflow-py/issues/40) against gflow-py v0.5.0 (`6295869`) and Google Flow Help checked on 2026-12-12. **Implemented** means the release has a request path or a validator. **Gated** means a plan, region, rollout, or transport limit applies. **Unavailable** is scoped to the named model or release. **Unverified** means the account or end-to-end result still needs evidence. This audit reviewed existing fixtures and source, with no new test run or Flow account access.
 
 ## Video and account capabilities

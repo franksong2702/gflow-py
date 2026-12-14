@@ -122,6 +122,8 @@ gflow --profile <name> --json batch --resume -P <project_id> ./storyboard_steps.
 
 **Check the exact model.** For online plans inspect each step's `catalog_status`. Stop on `not_listed` or `disabled`. Check account capabilities for the requested mode and duration before proposing another model. Never silently substitute a different model. Treat `unknown` as unverified. A listed model may still lack a quote (`price_unknown`). Keep the budget guard in place.
 
+**Native image size.** Nano Banana 3 uses the service default. If a specific native size is required, stop when `native_resolution_selector` is false. Never substitute an upscale or remove the size without approval.
+
 **Compare like for like.** Ask whether an ambiguous image is a start frame or an ingredient. Use `start_frame` or `refs` accordingly. In `steps[].options`, compare `price_rank` (1 is cheapest) and `plan_budget_status`. Null rank means no confirmed price. Each plan estimate substitutes one step only. Preserve explicit choices. Preflight the final plan again after any changes.
 
 **Confirm the quote.** Compare `steps[].options` in `flow_preflight` or pass one manifest `step` to `flow_capabilities`. Keep the exact duration when proposing a different model. Never switch silently. Video edits and video upscales have no confirmed price. A credit cap blocks them even if the catalog scalar is zero. Never remove a cap to proceed. For direct MCP generation or extension, check online preflight, budget and the selected step's `quote_id`. If missing, stop and verify. Pass it as `expected_quote` alongside the cap and idempotency key. A new submission refreshes the quote. Stop on changes and obtain confirmation. Batch tools keep their own cumulative budget.
