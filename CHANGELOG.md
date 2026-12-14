@@ -15,7 +15,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
-- Stop and persist the profile pause on explicit risk codes even when a browser or HTTP batch RPC returns an HTTP error, before authentication recovery (#119).
+- Stop and persist the profile pause on explicit risk codes even when a browser or HTTP batch RPC returns an HTTP error, before authentication recovery. Recognize both numeric codes and structured ErrorInfo names (#119).
+- Keep raw batch RPC response bodies and unrecognized error reasons out of CLI and MCP error payloads (#119).
 
 ## [0.11.1] - 2026-12-14
 

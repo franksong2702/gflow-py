@@ -1,3 +1,4 @@
+import base64
 import json
 import sqlite3
 import time
@@ -13,7 +14,7 @@ from gflow._mcp_pause import PauseStore
 from gflow._recaptcha import _parse_mutation_response
 from gflow._rpc import FlowHttpRpc
 from gflow.client import FlowClient
-from gflow.exceptions import AuthError, RateLimitedError, RiskChallengedError
+from gflow.exceptions import AuthError, GFlowError, RateLimitedError, RiskChallengedError
 
 
 def frame(code, rpc="mock", kind="PublicAitkError"):
@@ -46,9 +47,15 @@ async def local(tmp_path, monkeypatch):
 @pytest.mark.parametrize("status", [200, 401, 403, 429, 503])
 @pytest.mark.parametrize("code", [49, 50, 76])
 @pytest.mark.parametrize("browser", [True, False])
-async def test_risk_always_stops_before_recovery(local, status, code, browser):
+@pytest.mark.parametrize("encoding", ["numeric", "name", "protobuf"])
+async def test_risk_always_stops_before_recovery(local, status, code, browser, encoding):
     client, page, rpc = local
+    name = {49: "PUBLIC_ERROR_UNUSUAL_ACTIVITY", 50: "PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC",
+            76: "PUBLIC_ERROR_USER_BANNED"}[code]
     body = frame([code])
+    if encoding != "numeric":
+        encoded = base64.b64encode(bytes([10, len(name)]) + name.encode()).decode().rstrip("=")
+        body = frame([name] if encoding == "name" else encoded, kind="type.googleapis.com/google.rpc.ErrorInfo")
     with pytest.raises(RiskChallengedError) as err:
         if browser:
             page.evaluate.return_value = {"status": status, "text": body}
@@ -65,6 +72,9 @@ async def test_risk_always_stops_before_recovery(local, status, code, browser):
 
 
 @pytest.mark.parametrize("text", [
+    frame(["PUBLIC_ERROR_USER_BANNED"], kind="not.google.rpc.ErrorInfo"),
+    frame(["PUBLIC_ERROR_USER_BANNED-extra"], kind="google.rpc.ErrorInfo"),
+    frame(["PUBLIC_ERROR_USER_BANNED"], kind="google.rpc.ErrorInfo", rpc="other"),
     "", "<html>49</html>", "PublicAitkError 49", frame([49], rpc="other"),
     frame([49], kind="NotPublicAitkError"), frame([12]), "[invalid",
     json.dumps([["wrb.fr", "mock", "49"]]),
@@ -165,3 +175,48 @@ async def test_transport_error_without_response_never_runs_auth_hook(local, monk
     rows = read_rows()
     assert [r[5:7] for r in rows] == [("dispatch", None), ("error", None)]
     assert "private-message" not in str(rows)
+
+
+@pytest.mark.parametrize("order", [True, False])
+def test_conflicting_details_cannot_hide_explicit_risk(order):
+    signals = [["google.rpc.ErrorInfo", ["PUBLIC_ERROR_USER_BANNED"]],
+               ["PublicAitkError", [2]], ["google.rpc.ErrorInfo", ["UNKNOWN"]]]
+    body = json.dumps([["wrb.fr", "mock", None, None, None, [16, None, signals if order else signals[::-1]]]])
+    with pytest.raises(RiskChallengedError) as caught:
+        _parse_mutation_response("mock", {"status": 403, "text": body})
+    assert caught.value.details["public_error_code"] == 76
+
+
+@pytest.mark.parametrize("browser", [True, False])
+@pytest.mark.parametrize("status,signal", [
+    (403, ["PublicAitkError", [49]]), (200, ["google.rpc.ErrorInfo", ["PUBLIC_ERROR_USER_BANNED"]]),
+    (200, ["PublicAitkError", [2]]), (200, ["google.rpc.ErrorInfo", ["PRIVATE_CANARY"]]),
+    (400, None), (503, None), (200, None),
+])
+async def test_no_raw_response_in_errors_or_traces(local, monkeypatch, browser, status, signal):
+    from gflow.mcp._errors import exception_to_error_payload
+
+    client, page, rpc = local
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    secret = "PRIVATE_CANARY"
+    body = json.dumps([["wrb.fr", "mock", None, None, None, [7, secret, [signal]]]]) if signal else secret
+    with pytest.raises(GFlowError) as caught:
+        if browser:
+            page.evaluate.return_value = {"status": status, "text": body}
+            await client._call_guarded("IMAGE_GENERATION", "p", lambda _: ("mock", []))
+        else:
+            rpc._client.post.return_value = httpx.Response(status, text=body)
+            await rpc.call("mock", [])
+    exc = caught.value
+    assert secret not in json.dumps(exc.to_error_payload())
+    assert secret not in json.dumps(exception_to_error_payload(exc))
+    assert secret not in str(read_rows())
+
+
+@pytest.mark.parametrize("status", [200, 403])
+def test_later_matching_risk_precedes_authentication(status):
+    first = ["wrb.fr", "mock", None, None, None, [16, "unauthenticated"]]
+    risk = ["google.rpc.ErrorInfo", ["PUBLIC_ERROR_UNUSUAL_ACTIVITY"]]
+    second = ["wrb.fr", "mock", None, None, None, [7, None, [risk]]]
+    with pytest.raises(RiskChallengedError):
+        _parse_mutation_response("mock", {"status": status, "text": json.dumps([first, second])})

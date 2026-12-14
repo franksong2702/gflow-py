@@ -20,7 +20,7 @@ from ._stats import event
 from ._observe import guarded_write
 from ._mcp_pause import capture_risk, check_profile
 from ._lease import ProfileLease
-from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc, check_http_risk
+from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc, checked_frame
 from .exceptions import (
     ERR_INVALID_INPUT,
     ERR_UPSTREAM_ERROR,
@@ -182,7 +182,7 @@ def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
     status = int(resp["status"])
     body_text = str(resp["text"])
     if status >= 400:
-        check_http_risk(rpc_id, body_text)
+        checked_frame(rpc_id, body_text)
     if status in (401, 403):
         raise AuthError(
             f"AUTH_EXPIRED: Google Flow rejected session credentials on {rpc_id} (HTTP {status})."
@@ -193,7 +193,7 @@ def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
         raise NotFoundError(f"Google Flow resource not found for {rpc_id} (HTTP 404).")
     if status >= 400:
         raise RpcError(
-            f"Google Flow RPC {rpc_id} failed with HTTP {status}: {body_text[:300]}",
+            f"Google Flow RPC {rpc_id} failed with HTTP {status}.",
             rpc_id=rpc_id,
             code=status,
             error_code=ERR_INVALID_INPUT if status == 400 else ERR_UPSTREAM_ERROR,
