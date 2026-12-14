@@ -199,7 +199,10 @@ def test_offline_command(store):
     ]
     assert subprocess.run(args, capture_output=True).returncode == 2
     assert web._pending(store).exists()
-    subprocess.run([*args, "--confirm-reviewed-keep-budget"], check=True)
+    proc = subprocess.run(
+        [*args, "--confirm-reviewed-keep-budget"], check=True, capture_output=True
+    )
+    assert b"another charge" in proc.stdout
     assert not web._pending(store).exists()
     assert store.status()["budget"] == status["budget"]
 
@@ -226,3 +229,30 @@ def test_review_unusable_artifact(store, monkeypatch, phase):
     assert result["steps"][0]["closed_from"] == phase
     assert result["budget"] == status["budget"]
     assert not web._pending(store).exists()
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_published_probe_failure_is_not_conflict(store, monkeypatch, invalid):
+    page = Fake()
+    tick(page)
+    tick(page, True)
+    assert tick(page, True)["status"] == "completed"
+    target = store.path.with_suffix(".mp4")
+    before = target.read_bytes()
+    page.calls.clear()
+
+    def inspect(path):
+        if invalid:
+            return dict(kind="video", width=1, height=1, duration_seconds=10)
+        raise ValidationError("probe missing")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(web, "inspect_media", inspect)
+        if invalid:
+            assert tick(page, True)["steps"][0]["phase"] == "invalid_artifact"
+        else:
+            with pytest.raises(GFlowError):
+                tick(page, True)
+            assert store.status()["steps"][0]["phase"] == "inspect_pending"
+    assert tick(page, True)["status"] == ("failed" if invalid else "completed")
+    assert target.read_bytes() == before and not page.calls

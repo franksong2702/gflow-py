@@ -14,7 +14,10 @@ def main() -> None:
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--revision", required=True, type=int)
     parser.add_argument(
-        "--confirm-reviewed-keep-budget", action="store_true", required=True
+        "--confirm-reviewed-keep-budget",
+        action="store_true",
+        required=True,
+        help="Keep the estimate. A new batch key may incur another charge.",
     )
     args = parser.parse_args()
     if not os.environ.get("GFLOW_HOME", "").strip():
@@ -36,6 +39,7 @@ def main() -> None:
             "Attempt closed. Restore the project guard and repeat with the latest revision."
         )
     print("Attempt archived. Budget retained. No submission or refund.")
+    print("A new batch key may incur another charge, even for an unusable output.")
 
 
 if __name__ == "__main__":

@@ -320,16 +320,20 @@ def _verify(path: Path) -> None:
         raise _InvalidArtifact("Unexpected web video dimensions or duration.")
 
 
-async def _matches_file(path: Path, row: Row) -> bool:
-    if not row.get("sha256"):
-        return False
+async def _inspect_bound(path: Path, store: BatchStore, record: Row) -> bool:
+    row = record["steps"][0]
     try:
-        if await asyncio.to_thread(_checksum, path) != row["sha256"]:
-            return False
         await asyncio.to_thread(_verify, path)
-        return True
-    except (ValidationError, OSError):
+    except _InvalidArtifact:
+        row.update(status="failed", phase="invalid_artifact")
+        store.save(record)
         return False
+    except (ValidationError, OSError):
+        # A missing probe is not evidence of foreign or invalid media.
+        row.update(status="running", phase="inspect_pending")
+        store.save(record)
+        raise
+    return True
 
 
 async def _publish(
@@ -348,18 +352,11 @@ async def _publish(
         if await asyncio.to_thread(_checksum, temp) != row.get("sha256"):
             _stop(store, record)
             return False
-        try:
-            await asyncio.to_thread(_verify, temp)
-        except _InvalidArtifact:
-            row.update(status="failed", phase="invalid_artifact")
-            store.save(record)
+        keep = True
+        valid = await _inspect_bound(temp, store, record)
+        keep = False
+        if not valid:
             return False
-        except (ValidationError, OSError):
-            # A missing probe or local inspection failure is not proof of bad media.
-            row.update(status="running", phase="inspect_pending")
-            store.save(record)
-            keep = True
-            raise
         os.link(temp, target)
         return True
     finally:
@@ -373,9 +370,15 @@ async def _download(
     row = record["steps"][0]
     target = store.path.with_suffix(".mp4")
     if target.exists() or target.is_symlink():
-        if not await _matches_file(target, row):
+        try:
+            checksum = await asyncio.to_thread(_checksum, target)
+        except ValidationError:
+            checksum = None
+        if not checksum or checksum != row.get("sha256"):
             row.update(status="failed", phase="file_conflict")
             store.save(record)
+            return
+        if not await _inspect_bound(target, store, record):
             return
     else:
         if not await _publish(page, store, record, receipt, target):
