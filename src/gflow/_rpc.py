@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from ._frames import frames
 from ._mcp_pause import capture_risk, check_profile
 from ._session_policy import auto_recover_enabled
 from ._stats import event
@@ -222,7 +223,7 @@ def _extract_boq_error_signals(detail: Any) -> tuple[int | None, str | None, str
         if len(node) >= 2 and isinstance(node[0], str):
             type_url = node[0]
             val = node[1]
-            if "PublicAitkError" in type_url:
+            if type_url.rsplit("/", 1)[-1].rsplit(".", 1)[-1] == "PublicAitkError" and pub_code not in _RISK_CHALLENGED_PUBLIC_CODES:
                 if isinstance(val, list) and val and isinstance(val[0], int):
                     pub_code = val[0]
                     pub_name = PUBLIC_ERROR_CODE_MAP.get(pub_code, f"PUBLIC_ERROR_{pub_code}")
@@ -400,6 +401,18 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     return err
 
 
+def check_http_risk(rpc_id: str, body: str) -> None:
+    """Before HTTP recovery, honor only an explicit risk status for this RPC."""
+    for frame in frames(rpc_id, body):
+        if frame[2] is not None or len(frame) < 6 or not isinstance(frame[5], list):
+            continue
+        detail = frame[5]
+        public, _, _ = _extract_boq_error_signals(detail)
+        if public in _RISK_CHALLENGED_PUBLIC_CODES:
+            code = detail[0] if detail and isinstance(detail[0], int) else None
+            raise _classify_rpc_error(rpc_id, code, detail)
+
+
 class FlowHttpRpc:
     """Pure-HTTP Boq `batchexecute` transport backed by Google session cookies."""
 
@@ -551,6 +564,9 @@ class FlowHttpRpc:
                 retriable=True,
             ) from exc
 
+        if resp.status_code >= 400:
+            with capture_risk(self._profile):
+                check_http_risk(rpc_id, resp.text)
         if resp.status_code in (401, 403) and retry_on_xsrf and auto_recover_enabled():
             await self.bootstrap(force=True)
             return await self.call(
@@ -800,36 +816,12 @@ class FlowHttpRpc:
 
     @staticmethod
     def _parse_batchexecute(rpc_id: str, body: str) -> Any:
-        text = body.lstrip()
-        if text.startswith(")]}'"):
-            text = text[4:].lstrip()
-
-        for line in text.splitlines():
-            stripped = line.strip()
-            if not stripped.startswith("["):
-                continue
-            try:
-                envelope = json.loads(stripped)
-            except ValueError:
-                continue
-            if not isinstance(envelope, list):
-                continue
-            for frame in envelope:
-                if not isinstance(frame, list) or len(frame) < 3:
-                    continue
-                if frame[0] == "wrb.fr" and frame[1] == rpc_id:
-                    payload_str = frame[2]
-                    if payload_str is None:
-                        err_detail = frame[5] if len(frame) > 5 else frame
-                        code = None
-                        if (
-                            isinstance(err_detail, list)
-                            and err_detail
-                            and isinstance(err_detail[0], int)
-                        ):
-                            code = err_detail[0]
-                        raise _classify_rpc_error(rpc_id, code, err_detail)
-                    return json.loads(payload_str)
+        for frame in frames(rpc_id, body):
+            if frame[2] is not None:
+                return json.loads(frame[2])
+            detail = frame[5] if len(frame) > 5 else frame
+            code = detail[0] if isinstance(detail, list) and detail and isinstance(detail[0], int) else None
+            raise _classify_rpc_error(rpc_id, code, detail)
         raise RpcError(
             f"Malformed batchexecute response for {rpc_id}: {body[:300]}",
             rpc_id=rpc_id,

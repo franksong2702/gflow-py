@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Fixed
+
+- Stop and persist the profile pause on explicit risk codes even when a browser or HTTP batch RPC returns an HTTP error, before authentication recovery (#119).
+
 ## [0.11.1] - 2026-12-14
 
 ### Fixed
