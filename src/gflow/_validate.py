@@ -118,13 +118,13 @@ def _requires_paid(model_key: str, duration: int, mode: str) -> bool:
     if not low.startswith("macaron_cookie_"):
         raise VideoShapeError("Unverified video key. Choose a supported alias for this operation.")
     if type(duration) is not int or duration < 3:
-        raise ValidationError("Omni duration must be an integer of at least 3 seconds.")
+        raise VideoShapeError("Omni duration must be an integer of at least 3 seconds.")
     match = re.fullmatch(r"macaron_cookie_(t2v|i2v_fl|i2v|r2v|extend)_(\d+)s(?:_360p|_portrait|_landscape)*", low)
     if not match or match[1] != _OMNI_MODES[mode] or int(match[2]) != duration:
         raise VideoShapeError(f"Omni key does not match {mode} at {duration}s.")
     limit = 10 if mode in {"START_END_FRAMES", "EXTEND_VIDEO"} else 15
     if duration > limit:
-        raise ValidationError(f"Omni {mode} supports at most {limit}s.")
+        raise VideoShapeError(f"Omni {mode} supports at most {limit}s.")
     return mode == "EXTEND_VIDEO" or duration > 10
 
 

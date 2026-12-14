@@ -278,7 +278,7 @@ def resolve_video_model_key(
 
         if mode in ("START_END_FRAMES", "EXTEND_VIDEO"):
             if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int) or not 3 <= duration_seconds <= 10:
-                raise ValidationError(
+                raise VideoShapeError(
                     f"Omni 1.2 Flash {mode} duration_seconds must be an integer between 3 and 10 "
                     f"(got {duration_seconds!r})."
                 )
@@ -297,7 +297,7 @@ def resolve_video_model_key(
             )
 
         if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int) or not 3 <= duration_seconds <= 15:
-            raise ValidationError(
+            raise VideoShapeError(
                 f"Omni 1.2 Flash {mode} duration_seconds must be an integer between 3 and 15 "
                 f"(got {duration_seconds!r})."
             )
@@ -362,7 +362,7 @@ def resolve_video_model_key(
     # The current Veo layouts do not encode a duration override. Preserve the
     # historical default until a verified mapping exists for shorter clips.
     if duration_seconds != 8:
-        raise ValidationError(
+        raise VideoShapeError(
             f"gflow cannot encode duration_seconds={duration_seconds!r} for {model!r}. "
             "Use the default (8) or choose model='omni' for a custom duration."
         )

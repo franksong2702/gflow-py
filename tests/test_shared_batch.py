@@ -427,3 +427,38 @@ def test_short_extension_unknown_plan_blocks_file_reservation(plan, op):
     result = call(ok=False)
     assert "subscription" in json.dumps(result)
     fake.extend_video.assert_not_called()
+
+
+@pytest.mark.parametrize("settings", [
+    dict(model="omni", duration=16),
+    dict(model="omni", duration=2),
+    dict(model="fast", duration=4),
+    dict(model="quality", duration_seconds=6),
+    dict(model="omni", duration=11, start_frame="$a", end_frame="last"),
+    dict(model="macaron_cookie_i2v_fl_11s", duration=11, start_frame="$a", end_frame="last"),
+    dict(op="extend", model="omni", video_media_id="clip", duration=11),
+    dict(op="extend_video", model="omni", video_media_id="clip", duration=2),
+])
+def test_invalid_duration_stops_file_before_any_spend(plan, settings):
+    fake, manifest, call, _, _ = plan
+    del manifest["batch_key"]
+    manifest["steps"][1] = {"op": "generate_video", "prompt": "motion", **settings}
+    result = call(ok=False)
+    fake.generate_image.assert_not_called()
+    fake.generate_video.assert_not_called()
+    fake.extend_video.assert_not_called()
+    assert result["error_code"] == "INVALID_INPUT" and "Step #1" in result["error"]["message"]
+
+
+def test_duration_guard_recovers_running_then_reuses_completed(plan):
+    fake, manifest, call, _, _ = plan
+    del manifest["batch_key"]
+    manifest.update(max_credits=9, steps=[dict(manifest["steps"][0], wait=False)])
+    assert call()["status"] == "running"
+    manifest["steps"].append(dict(op="generate_video", model="fast", prompt="motion", duration=4))
+    for _ in range(2):
+        assert "Step #1" in call("--resume", ok=False)["error"]["message"]
+    fake.poll_media.assert_awaited_once_with(["first"], wait=False)
+    fake.generate_image.assert_awaited_once()
+    fake.generate_video.assert_not_called()
+    assert call(command="batch-status")["budget"]["estimated_committed"] == 3
