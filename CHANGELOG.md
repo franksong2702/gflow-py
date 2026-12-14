@@ -11,6 +11,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- #119: Identify new guarded image uploads and count image and video upload attempts separately from generation in local stats and diagnostics. Older events keep their original classification.
+
 - #130: Compare documented modes, per-output and total estimates, confirmed price ranks and single-step budget alternatives in focused capabilities, preflight and CLI JSON dry runs.
 
 ### Changed

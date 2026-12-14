@@ -384,3 +384,53 @@ def test_diagnostic_legacy_and_faults(monkeypatch):
     assert _stats.report("work", diagnostic=True) == {
         "period": "day", "status": "disabled", "guarded_writes": []
     }
+
+
+async def test_uploads_and_generation_have_independent_counts(monkeypatch):
+    from gflow._observe import guarded_write
+
+    c = client()
+    def dispatch(*args, **kwargs):
+        guarded_write("work", "request_browser_guarded", upload_image=True)
+        guarded_write("work", "request_browser_guarded", upload_image=True)
+        guarded_write("work", "request_browser_guarded")
+        return []
+    c._call_guarded.side_effect = dispatch
+    response(monkeypatch, [media("secret-id")])
+    await c.generate_image(None, "secret-text", wait=False)
+    report = settled_report("work")
+    assert report["attempts"] == 1 and report["events"]["request_browser_guarded"] == 3
+    assert report["upload_attempts"] == {"upload_image": 2, "upload_video": 0}
+    writes = _stats.report("work", diagnostic=True)["guarded_writes"]
+    assert [w["operation"] for w in writes] == ["generate_image", "upload_image", "upload_image"]
+    assert [w["outcome"] for w in writes] == ["completed", None, None]
+
+
+async def test_video_upload_is_separate_from_guarded_image_writes():
+    from gflow.exceptions import ValidationError
+
+    c = client()
+    c.resolve_project_id = AsyncMock(return_value="private-project")
+    c._rpc.upload_video_scotty = AsyncMock(return_value={"mediaId": "private-id", "media": {"projectId": "private-project"}})
+    with pytest.raises(ValidationError):
+        await c.upload_video(None, b"invalid", file_name="private.mp4", wait=False)
+    await c.upload_video(None, b"\x00\x00\x00\x18ftypmp42" + bytes(64), file_name="private.mp4", wait=False)
+    report = settled_report("work")
+    assert report["attempts"] == 0 and not report["guarded_writes"]
+    data = _stats.report("work", diagnostic=True)
+    assert data["upload_attempts"] == {"upload_image": 0, "upload_video": 1}
+    assert "private" not in json.dumps([data, report])
+
+
+def test_upload_totals_span_window_without_guessing_old_events():
+    from gflow._observe import guarded_write
+
+    for _ in range(22):
+        guarded_write("work", "guarded_mcp_idle", upload_image=True)
+    guarded_write("work", "request_browser_guarded")
+    report = settled_report("work")
+    assert report["events"]["request_browser_guarded"] == 23
+    data = _stats.report("work", diagnostic=True)
+    assert len(data["guarded_writes"]) == 20 and data["upload_attempts"]["upload_image"] == 22
+    assert data["guarded_writes"][0]["operation"] is None
+    assert data["guarded_writes"][0]["previous_write_age_seconds"] is not None

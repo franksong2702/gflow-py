@@ -22,7 +22,8 @@ net balance movement to one job or make a paid call to fill missing data.
 
 For a local diagnostic summary after a generation, use `flow_stats(diagnostic=True)`
 or `gflow stats --diagnostic`. Check status and pending/dropped writes. Summarize
-only linked outcomes and relative session events. Null means unknown. Never infer
+only linked outcomes and relative session events. Treat `upload_attempts` as
+period counts. An `upload_image` write does not confirm upload success. Null means unknown. Never infer
 a cause or retry from this report. Review before sharing and never auto-post.
 
 Since v0.8.5, inspect `workflows.cli` for command exits and `workflows.mcp` for
