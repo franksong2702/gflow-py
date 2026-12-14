@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-14
+
 ### Added
 
 - Local seven-day RPC diagnostics distinguish browser submissions, HTTP reads and authentication retries without recording payloads or making extra requests. Disabled by `GFLOW_STATS=0` (#119).
@@ -17,6 +19,11 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 - Stop and persist the profile pause on explicit risk codes even when a browser or HTTP batch RPC returns an HTTP error, before authentication recovery. Recognize both numeric codes and structured ErrorInfo names (#119).
 - Keep raw batch RPC response bodies and unrecognized error reasons out of CLI and MCP error payloads (#119).
+- Omit raw generation and upload responses, polling error text, signed download URLs and browser exception messages from affected errors (#119).
+
+### Changed
+
+- Clients handling uncertain submissions should use `details.cause`, `details.rpc_id` and `next_action`. The free-text `details.cause_message` and browser launch `details.profile_dir` fields have been removed for privacy. Reconcile unknown outcomes before resubmitting.
 
 ## [0.11.1] - 2026-12-14
 
@@ -402,7 +409,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.11.2...HEAD
+[0.11.2]: https://github.com/franksong2702/gflow-py/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/franksong2702/gflow-py/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/franksong2702/gflow-py/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/franksong2702/gflow-py/compare/v0.9.0...v0.10.0
