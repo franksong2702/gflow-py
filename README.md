@@ -354,7 +354,8 @@ limits, and validation errors separately.
 Video edits and video upscales have duration-dependent tariffs. The catalog
 scalar alone cannot verify the billing unit, applicable span or overage.
 These operations have no confirmed quote and stop under a credit cap, even
-when the scalar is zero. Uncapped calls may incur charges.
+when the scalar is zero. A pending unpriced edit blocks a capped batch before
+earlier submissions. Existing results can still be recovered. Uncapped calls may incur charges.
 
 Pass `max_credits` with a focused step or plan. CLI JSON batch dry runs also
 include options. Use `credits_per_output` and `estimated_credits` (all outputs).

@@ -380,3 +380,35 @@ def test_ambiguous_video_source_rejected_before_any_file_batch_spend(plan):
     call(ok=False)
     fake.generate_image.assert_not_awaited()
     fake.generate_video.assert_not_awaited()
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("env", [False, True])
+def test_unpriced_edit_tail_stops_before_first_write(plan, monkeypatch, named, env):
+    fake, manifest, call, _, _ = plan
+    if not named:
+        del manifest["batch_key"]
+    if env:
+        monkeypatch.setenv("GFLOW_MAX_CREDITS", "100")
+    else:
+        manifest["max_credits"] = 100
+    manifest["steps"].append(dict(step_id="e", op="edit_video", video_media_id="$b", prompt="edit"))
+    call(ok=False)
+    fake.generate_image.assert_not_called()
+    fake.generate_video.assert_not_called()
+
+
+def test_unpriced_tail_allows_prior_poll_only(plan):
+    fake, manifest, call, _, _ = plan
+    del manifest["batch_key"]
+    manifest.update(max_credits=9, steps=[dict(manifest["steps"][0], wait=False)])
+    assert call()["status"] == "running"
+    manifest["steps"].extend([
+        dict(op="generate_video", prompt="move"),
+        dict(op="edit", video_media_id="old", prompt="edit"),
+    ])
+    call("--resume", ok=False)
+    fake.poll_media.assert_awaited_once_with(["first"], wait=False)
+    fake.generate_image.assert_awaited_once()
+    fake.generate_video.assert_not_called()
+    assert call(command="batch-status")["budget"]["estimated_committed"] == 3

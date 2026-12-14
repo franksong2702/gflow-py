@@ -7,7 +7,7 @@ from typing import Any
 
 from . import _model_policy as defaults
 from ._batch import BatchStore, Row, digest, plan_steps, revise
-from ._batch_budget import configure, release_unsubmitted, reserve
+from ._batch_budget import check_pending_edits, configure, release_unsubmitted, reserve
 from ._batch_resolution import settled_outcome, verify_media, verify_membership
 from ._client.media import RemoteMediaId
 from .client import FlowClient
@@ -270,6 +270,7 @@ async def run(driver: Driver, store: BatchStore, project: str, steps: list[Row],
     configure(record, cap, new=old is None)
     if old and not resume:
         return store.status()
+    check_pending_edits(record)
     if record is not old:
         store.save(record, start=old is None)
     return await _advance(driver, store, project, record, steps)

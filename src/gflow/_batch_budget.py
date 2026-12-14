@@ -25,6 +25,17 @@ def configure(record: Row, cap: int | None, *, new: bool) -> None:
     record["budget"] = {"max_credits": cap, "estimated_committed": 0, "entries": []}
 
 
+def check_pending_edits(record: Row) -> None:
+    """A known unpriceable tail must not consume an earlier step's budget."""
+    remaining = [r for r in record["steps"] if r["status"] != "completed"]
+    if not remaining or remaining[0]["status"] != "pending":
+        return  # Recovery and reconciliation never start a new submission.
+    if any(r["op"] == "edit_video" for r in remaining):
+        if "budget" in record or resolve_max_credits() is not None:
+            raise CreditCapExceededError("Cannot verify video edit costs under a credit budget.",
+                                         details={"reason": "price_unknown"})
+
+
 async def reserve(driver: Driver, record: Row, row: Row, steps: list[Row], index: int) -> int:
     """Quote only the next dispatch. Persist with submitting before any mutation."""
     budget = record["budget"]
