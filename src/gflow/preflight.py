@@ -83,11 +83,17 @@ def _video_duration(step: Mapping[str, Any]) -> int:
     op = str(step.get("op")).strip().lower().replace("-", "_")
     default = (defaults.EXTENSION_SECONDS if op in {"extend", "extend_video"}
                else defaults.generation_seconds(str(step.get("model") or defaults.VIDEO)))
-    value = step.get("duration", step.get("duration_seconds", default))
+    seconds = _parse_seconds(step.get("duration", step.get("duration_seconds", default)))
+    if "duration" in step and "duration_seconds" in step and seconds != _parse_seconds(step["duration_seconds"]):
+        raise VideoShapeError("Conflicting duration and duration_seconds. Supply one duration in seconds.")
+    return seconds
+
+
+def _parse_seconds(value: Any) -> int:
     if isinstance(value, str) and value.strip().isdecimal():
         value = int(value)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValidationError("Video duration must be a positive integer in seconds.")
+        raise VideoShapeError("Video duration must be a positive integer in seconds.")
     return value
 
 
