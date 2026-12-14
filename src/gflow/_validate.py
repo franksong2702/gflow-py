@@ -245,6 +245,11 @@ def check_image_options(step: Mapping[str, Any]) -> None:
     """Reject unsupported native controls before the first side effect in a batch."""
     for field in ("resolution", "native_resolution", "style_preset"):
         if step.get(field) is not None:
+            if field != "style_preset":
+                raise ValidationError(
+                    f"generate_image cannot send {field!r}. Native image size is not selectable. "
+                    "Omit the size only if the service default is acceptable. Upscaling is a separate operation."
+                )
             raise ValidationError(f"generate_image cannot send {field!r}. Remove it before submitting.")
     refs = step.get("refs", step.get("references"))
     if refs is not None and not isinstance(refs, list):

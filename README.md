@@ -362,6 +362,10 @@ A preflight reads a snapshot and cannot guarantee later availability.
 Each option reports the requested mode, documented
 limits, and validation errors separately.
 
+For Nano Banana 3, `native_resolution_selector=false` means that generation
+uses the service default. Neither an enabled key nor a zero price confirms
+a native pixel size. Do not substitute an upscale for native 2K.
+
 Omni Extend requires subscription evidence even at 3–10 seconds. Check
 `extension_eligibility` on the preflight step. Only `confirmed` permits a new
 extension. `ineligible` indicates a missing or disabled key, and `unknown`

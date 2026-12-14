@@ -85,6 +85,7 @@ def test_cli_refuses_before_session(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("options,reason", [
     ({"resolution": "2K"}, "resolution"),
+    ({"native_resolution": "1K"}, "native_resolution"),
     ({"style_preset": "watercolor"}, "style_preset"),
     ({"refs": "frame"}, "list"),
     ({"refs": ["x"] * 15}, "14"),
@@ -213,3 +214,25 @@ async def test_source_read_stop_is_not_an_unknown_model(upscale_client):
     with pytest.raises(RiskChallengedError):
         await upscale_client.upsample_image("p", "old")
     upscale_client._call_guarded.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["native_resolution", "resolution"])
+@pytest.mark.parametrize("size", ["1K", "2K"])
+@pytest.mark.parametrize("extra", [{}, {"base_image": "source"}, {"refs": ["ref"]}])
+def test_nb3_native_size_not_proven_by_zero_price(field, size, extra):
+    m = ModelVariant("BELUGA_THINKING_MED", "x", "x", "image", enabled=True, credits_by_tier={1: 0})
+    step = dict(op="generate_image", model="3", prompt="x", **extra)
+    def plan(**params):
+        return preflight_steps([{**step, **params}], models=[m], compare_models=True,
+                               service_tier=1, max_credits=0)["steps"][0]
+
+    plain = plan()
+    assert plain["ok"] and plain["quote_id"]
+    row = plan(**{field: size})
+    assert not row["ok"] and row["quote_id"] is None
+    assert all(o["price_rank"] is None for o in row["options"])
+    candidate = next(o for o in row["options"] if o["model"] == "3")
+    assert candidate["requested_native_resolution"] == size
+    assert candidate["native_resolution_selector"] is False and not candidate["compatible"]
+    assert size in candidate["documented"]["native_resolutions"]
+    assert "service default" in row["errors"][0]["message"]
