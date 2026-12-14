@@ -79,31 +79,39 @@ def _valid_id(value: str) -> bool:
         return False
 
 
+def _inputs(step: Row) -> list[str]:
+    ids = [step[key] for key in ("base_image", "start_frame", "end_frame") if key in step]
+    return [value.lower() for value in ids + step.get("refs", [])]
+
+
 def _plan(steps: list[Row], old: Row | None, revision: int | None) -> Row:
     if len(steps) != 1 or not isinstance(steps[0], dict):
         raise ValidationError("The web experiment requires one step.")
     step = steps[0]
-    settings = dict(
-        op="generate_video",
-        model="omni",
-        aspect_ratio="9:16",
-        resolution="720p",
-        duration=10,
-    )
-    if (
-        "expected_quote" in step  # Catalog approvals cannot authorize fixture clicks.
-        or any(step.get(k) != v for k, v in settings.items())
-        or step.get("refs")
-        or not step.get("start_frame")
-        or not step.get("end_frame")
+    plan = plan_steps(steps, old)
+    if "expected_quote" in step or step.get("aspect_ratio") != "9:16":
+        raise ValidationError("Web shots require a visual price check and portrait framing.")
+    if step["op"] == "generate_image":
+        if step.get("model") != "3" or not _inputs(step):
+            raise ValidationError("Select Nano Banana 3 with existing reference images.")
+    elif not (
+        step["op"] == "generate_video"
+        and step.get("model") == "omni"
+        and step.get("resolution") == "720p"
+        and step.get("start_frame")
+        and not step.get("refs")
+        and type(step.get("duration")) is int
+        and 3 <= step["duration"] <= (10 if "end_frame" in step else 15)
     ):
         raise ValidationError("Unsupported web video settings.")
-    plan = plan_steps(steps, old)
     if plan[0]["count"] != 1 or (
         old and old["steps"][0]["fingerprint"] != plan[0]["fingerprint"]
     ):
         raise ValidationError("Only a single immutable web output is supported.")
-    return revise(plan, old, revision)
+    record = revise(plan, old, revision)
+    # Derive inspection settings from the fingerprint-checked plan on every resume.
+    record["steps"][0]["web_seconds"] = step.get("duration")
+    return record
 
 
 def _stop(store: BatchStore, record: Row) -> None:
@@ -265,7 +273,7 @@ async def _prepare(
     ):
         raise ValidationError("Cannot confirm the web settings and total price.")
     check_profile(store.profile, render=True)
-    reserve_estimate(record, row, "omni", cost)
+    reserve_estimate(record, row, step["model"], cost)
     attempt = str(uuid4())
     intent = Intent(attempt, project, row["fingerprint"], cost)
     # The first durable state is already non-replayable, even if killed before click.
@@ -293,7 +301,7 @@ async def _submit(
         reply = await driver.page.click(intent)
     if not reply or reply.intent != intent or not _valid_id(reply.media_id):
         return
-    if reply.media_id in (step["start_frame"].lower(), step["end_frame"].lower()):
+    if reply.media_id in _inputs(step):
         return
     row.update(status="running", phase="awaiting_result", media_ids=[reply.media_id])
     with _web_errors(dispatched=True):
@@ -311,12 +319,21 @@ class _InvalidArtifact(ValidationError):
     pass
 
 
-def _verify(path: Path) -> None:
+def _target(store: BatchStore, row: Row) -> Path:
+    return store.path.with_suffix(".png" if row["op"] == "generate_image" else ".mp4")
+
+
+def _verify(path: Path, seconds: int | None) -> None:
     info = inspect_media(path)
+    if seconds is None:
+        if (info["kind"] != "image" or info["mime_type"] != "image/png"
+                or abs(info["width"] / info["height"] - 9 / 16) > 0.01):
+            raise _InvalidArtifact("Expected a portrait PNG.")
+        return
     if (
         info["kind"] != "video"
         or (info["width"], info["height"]) != (720, 1280)
-        or abs((info["duration_seconds"] or 0) - 10) > 0.1
+        or abs((info["duration_seconds"] or 0) - seconds) > 0.1
     ):
         raise _InvalidArtifact("Unexpected web video dimensions or duration.")
 
@@ -324,7 +341,7 @@ def _verify(path: Path) -> None:
 async def _inspect_bound(path: Path, store: BatchStore, record: Row) -> bool:
     row = record["steps"][0]
     try:
-        await asyncio.to_thread(_verify, path)
+        await asyncio.to_thread(_verify, path, row["web_seconds"])
     except _InvalidArtifact:
         row.update(status="failed", phase="invalid_artifact")
         store.save(record)
@@ -341,7 +358,7 @@ async def _publish(
     page: Page, store: BatchStore, record: Row, receipt: Receipt, target: Path
 ) -> bool:
     row = record["steps"][0]
-    temp = target.with_suffix(f".{row['click_id']}.partial.mp4")
+    temp = target.with_suffix(f".{row['click_id']}.partial{target.suffix}")
     cached = row["phase"] == "inspect_pending" and temp.exists()
     keep = False
     try:
@@ -369,7 +386,7 @@ async def _download(
     page: Page, store: BatchStore, record: Row, receipt: Receipt
 ) -> None:
     row = record["steps"][0]
-    target = store.path.with_suffix(".mp4")
+    target = _target(store, row)
     if target.exists() or target.is_symlink():
         try:
             checksum = await asyncio.to_thread(_checksum, target)
@@ -416,7 +433,7 @@ async def _resume(page: Page, store: BatchStore, record: Row, project: str) -> N
         row["phase"] = "download_pending"
         store.save(record)
         return
-    if row["phase"] == "verified" and not store.path.with_suffix(".mp4").exists():
+    if row["phase"] == "verified" and not _target(store, row).exists():
         row.update(status="running", phase="download_pending")
         store.save(record)
     if row["phase"] in (

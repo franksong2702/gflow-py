@@ -1,0 +1,73 @@
+<!doctype html><meta charset="utf-8"><title>本地创作测试</title>
+<h1 data-project="project">离线项目</h1>
+<label><input type="checkbox" checked>Flow 智能体</label>
+<button id="settings" hidden>生成设置</button>
+<section id="panel" hidden>
+<label>模型系列<select><option value="omni">Omni 1.2 Flash</option><option value="3">Nano Banana 3</option></select></label>
+<label>时长<input type="range" min="3" max="15" value="8"></label>
+<div id="slots"></div>
+<label>提示词<textarea></textarea></label><p role="note"></p>
+<button id="send">开始生成</button>
+</section>
+<dialog aria-label="已有素材"></dialog>
+<article>其他已完成的任务<button>下载</button></article>
+<script>{
+const panel=document.querySelector('#panel'), slider=document.querySelector('[type=range]'),
+  model=document.querySelector('select'), picker=document.querySelector('dialog'),
+  agent=document.querySelector('input'), send=document.querySelector('#send');
+agent.onchange=()=>settings.hidden=agent.checked;
+settings.onclick=()=>panel.hidden=false;
+for (const [group,...items] of [['type','视频','图片'],['mode','素材','帧'],['aspect','16:9','9:16'],
+                                 ['count','x2','x1'],['resolution','720p','360p']]) {
+  const box=document.createElement('fieldset');
+  for (const [i,value] of items.entries()) {
+    box.insertAdjacentHTML('beforeend', '<label><input type=radio name="'+group+'" value="'+value+'" '+(i?'':'checked')+'>'+value+'</label>');
+  }
+  panel.insertBefore(box,panel.firstChild);
+}
+const value=name=>panel.querySelector('input[name="'+name+'"]:checked').value;
+function refresh(){
+ const video=value('type')==='视频';
+ slider.parentElement.hidden=!video;
+ for(const key of ['mode','resolution']) panel.querySelector('input[name="'+key+'"]').parentElement.parentElement.hidden=!video;
+ for(const btn of slots.children) btn.hidden=video ? !btn.textContent.endsWith('帧')||value('mode')!=='帧' : btn.textContent.endsWith('帧');
+ document.querySelector('[role=note]').textContent=(video?Number(slider.value)*3*Number(value('count')[1]):0)+' 个点数';
+}
+let active;
+for (const name of ['第一帧','最后一帧','底图','参考图1','参考图2','参考图3','参考图4']) {
+ const btn=document.createElement('button');
+ btn.textContent=name;
+ btn.onclick=()=>{active=btn; picker.showModal()};
+ slots.append(btn);
+}
+window.assets=ids=>{
+ for (const id of ids) {
+   const btn=document.createElement('button');
+   btn.dataset.media=id;
+   btn.textContent='同名图片.png';
+   btn.onclick=()=>{active.dataset.selected=id;picker.close()};
+   picker.append(btn);
+ }
+};
+panel.oninput=refresh;
+refresh();
+window.requests=[];
+send.onclick=()=>{
+ requests.push([value('type'),model.value,value('aspect'),value('count'),
+    ...Array.from(document.querySelectorAll('[data-selected]'),b=>[b.textContent,b.dataset.selected]),
+    document.querySelector('textarea').value]);
+ const card=document.createElement('article');
+ card.dataset.result=output.id;
+ card.innerHTML='<progress value="1" max="100"></progress>';
+ document.body.append(card);
+ if(!output.lost) send.dispatchEvent(new CustomEvent('local-receipt',{detail:output.id}));
+ window.finish=()=>{
+   card.dataset.sha256=output.sha;
+   card.innerHTML='<button>下载</button><a hidden download="original">原图 PNG</a>';
+   const link=card.querySelector('a');
+   if(output.video)link.textContent='720p 原始尺寸';
+   link.href=output.url;
+   card.querySelector('button').onclick=()=>link.hidden=false;
+ };
+};
+}</script>

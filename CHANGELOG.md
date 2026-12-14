@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Offline web experiment now exercises Nano Banana 3 reference stills and portrait Omni start-only and start/end clips through local browser controls. No live routing change.
+
 - Batch image and video steps can pin an online preflight quote with `expected_quote`. File plans check pinned shots before new uploads and resolve relative upload paths from the manifest directory. Use absolute paths for older plans that relied on a different working directory.
 - A risk challenge returned by an image or video generation request now preserves the budget reservation and requires reconciliation before resubmission. Clearing the profile pause alone no longer reopens that shot.
 
