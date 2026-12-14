@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
 ### Added
 
 - #143: CLI `batch-status` and `batch-resolve` inspect and reconcile the first blocked render without generating. CLI and MCP share result verification and failure classification. CLI writers lock the checkpoint and stop before later steps on an incomplete render.
@@ -21,7 +23,6 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 ### Fixed
 
 - #143: Quote every requested CLI video edit output. Preserve the original extension source field and keep the reservation when a submission error requires reconciliation.
-
 - #142: Handle transient SQLite contention during local stats setup, including the first WAL probe. Never replay a write callback or generation. Report failure categories in contention test assertions.
 
 ## [0.8.5] - 2026-12-13
@@ -352,7 +353,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.8.5...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/franksong2702/gflow-py/compare/v0.8.5...v0.9.0
 [0.8.5]: https://github.com/franksong2702/gflow-py/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/franksong2702/gflow-py/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/franksong2702/gflow-py/compare/v0.8.2...v0.8.3
