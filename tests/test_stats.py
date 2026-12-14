@@ -294,7 +294,7 @@ def test_workflow_upgrade_from_v1_is_lazy():
         assert db.execute("PRAGMA user_version").fetchone()[0] == 1
         _stats.workflow("work", "k", "mcp", "running", start=True)
         report = settled_report("work")
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
         assert report["events"] == {"cooldown": 1}
         assert report["workflows"]["mcp"]["incomplete"] == 1
     finally:

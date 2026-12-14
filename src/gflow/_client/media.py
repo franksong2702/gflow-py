@@ -23,6 +23,7 @@ from .._proto import (
     parse_video_upload_response,
 )
 
+from .._request_trace import RequestTrace
 from .._stats import event
 from .._write_history import VIDEO_UPLOAD
 from .._session_policy import auto_recover_enabled
@@ -68,14 +69,16 @@ class _MediaMixin(ClientBase):
         """Execute a reCAPTCHA-protected mutation via same-page Chrome fetch, with 1-shot auth recovery."""
         check_profile(self._profile)
         if hasattr(self._recaptcha, "call_guarded_rpc"):
+            trace = RequestTrace(self._profile, "browser")
             try:
-                return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn)
+                return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn, trace=trace)
             except AuthError:
                 if not auto_recover_enabled():
                     raise
+                trace.recovering()
                 recovered_jar = await self._recover_session()
                 await self._rpc.replace_cookies(recovered_jar)
-                return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn)
+                return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn, trace=trace)
 
         token = await self._recaptcha.get_token(action)
         rpc_id, req = build_fn(token)
@@ -121,7 +124,7 @@ class _MediaMixin(ClientBase):
         )
         items = parse_generation_response(raw)
         if not items:
-            raise GenerationError(f"Image upload succeeded but returned no MediaItem: {raw}")
+            raise GenerationError("Image upload succeeded but returned no MediaItem.")
         return await self.get_media(items[0].id)
 
     async def upload_images(
@@ -227,7 +230,7 @@ class _MediaMixin(ClientBase):
         )
         item = parse_video_upload_response(raw, project_id=pid, mime_type=mtype)
         if item is None:
-            raise GenerationError(f"Video upload succeeded but returned no MediaItem: {raw}")
+            raise GenerationError("Video upload succeeded but returned no MediaItem.")
         # MediaItem is frozen: fill in locally probed metadata with dataclasses.replace.
         if item.duration_seconds is None:
             probed_dur = measure_mp4_duration(video_bytes)
@@ -291,7 +294,7 @@ class _MediaMixin(ClientBase):
         raw = await self._rpc.call(RPC_SAVE_VIDEO_FRAME, req, source_path=f"/project/{pid}")
         items = parse_generation_response(raw)
         if not items:
-            raise GenerationError(f"Frame capture returned no MediaItem: {raw}")
+            raise GenerationError("Frame capture returned no MediaItem.")
         # Batch callers persist the returned ID before making a separate read.
         return await self.get_media(items[0].id) if fetch_details else items[0]
 

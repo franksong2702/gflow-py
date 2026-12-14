@@ -216,7 +216,7 @@ class _SceneMixin(ClientBase):
         raw = await self._rpc.call(RPC_CREATE_SCENE, req, source_path=f"/project/{pid}")
         scene = parse_create_or_get_scene(pid, raw)
         if not scene:
-            raise GenerationError(f"Unexpected create_scene response: {raw}")
+            raise GenerationError("Unexpected create_scene response.")
         self._scene_meta_cache[scene.id] = (scene.title, scene.aspect_ratio)
         if wf_ids:
             return await self._refresh_after_write(pid, scene.id)

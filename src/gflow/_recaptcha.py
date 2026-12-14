@@ -15,11 +15,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ._request_trace import RequestTrace
 from ._stats import event
 from ._observe import guarded_write
 from ._mcp_pause import capture_risk, check_profile
 from ._lease import ProfileLease
-from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc
+from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc, checked_frame
 from .exceptions import (
     ERR_INVALID_INPUT,
     ERR_UPSTREAM_ERROR,
@@ -126,7 +127,7 @@ def _load_playwright_storage_state(storage_state_path: Path) -> dict[str, Any]:
     try:
         raw = json.loads(storage_state_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise AuthError(f"Unable to read Google session file {storage_state_path}: {exc}") from exc
+        raise AuthError("Unable to read the Google session file.") from exc
 
     cleaned_cookies: list[dict[str, Any]] = []
     for c in raw.get("cookies", []) if isinstance(raw, dict) else []:
@@ -180,6 +181,8 @@ def _load_playwright_storage_state(storage_state_path: Path) -> dict[str, Any]:
 def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
     status = int(resp["status"])
     body_text = str(resp["text"])
+    if status >= 400:
+        checked_frame(rpc_id, body_text)
     if status in (401, 403):
         raise AuthError(
             f"AUTH_EXPIRED: Google Flow rejected session credentials on {rpc_id} (HTTP {status})."
@@ -190,7 +193,7 @@ def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
         raise NotFoundError(f"Google Flow resource not found for {rpc_id} (HTTP 404).")
     if status >= 400:
         raise RpcError(
-            f"Google Flow RPC {rpc_id} failed with HTTP {status}: {body_text[:300]}",
+            f"Google Flow RPC {rpc_id} failed with HTTP {status}.",
             rpc_id=rpc_id,
             code=status,
             error_code=ERR_INVALID_INPUT if status == 400 else ERR_UPSTREAM_ERROR,
@@ -422,12 +425,12 @@ class RecaptchaTokenProvider:
                     break
                 except Exception as exc:
                     last_exc = exc
-                    logger.debug("Persistent browser_profile launch failed (channel=%r): %s", ch, exc)
+                    logger.debug("Persistent browser_profile launch failed (channel=%r): %s", ch, type(exc).__name__)
                     self._context = None
             if self._context is None:
                 await self._close_unlocked()
                 raise GFlowError(
-                    f"Failed to launch system Chrome on persistent profile {profile_dir}: {last_exc}. "
+                    "Failed to launch system Chrome with the persistent profile. "
                     "Refusing to silently downgrade to bundled Chromium or an ephemeral profile "
                     "(which increases Google WAF/reCAPTCHA risk). Ensure Google Chrome is installed "
                     f"and no other Chrome window is holding this profile, or set {ALLOW_BUNDLED_CHROMIUM_ENV}=1 "
@@ -435,7 +438,7 @@ class RecaptchaTokenProvider:
                     retriable=False,
                     charged="no",
                     next_action="fix_input",
-                    details={"profile_dir": str(profile_dir), "allow_bundled_chromium": allow_bundled},
+                    details={"allow_bundled_chromium": allow_bundled},
                 ) from last_exc
             # Do NOT call add_cookies(state_dict["cookies"]) into a persistent browser_profile:
             # overwriting Chrome's native DBSC/PSIDTS cookies with separately rotated HTTP cookies
@@ -455,12 +458,12 @@ class RecaptchaTokenProvider:
                     break
                 except Exception as exc:
                     last_exc = exc
-                    logger.debug("Browser launch failed (channel=%r): %s", ch, exc)
+                    logger.debug("Browser launch failed (channel=%r): %s", ch, type(exc).__name__)
                     self._browser = None
             if self._browser is None:
                 await self._close_unlocked()
                 raise GFlowError(
-                    f"Failed to launch system Chrome ({last_exc}). "
+                    "Failed to launch system Chrome. "
                     "Refusing to silently downgrade to bundled Chromium. "
                     f"Install Google Chrome or set {ALLOW_BUNDLED_CHROMIUM_ENV}=1 explicitly.",
                     retriable=False,
@@ -493,19 +496,17 @@ class RecaptchaTokenProvider:
         await self._page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
 
         if self._is_unauthenticated_url(self._page.url):
-            redirected_url = self._page.url
             await self._close_unlocked()
             raise AuthError(
-                f"Google browser profile session expired (redirected to {redirected_url}). "
+                "Google browser profile session expired. "
                 "Run 'gflow login' for this profile on the host machine."
             )
 
         for _ in range(30):
             if self._is_unauthenticated_url(self._page.url):
-                redirected_url = self._page.url
                 await self._close_unlocked()
                 raise AuthError(
-                    f"Google browser profile session expired (redirected to {redirected_url}). "
+                    "Google browser profile session expired. "
                     "Run 'gflow login' for this profile on the host machine."
                 )
             ready = await self._page.evaluate(
@@ -534,10 +535,9 @@ class RecaptchaTokenProvider:
             await asyncio.sleep(0.5)
 
         if not self._wiz_meta.get("at"):
-            final_url = self._page.url
             await self._close_unlocked()
             raise AuthError(
-                f"Google browser profile is not authenticated on {final_url} (missing SNlM0e). "
+                "Google browser profile is not authenticated. "
                 "Run 'gflow login' for this profile on the host machine."
             )
 
@@ -620,7 +620,7 @@ class RecaptchaTokenProvider:
                         await asyncio.sleep(1.0)
                         continue
                     err = RpcError(
-                        f"Browser reCAPTCHA context error while minting {action}: {exc}",
+                        f"Browser reCAPTCHA context error while minting {action}.",
                         error_code=ERR_UPSTREAM_ERROR,
                         retriable=True,
                     )
@@ -637,6 +637,7 @@ class RecaptchaTokenProvider:
         action: str,
         project_id: str,
         build_fn: Callable[[str | None], tuple[str, Any]],
+        *, trace: RequestTrace | None = None,
     ) -> Any:
         """Mint an Enterprise reCAPTCHA token AND execute the Boq mutation via same-page `fetch()`.
 
@@ -688,24 +689,27 @@ class RecaptchaTokenProvider:
                     # From here a lost reply can hide a successful, billable submission.
                     guarded_write(self._profile, self._guarded_event(), upload_image=action == "UPLOAD_IMAGE")
                     dispatched = True
-                    resp = await page.evaluate(
-                        """async ({ url, body }) => {
-                            const r = await fetch(url, {
-                                method: 'POST',
-                                headers: {
-                                    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-                                    'X-Same-Domain': '1',
-                                },
-                                body,
-                                credentials: 'include',
-                            });
-                            return { status: r.status, text: await r.text(), retry_after: r.headers.get("Retry-After") };
-                        }""",
-                        {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
-                    )
-                    self._schedule_idle_close()
-                    with capture_risk(self._profile):
-                        return _parse_mutation_response(rpc_id, resp)
+                    trace = trace or RequestTrace(self._profile, "browser")
+                    with trace.dispatch(rpc_id):
+                        resp = await page.evaluate(
+                            """async ({ url, body }) => {
+                                const r = await fetch(url, {
+                                    method: 'POST',
+                                    headers: {
+                                        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                                        'X-Same-Domain': '1',
+                                    },
+                                    body,
+                                    credentials: 'include',
+                                });
+                                return { status: r.status, text: await r.text(), retry_after: r.headers.get("Retry-After") };
+                            }""",
+                            {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
+                        )
+                        trace.status = resp.get("status")
+                        self._schedule_idle_close()
+                        with capture_risk(self._profile):
+                            return _parse_mutation_response(rpc_id, resp)
                 except GFlowError as exc:
                     if dispatched:
                         if exc.charged == "maybe" and exc.next_action == "retry":
@@ -735,7 +739,6 @@ class RecaptchaTokenProvider:
                             "action": action,
                             "rpc_id": sent_rpc_id,
                             "cause": type(exc).__name__,
-                            "cause_message": str(exc)[:300],
                         }
                     )
                     raise err from exc

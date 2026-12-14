@@ -18,6 +18,10 @@ from .paths import get_home_dir, validate_profile_name
 
 Row = dict[str, Any]
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS rpc_trace(
+ at REAL, call_id TEXT, transport TEXT, operation TEXT, attempt INTEGER,
+ phase TEXT, http_status INTEGER, error_code TEXT, public_code INTEGER);
+CREATE INDEX IF NOT EXISTS rpc_trace_idx ON rpc_trace(at);
 CREATE TABLE IF NOT EXISTS workflows(
  id TEXT PRIMARY KEY, started REAL, source TEXT, state TEXT, observed_start INTEGER,
  resolutions INTEGER, reused INTEGER, revision INTEGER);
@@ -88,8 +92,8 @@ def _prepare(db: sqlite3.Connection) -> None:
             raise sqlite3.OperationalError("WAL unavailable")
     db.execute("PRAGMA synchronous=NORMAL")
     db.execute("PRAGMA foreign_keys=ON")
-    if db.execute("PRAGMA user_version").fetchone()[0] < 2:
-        db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + "PRAGMA user_version=2; COMMIT;")
+    if db.execute("PRAGMA user_version").fetchone()[0] < 3:
+        db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + "PRAGMA user_version=3; COMMIT;")
 
 
 class _Writer:
@@ -157,6 +161,7 @@ class _Writer:
                     cutoff = time.time() - 90 * 86400
                     db.execute("DELETE FROM attempts WHERE started < ?", (cutoff,))
                     db.execute("DELETE FROM workflows WHERE started < ?", (cutoff,))
+                    db.execute("DELETE FROM rpc_trace WHERE at < ?", (time.time() - 7 * 86400,))
                     db.execute("DELETE FROM events WHERE at < ?", (cutoff,))
                 write(db)
             if purge:

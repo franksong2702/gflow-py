@@ -2,7 +2,7 @@
 
 1. A transient upstream failure (network error, 5xx) on the per-item detail request no longer
    aborts a poll: it counts as "not ready this round". Stop signals still propagate.
-2. An outcome-unknown submission error keeps the RPC id and the original cause text.
+2. An outcome-unknown submission error keeps the RPC id and only the cause type.
 """
 
 from __future__ import annotations
@@ -90,7 +90,8 @@ async def test_lost_response_error_keeps_rpc_id_and_cause(transport):
     assert details["rpc_id"] == "AbCdEf"
     assert details["action"] == "VIDEO_GENERATION"
     assert details["cause"] == "TimeoutError"
-    assert "socket closed" in details["cause_message"]
+    assert "cause_message" not in details
+    assert "socket closed" not in str(exc.value.to_error_payload())
 
 
 async def test_uncertain_upstream_error_gets_rpc_id(transport):
@@ -101,3 +102,20 @@ async def test_uncertain_upstream_error_gets_rpc_id(transport):
     error = exc.value.to_error_payload()["error"]
     assert error["next_action"] == "reconcile"
     assert error["details"]["rpc_id"] == "XyZ123"
+
+
+async def test_poll_uses_private_error_for_classification_only(monkeypatch):
+    failed = MediaItem("m", None, status="failed", error_message="UNUSUAL_ACTIVITY PRIVATE_CANARY")
+    with pytest.raises(RiskChallengedError) as caught:
+        await FlowClient.poll_media(_client(monkeypatch, [[failed]], AsyncMock()), ["m"])
+    assert "PRIVATE_CANARY" not in str(caught.value.to_error_payload())
+    assert caught.value.details["failed_media_ids"] == ["m"]
+
+
+async def test_browser_preparation_does_not_echo_exception(transport):
+    provider, _ = transport
+    provider._mint_unlocked.side_effect = TimeoutError("PRIVATE_CANARY")
+    with pytest.raises(GFlowError) as caught:
+        await provider.get_token("IMAGE_GENERATION")
+    assert "PRIVATE_CANARY" not in str(caught.value.to_error_payload())
+    assert caught.value.details["cause"] == "TimeoutError"

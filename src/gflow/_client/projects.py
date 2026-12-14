@@ -82,7 +82,7 @@ class _ProjectsMixin(ClientBase):
         raw = await self._rpc.call(RPC_CREATE_PROJECT, req)
         proj = parse_project(raw)
         if not proj:
-            raise GenerationError(f"Unexpected create_project response: {raw}")
+            raise GenerationError("Unexpected create_project response.")
         return proj
 
     async def rename_project(self, project_id: str, new_title: str) -> Project:

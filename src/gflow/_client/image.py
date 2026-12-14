@@ -90,7 +90,7 @@ class _ImageMixin(ClientBase):
         )
         items = parse_poll_image_status_resp(raw, project_id=pid) if async_mode else parse_generation_response(raw)
         if not items:
-            raise GenerationError(f"Image generation returned no items: {raw}")
+            raise GenerationError("Image generation returned no items.")
 
         if not wait:
             return items

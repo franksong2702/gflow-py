@@ -13,8 +13,10 @@ from typing import Any
 
 import httpx
 
+from ._frames import frames
 from ._mcp_pause import capture_risk, check_profile
 from ._session_policy import auto_recover_enabled
+from ._request_trace import RequestTrace
 from ._stats import event
 from .exceptions import (
     ERR_INVALID_INPUT,
@@ -217,12 +219,12 @@ def _extract_boq_error_signals(detail: Any) -> tuple[int | None, str | None, str
 
     def _walk(node: Any) -> None:
         nonlocal pub_code, pub_name, reason
-        if not isinstance(node, list):
+        if pub_code in _RISK_CHALLENGED_PUBLIC_CODES or not isinstance(node, list):
             return
         if len(node) >= 2 and isinstance(node[0], str):
             type_url = node[0]
             val = node[1]
-            if "PublicAitkError" in type_url:
+            if type_url.rsplit("/", 1)[-1].rsplit(".", 1)[-1] == "PublicAitkError":
                 if isinstance(val, list) and val and isinstance(val[0], int):
                     pub_code = val[0]
                     pub_name = PUBLIC_ERROR_CODE_MAP.get(pub_code, f"PUBLIC_ERROR_{pub_code}")
@@ -236,7 +238,7 @@ def _extract_boq_error_signals(detail: Any) -> tuple[int | None, str | None, str
                             pub_name = PUBLIC_ERROR_CODE_MAP.get(decoded, f"PUBLIC_ERROR_{decoded}")
                     except Exception:
                         pass
-            elif "google.rpc.ErrorInfo" in type_url:
+            elif type_url.rsplit("/", 1)[-1] == "google.rpc.ErrorInfo":
                 if isinstance(val, list) and val and isinstance(val[0], str):
                     reason = val[0]
                 elif isinstance(val, str) and val:
@@ -248,6 +250,14 @@ def _extract_boq_error_signals(detail: Any) -> tuple[int | None, str | None, str
                             reason = decoded_str
                     except Exception:
                         pass
+            # Both error encodings are authoritative. Latch the first risk
+            # signal even when later entries describe ordinary failures.
+            if pub_code in _RISK_CHALLENGED_PUBLIC_CODES:
+                return
+            named = _PUBLIC_ERROR_NAME_TO_CODE.get(reason) if reason else None
+            if named in _RISK_CHALLENGED_PUBLIC_CODES:
+                pub_code, pub_name = named, reason
+                return
         for child in node:
             if isinstance(child, list):
                 _walk(child)
@@ -268,38 +278,33 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     if pub_name is not None:
         base_details["public_error"] = pub_name
         base_details["public_error_code"] = pub_code
-    if err_reason:
+    if err_reason in _PUBLIC_ERROR_NAME_TO_CODE:
         base_details["error_reason"] = err_reason
 
-    parts = [str(detail)]
-    if pub_name:
-        parts.insert(0, pub_name)
-    if err_reason and err_reason not in parts[0]:
-        parts.insert(0, err_reason)
-    text = " | ".join(parts)
-    low = text.lower()
+    # Upstream text is for local classification only, never for error payloads.
+    low = " | ".join((pub_name or "", err_reason or "", str(detail))).lower()
 
     # 1. Decode explicit Google Flow `PublicAitkError` (`_.pta`) first (authoritative when present)
     if pub_code is not None:
         if pub_code in _RISK_CHALLENGED_PUBLIC_CODES:
             return RiskChallengedError(
                 f"Google Flow blocked automated request due to unusual activity or risk policy ({rpc_id}, {pub_name}). "
-                f"Stop automated retries and verify or cool down the session in a normal browser: {detail}",
+                "Stop automated retries and review the session manually.",
                 details=base_details,
             )
         if pub_code in _QUOTA_PUBLIC_CODES:
             return QuotaExceededError(
-                f"Google Flow quota or AI credits exhausted ({rpc_id}, {pub_name}): {detail}",
+                f"Google Flow quota or AI credits exhausted ({rpc_id}, {pub_name}).",
                 details=base_details,
             )
         if pub_code in _RATE_LIMIT_PUBLIC_CODES:
             return RateLimitedError(
-                f"Google Flow rate or concurrency limit reached ({rpc_id}, {pub_name}): {detail}",
+                f"Google Flow rate or concurrency limit reached ({rpc_id}, {pub_name}).",
                 details=base_details,
             )
         if pub_code in _INVALID_INPUT_PUBLIC_CODES:
             return ValidationError(
-                f"Invalid input or policy-rejected request on {rpc_id} ({pub_name}): {detail}",
+                f"Invalid input or policy-rejected request on {rpc_id} ({pub_name}).",
                 error_code=ERR_INVALID_INPUT,
                 retriable=False,
                 details=base_details,
@@ -311,17 +316,17 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     if code == 16 or "unauthenticated" in low:
         return AuthError(
             f"AUTH_EXPIRED: Google Flow rejected session credentials on RPC {rpc_id} (code=16). "
-            "Run 'gflow login' on the server (M15).",
+            "Run 'gflow login' on the server.",
             details=base_details,
         )
     if code == 5 or "not_found" in low or "not found" in low:
         return NotFoundError(
-            f"Requested Google Flow resource not found ({rpc_id}): {text}",
+            f"Requested Google Flow resource not found ({rpc_id}).",
             details=base_details,
         )
     if any(k in low for k in ("unusual_activity", "user_banned")):
         return RiskChallengedError(
-            f"Google Flow blocked automated request due to unusual activity or risk policy ({rpc_id}): {text}",
+            f"Google Flow blocked automated request due to unusual activity or risk policy ({rpc_id}).",
             details=base_details,
         )
     if code == 8:
@@ -337,16 +342,16 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
             )
         ):
             return RateLimitedError(
-                f"Google Flow rate/concurrency limit reached ({rpc_id}): {text}",
+                f"Google Flow rate/concurrency limit reached ({rpc_id}).",
                 details=base_details,
             )
         if any(k in low for k in ("credit", "quota", "balance", "insufficient", "paygate", "billing")):
             return QuotaExceededError(
-                f"Insufficient Google Flow AI credits or quota exhausted ({rpc_id}): {text}",
+                f"Insufficient Google Flow AI credits or quota exhausted ({rpc_id}).",
                 details=base_details,
             )
         return QuotaExceededError(
-            f"Google Flow quota or credit limit reached ({rpc_id}, code=8): {text}",
+            f"Google Flow quota or credit limit reached ({rpc_id}, code=8).",
             details=base_details,
         )
     if any(
@@ -359,12 +364,12 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
         )
     ):
         return RateLimitedError(
-            f"Google Flow rate/concurrency limit reached ({rpc_id}): {text}",
+            f"Google Flow rate/concurrency limit reached ({rpc_id}).",
             details=base_details,
         )
     if any(k in low for k in ("insufficient credit", "not enough credit", "out of credits", "quota")):
         return QuotaExceededError(
-            f"Google Flow credits or quota exhausted ({rpc_id}): {text}",
+            f"Google Flow credits or quota exhausted ({rpc_id}).",
             details=base_details,
         )
     if code == 3 or any(
@@ -384,13 +389,13 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
         )
     ):
         return ValidationError(
-            f"Invalid input or policy-rejected prompt on {rpc_id}: {text}",
+            f"Invalid input or policy-rejected prompt on {rpc_id}.",
             error_code=ERR_INVALID_INPUT,
             retriable=False,
             details=base_details,
         )
     err = RpcError(
-        f"Google Flow RPC {rpc_id} returned error: {text}",
+        f"Google Flow RPC {rpc_id} returned error.",
         rpc_id=rpc_id,
         code=code,
         error_code=ERR_UPSTREAM_ERROR,
@@ -398,6 +403,22 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     )
     err.details.update(base_details)
     return err
+
+
+def checked_frame(rpc_id: str, body: str) -> list[Any] | None:
+    """Return the first matching frame unless any matching frame explicitly stops the RPC."""
+    first = None
+    for frame in frames(rpc_id, body):
+        if first is None:
+            first = frame
+        if frame[2] is not None or len(frame) < 6 or not isinstance(frame[5], list):
+            continue
+        detail = frame[5]
+        public, _, _ = _extract_boq_error_signals(detail)
+        if public in _RISK_CHALLENGED_PUBLIC_CODES:
+            code = detail[0] if detail and isinstance(detail[0], int) else None
+            raise _classify_rpc_error(rpc_id, code, detail)
+    return first
 
 
 class FlowHttpRpc:
@@ -461,7 +482,7 @@ class FlowHttpRpc:
             resp = await self._client.get(f"{FLOW_BASE_URL}/?pli=1")
         except httpx.HTTPError as exc:
             raise RpcError(
-                f"Network error connecting to Google Flow: {exc}",
+                "Network error connecting to Google Flow.",
                 error_code=ERR_UPSTREAM_ERROR,
                 retriable=True,
             ) from exc
@@ -513,6 +534,7 @@ class FlowHttpRpc:
         *,
         source_path: str = "/",
         retry_on_xsrf: bool = True,
+        _trace: RequestTrace | None = None,
     ) -> Any:
         wiz = await self.bootstrap()
         self._req_counter += 100000
@@ -536,8 +558,30 @@ class FlowHttpRpc:
             "f.req": f_req,
             "at": wiz.xsrf_token,
         }
+        trace = _trace or RequestTrace(self._profile, "httpx")
         try:
-            resp = await self._client.post(
+            with trace.dispatch(rpc_id), capture_risk(self._profile):
+                resp = await self._post_batch(rpc_id, params, data)
+                trace.status = resp.status_code
+                return self._parse_http(rpc_id, resp)
+        except AuthError:
+            if trace.status is None or not retry_on_xsrf or not auto_recover_enabled():
+                raise
+            if trace.status in (401, 403):
+                trace.recovering()
+                await self.bootstrap(force=True)
+            elif self._on_auth_expired is not None:
+                trace.recovering()
+                recovered_jar = await self._on_auth_expired()
+                await self.replace_cookies(recovered_jar)
+                await self.bootstrap(force=True, _allow_recover=False)
+            else:
+                raise
+            return await self.call(rpc_id, payload, source_path=source_path, retry_on_xsrf=False, _trace=trace)
+
+    async def _post_batch(self, rpc_id: str, params: dict[str, str], data: dict[str, str]) -> httpx.Response:
+        try:
+            return await self._client.post(
                 f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}",
                 params=params,
                 data=data,
@@ -545,20 +589,15 @@ class FlowHttpRpc:
             )
         except httpx.HTTPError as exc:
             raise RpcError(
-                f"Network error calling Google Flow RPC {rpc_id}: {exc}",
+                f"Network error calling Google Flow RPC {rpc_id}.",
                 rpc_id=rpc_id,
                 error_code=ERR_UPSTREAM_ERROR,
                 retriable=True,
             ) from exc
 
-        if resp.status_code in (401, 403) and retry_on_xsrf and auto_recover_enabled():
-            await self.bootstrap(force=True)
-            return await self.call(
-                rpc_id,
-                payload,
-                source_path=source_path,
-                retry_on_xsrf=False,
-            )
+    def _parse_http(self, rpc_id: str, resp: httpx.Response) -> Any:
+        if resp.status_code >= 400:
+            checked_frame(rpc_id, resp.text)
         if resp.status_code in (401, 403):
             raise AuthError(
                 f"AUTH_EXPIRED: Google Flow rejected session credentials (HTTP {resp.status_code}). Run 'gflow login'."
@@ -569,27 +608,13 @@ class FlowHttpRpc:
             raise NotFoundError(f"Google Flow endpoint/resource not found for {rpc_id} (HTTP 404).")
         if resp.status_code >= 400:
             raise RpcError(
-                f"Google Flow RPC {rpc_id} failed with HTTP {resp.status_code}: {resp.text[:300]}",
+                f"Google Flow RPC {rpc_id} failed with HTTP {resp.status_code}.",
                 rpc_id=rpc_id,
                 code=resp.status_code,
                 error_code=ERR_INVALID_INPUT if resp.status_code == 400 else ERR_UPSTREAM_ERROR,
                 retriable=resp.status_code >= 500,
             )
-        try:
-            with capture_risk(self._profile):
-                return self._parse_batchexecute(rpc_id, resp.text)
-        except AuthError:
-            if retry_on_xsrf and auto_recover_enabled() and self._on_auth_expired is not None:
-                recovered_jar = await self._on_auth_expired()
-                await self.replace_cookies(recovered_jar)
-                await self.bootstrap(force=True, _allow_recover=False)
-                return await self.call(
-                    rpc_id,
-                    payload,
-                    source_path=source_path,
-                    retry_on_xsrf=False,
-                )
-            raise
+        return self._parse_batchexecute(rpc_id, resp.text)
 
     async def upload_video_scotty(
         self,
@@ -634,7 +659,7 @@ class FlowHttpRpc:
             )
         except httpx.HTTPError as exc:
             raise RpcError(
-                f"Network error starting Google Flow Scotty video upload: {exc}",
+                "Network error starting Google Flow Scotty video upload.",
                 rpc_id="SCOTTY_VIDEO_UPLOAD",
                 error_code=ERR_UPSTREAM_ERROR,
                 retriable=True,
@@ -658,16 +683,16 @@ class FlowHttpRpc:
         if r_start.status_code == 429:
             raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
         if r_start.status_code == 404:
-            raise NotFoundError(f"Google Flow project or video upload endpoint not found (HTTP 404): {project_id}")
+            raise NotFoundError("Google Flow project or video upload endpoint not found (HTTP 404).")
         if r_start.status_code in (400, 413, 415):
             raise ValidationError(
-                f"Google Flow rejected video upload metadata (HTTP {r_start.status_code}): {r_start.text[:300]}",
+                f"Google Flow rejected video upload metadata (HTTP {r_start.status_code}).",
                 error_code=ERR_INVALID_INPUT,
                 retriable=False,
             )
         if r_start.status_code >= 400:
             raise RpcError(
-                f"Google Flow Scotty video upload start failed (HTTP {r_start.status_code}): {r_start.text[:300]}",
+                f"Google Flow Scotty video upload start failed (HTTP {r_start.status_code}).",
                 rpc_id="SCOTTY_VIDEO_UPLOAD",
                 code=r_start.status_code,
                 error_code=ERR_UPSTREAM_ERROR,
@@ -680,7 +705,7 @@ class FlowHttpRpc:
                 parsed = r_start.json()
             except ValueError as exc:
                 raise RpcError(
-                    f"Malformed JSON from Scotty video upload: {r_start.text[:300]}",
+                    "Malformed JSON from Scotty video upload.",
                     rpc_id="SCOTTY_VIDEO_UPLOAD",
                 ) from exc
             if isinstance(parsed, dict):
@@ -690,7 +715,7 @@ class FlowHttpRpc:
         upload_url = r_start.headers.get("x-goog-upload-url")
         if not upload_url or upload_status != "active":
             raise RpcError(
-                f"Scotty video upload start did not return an active upload URL (status={upload_status!r}).",
+                "Scotty video upload start did not return an active upload URL.",
                 rpc_id="SCOTTY_VIDEO_UPLOAD",
                 error_code=ERR_UPSTREAM_ERROR,
                 retriable=True,
@@ -726,7 +751,7 @@ class FlowHttpRpc:
                 )
             except httpx.HTTPError as exc:
                 raise RpcError(
-                    f"Network error transferring video bytes to Google Flow Scotty: {exc}",
+                    "Network error transferring video bytes to Google Flow Scotty.",
                     rpc_id="SCOTTY_VIDEO_UPLOAD",
                     error_code=ERR_UPSTREAM_ERROR,
                     retriable=True,
@@ -740,13 +765,13 @@ class FlowHttpRpc:
                 raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
             if resp.status_code in (400, 413, 415):
                 raise ValidationError(
-                    f"Google Flow rejected uploaded video (HTTP {resp.status_code}): {resp.text[:300]}",
+                    f"Google Flow rejected uploaded video (HTTP {resp.status_code}).",
                     error_code=ERR_INVALID_INPUT,
                     retriable=False,
                 )
             if resp.status_code >= 400:
                 raise RpcError(
-                    f"Google Flow Scotty video upload failed (HTTP {resp.status_code}): {resp.text[:300]}",
+                    f"Google Flow Scotty video upload failed (HTTP {resp.status_code}).",
                     rpc_id="SCOTTY_VIDEO_UPLOAD",
                     code=resp.status_code,
                     error_code=ERR_UPSTREAM_ERROR,
@@ -758,7 +783,7 @@ class FlowHttpRpc:
                 break
             if chunk_status != "active":
                 raise RpcError(
-                    f"Unexpected Scotty upload status {chunk_status!r} at offset {offset}/{total}.",
+                    "Unexpected Scotty upload status during transfer.",
                     rpc_id="SCOTTY_VIDEO_UPLOAD",
                     error_code=ERR_UPSTREAM_ERROR,
                     retriable=True,
@@ -770,7 +795,7 @@ class FlowHttpRpc:
             data = resp.json()
         except ValueError as exc:
             raise RpcError(
-                f"Malformed JSON response from Scotty video upload: {resp.text[:300]}",
+                "Malformed JSON response from Scotty video upload.",
                 rpc_id="SCOTTY_VIDEO_UPLOAD",
             ) from exc
         if not isinstance(data, dict):
@@ -784,7 +809,7 @@ class FlowHttpRpc:
         try:
             resp = await self._client.get(url)
             if resp.status_code == 404:
-                raise NotFoundError(f"Media URL returned HTTP 404: {url[:120]}")
+                raise NotFoundError("Media URL returned HTTP 404.")
             if resp.status_code == 429:
                 raise RateLimitedError("Rate-limited while downloading media bytes from Google.")
             resp.raise_for_status()
@@ -793,44 +818,21 @@ class FlowHttpRpc:
             raise
         except httpx.HTTPError as exc:
             raise RpcError(
-                f"Failed downloading media asset from Google Flow: {exc}",
+                "Failed downloading media asset from Google Flow.",
                 error_code=ERR_UPSTREAM_ERROR,
                 retriable=True,
             ) from exc
 
     @staticmethod
     def _parse_batchexecute(rpc_id: str, body: str) -> Any:
-        text = body.lstrip()
-        if text.startswith(")]}'"):
-            text = text[4:].lstrip()
-
-        for line in text.splitlines():
-            stripped = line.strip()
-            if not stripped.startswith("["):
-                continue
-            try:
-                envelope = json.loads(stripped)
-            except ValueError:
-                continue
-            if not isinstance(envelope, list):
-                continue
-            for frame in envelope:
-                if not isinstance(frame, list) or len(frame) < 3:
-                    continue
-                if frame[0] == "wrb.fr" and frame[1] == rpc_id:
-                    payload_str = frame[2]
-                    if payload_str is None:
-                        err_detail = frame[5] if len(frame) > 5 else frame
-                        code = None
-                        if (
-                            isinstance(err_detail, list)
-                            and err_detail
-                            and isinstance(err_detail[0], int)
-                        ):
-                            code = err_detail[0]
-                        raise _classify_rpc_error(rpc_id, code, err_detail)
-                    return json.loads(payload_str)
+        frame = checked_frame(rpc_id, body)
+        if frame is not None:
+            if frame[2] is not None:
+                return json.loads(frame[2])
+            detail = frame[5] if len(frame) > 5 else frame
+            code = detail[0] if isinstance(detail, list) and detail and isinstance(detail[0], int) else None
+            raise _classify_rpc_error(rpc_id, code, detail)
         raise RpcError(
-            f"Malformed batchexecute response for {rpc_id}: {body[:300]}",
+            f"Malformed batchexecute response for {rpc_id}.",
             rpc_id=rpc_id,
         )
