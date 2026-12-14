@@ -174,3 +174,12 @@ async def test_upscale_zero_scalar_does_not_verify_overage(client, target, key):
         await client.upsample_video(PID, "clip", target=target, aspect_ratio="16:9", max_credits=50)
     assert error.value.details["reason"] == "price_unknown"
     client._call_guarded.assert_not_called()
+
+
+@pytest.mark.parametrize("size", ["360p", "1080p", "4k"])
+async def test_incompatible_delivery_stops_before_upload(client, size):
+    client._rpc.videos = [family(OMNI)]
+    with pytest.raises(ValidationError):
+        await client.generate_video(PID, "x", resolution=size, start_frame="frame.png")
+    client._ensure_media_id.assert_not_called()
+    client._call_guarded.assert_not_called()

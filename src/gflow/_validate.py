@@ -65,19 +65,61 @@ def check_long_omni(paid: bool, model_key: str) -> None:
         )
 
 
+class VideoShapeError(ValidationError):
+    """Invalid for a new dispatch, but does not invalidate stored jobs."""
+
+
+_OMNI_MODES = {"TEXT": "t2v", "START_FRAME": "i2v", "START_END_FRAMES": "i2v_fl",
+               "REFERENCES": "r2v", "EXTEND_VIDEO": "extend", "EDIT_VIDEO": "edit"}
+
+
+def _check_delivery(key: str, resolution: str, mode: str, portrait: bool | None) -> None:
+    size = resolution.strip().lower()
+    low = key.lower()
+    if size in {"1080p", "4k"}:
+        raise VideoShapeError("Generate at a native resolution first. Request a separate, potentially paid upscale.")
+    if size == "360p" and not low.startswith("macaron_cookie_"):
+        raise VideoShapeError("Only Omni has verified 360p generation keys.")
+    if ("_360p" in low) != (size == "360p"):
+        raise VideoShapeError("360p requires a matching 360p model key. Check the catalog or choose 720p.")
+    if "upsampler" in low:
+        raise VideoShapeError("Upscale keys cannot generate or edit video.")
+    if portrait is not None and ("_portrait" in low and not portrait or "_landscape" in low and portrait):
+        raise VideoShapeError("Model orientation conflicts with the requested aspect ratio.")
+    if mode == "EDIT_VIDEO" and low.startswith("macaron_cookie_") and not low.startswith("macaron_cookie_edit"):
+        raise VideoShapeError("An edit requires an edit key.")
+
+
+def _check_veo_shape(low: str, mode: str, seconds: int) -> None:
+    encoded = re.search(r"_(\d+)s(?:_|$)", low)
+    if encoded and int(encoded[1]) != seconds:
+        raise VideoShapeError("Veo key conflicts with the requested duration.")
+    if seconds != 8:
+        raise VideoShapeError("Veo 3.1 keys require 8s.")
+    expected = {"t2v": "TEXT", "i2v": "START_FRAME", "r2v": "REFERENCES",
+                "extend": "EXTEND_VIDEO", "interpolation": "START_END_FRAMES"}.get(low.split("_")[3])
+    if low.endswith("_fl"):
+        expected = "START_END_FRAMES"
+    if expected != mode or (mode == "EXTEND_VIDEO" and "lite" in low):
+        raise VideoShapeError(f"Veo key does not match {mode}.")
+
+
 def _requires_paid(model_key: str, duration: int, mode: str) -> bool:
-    # A raw model key can encode a longer clip than the caller's duration.
-    if not model_key.lower().startswith("macaron_cookie_"):
+    low = model_key.lower()
+    if low.startswith("veo_3_1_"):
+        _check_veo_shape(low, mode, duration)
         return False
-    match = re.match(r"macaron_cookie_(t2v|i2v_fl|i2v|r2v|extend)_(\d+)s", model_key.lower())
+    if not low.startswith("macaron_cookie_"):
+        raise VideoShapeError("Unverified video key. Choose a supported alias for this operation.")
     if type(duration) is not int or duration < 3:
         raise ValidationError("Omni duration must be an integer of at least 3 seconds.")
-    seconds = max(duration, int(match[2])) if match else duration
-    short_only = mode in {"START_END_FRAMES", "EXTEND_VIDEO"} or (match and match[1] in {"i2v_fl", "extend"})
-    limit = 10 if short_only else 15
-    if seconds > limit:
+    match = re.fullmatch(r"macaron_cookie_(t2v|i2v_fl|i2v|r2v|extend)_(\d+)s(?:_360p|_portrait|_landscape)*", low)
+    if not match or match[1] != _OMNI_MODES[mode] or int(match[2]) != duration:
+        raise VideoShapeError(f"Omni key does not match {mode} at {duration}s.")
+    limit = 10 if mode in {"START_END_FRAMES", "EXTEND_VIDEO"} else 15
+    if duration > limit:
         raise ValidationError(f"Omni {mode} supports at most {limit}s.")
-    return seconds > 10
+    return duration > 10
 
 
 def check_count(count: object, *, what: str = "Video generation") -> int:
@@ -124,7 +166,9 @@ def check_video_request(
         resolution=resolution,
         extra_valid_keys=set(valid_keys) if valid_keys is not None else None,
     )
-    return VideoPlan(mode, model_key, is_portrait, _requires_paid(model_key, duration_seconds, mode))
+    paid = _requires_paid(model_key, duration_seconds, mode)
+    _check_delivery(model_key, resolution, mode, is_portrait)
+    return VideoPlan(mode, model_key, is_portrait, paid)
 
 
 def check_edit_window(start_time_seconds: float | None, end_time_seconds: float | None) -> None:
@@ -179,6 +223,9 @@ def check_edit_request(
         service_tier=service_tier,
         extra_valid_keys=set(valid_keys) if valid_keys is not None else None,
     )
+    _check_delivery(model_key, resolution, "EDIT_VIDEO", resolve_video_aspect(aspect_ratio)[1] if aspect_ratio else None)
+    if model_key.lower().startswith("veo_"):
+        raise VideoShapeError("Veo keys cannot edit video.")
     return model_key
 
 

@@ -11,6 +11,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Changed
 
+- #151: Generate at native video sizes only. Request higher resolutions via a separate upscale. Reject unverified or conflicting raw generation keys and disclose aliases sharing a key in comparisons.
+
 - #150: Video edits and video upscales no longer treat an unverified catalog scalar as a clip total. Capped submissions and stale edit quotes stop before mutation. Uncapped calls remain available.
 
 ## [0.10.0] - 2026-12-14

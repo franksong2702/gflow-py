@@ -295,7 +295,7 @@ def cmd_generate_image(
 @click.option("-P", "--project", default=None, help="Project ID (default: active project).")
 @click.option("--model", default=defaults.VIDEO, show_default=True, help="Model: fast, quality, lite, omni (Omni 1.2 Flash), or raw key.")
 @click.option("--aspect", default="16:9", show_default=True, help="Aspect ratio: 16:9, 9:16, 1:1.")
-@click.option("--resolution", default="720p", show_default=True, help="Resolution: 720p, 1080p, 4k, 360p.")
+@click.option("--resolution", default="720p", show_default=True, help="Use 720p or Omni 360p. Higher resolutions require a separate upscale.")
 @click.option("--duration", default=None, type=int, help="Omni defaults to 4s (10s free, up to 15s paid). Veo defaults to 8s.")
 @click.option("-n", "--count", default=1, show_default=True, type=int, help="Number of videos (1..4).")
 @click.option("--start-frame", default=None, help="First-frame image media_id or local file path.")

@@ -68,6 +68,17 @@ def _check_render_steps(steps: list[Any]) -> dict[int, ValidationError]:
                 blocked[index] = exc
             except ValidationError as exc:
                 raise ValidationError(f"Step #{index}: {exc}") from exc
+    return {**blocked, **_video_shape_errors(steps)}
+
+
+def _video_shape_errors(steps: list[Any]) -> dict[int, ValidationError]:
+    blocked: dict[int, ValidationError] = {}
+    if not steps:
+        return blocked
+    for row in preflight_steps(steps, check_local_files=False)["steps"]:
+        for error in row["errors"]:
+            if error.get("reason") == "video_shape":
+                blocked[row["index"]] = ValidationError(error["message"])
     return blocked
 
 

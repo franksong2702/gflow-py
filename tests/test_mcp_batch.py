@@ -843,3 +843,24 @@ async def test_retired_tail_does_not_block_recovery_of_prior_job(batch, monkeypa
     assert json.loads(str(error.value))["error"]["charged"] == "no"
     client.generate_image.assert_awaited_once()
     client.generate_video.assert_awaited_once()
+
+
+async def test_legacy_high_resolution_job_can_finish_but_not_repeat(batch, monkeypatch):
+    from gflow import _validate
+    client, steps = batch
+    steps[1]["resolution"] = "1080p"
+    call = endpoint(client)
+    with monkeypatch.context() as historical:
+        historical.setattr(_validate, "_check_delivery", lambda *args: None)
+        await call("submit", steps)
+        client.poll_media.side_effect = [
+            [MediaItem("b", "proj", status="running")],
+            [MediaItem("b", "proj", image_url="ready")],
+        ]
+        assert (await call("resume", steps))["status"] == "running"
+    assert (await call("resume", steps))["current_step"] == "third"
+    client.generate_video.assert_awaited_once()
+    steps[1]["prompt"] = "different"
+    with pytest.raises(ToolError, match="incompatible"):
+        await call("resume", steps)
+    client.generate_video.assert_awaited_once()

@@ -351,6 +351,11 @@ frame support and excludes ingredients. This client cannot submit either Lite
 request at that duration. Each option reports the requested mode, documented
 limits, and validation errors separately.
 
+Use 720p for Veo and 720p or a matching 360p key for Omni. Request
+1080p or 4K separately via video upscale. Use a supported alias when a raw
+video generation key has no verified mode and duration. Model comparisons disclose
+`same_key_as` when aliases resolve to the same underlying request.
+
 Video edits and video upscales have duration-dependent tariffs. The catalog
 scalar alone cannot verify the billing unit, applicable span or overage.
 These operations have no confirmed quote and stop under a credit cap, even
