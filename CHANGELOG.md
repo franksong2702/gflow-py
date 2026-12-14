@@ -9,6 +9,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Experimental `gflow web-quote` reads the Chinese Flow composer’s displayed credit estimate for a portrait still or Omni frame clip. It never submits. Requires existing project images and a signed-in Chrome profile.
 - Offline web experiment now exercises Nano Banana 3 reference stills and portrait Omni start-only and start/end clips through local browser controls. No live routing change.
 
 - Batch image and video steps can pin an online preflight quote with `expected_quote`. File plans check pinned shots before new uploads and resolve relative upload paths from the manifest directory. Use absolute paths for older plans that relied on a different working directory.

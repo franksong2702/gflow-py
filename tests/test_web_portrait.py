@@ -74,7 +74,7 @@ async def test_portrait_session(tmp_path, monkeypatch):
                 await tab.set_content(html)
                 await tab.evaluate("args => { assets(args[0]); window.output=args[1] }",
                                    [[END, START, MID] if seconds else [END, START], artifact])
-                price = seconds * 3
+                price = {0: 0, 3: 9, 5: 15, 6: 18, 10: 30, 12: 42, 13: 48}[seconds]
                 state = await advance(tab, store, step, price)
                 assert state["status"] == "running"
                 assert state["budget"]["estimated_committed"] == price
@@ -126,7 +126,7 @@ async def test_portrait_session(tmp_path, monkeypatch):
             await tab.evaluate("""args => {
                 assets(args[0]); window.output=args[1];
                 document.querySelector('#send').addEventListener('click', () => {
-                    document.body.insertAdjacentHTML('beforeend', '<p role="alert">暂停</p>');
+                    document.body.insertAdjacentHTML('beforeend', '<p role="alert">RISK_CHALLENGED</p>');
                 });
             }""", [[START, END], artifact])
             with pytest.raises(RiskChallengedError):

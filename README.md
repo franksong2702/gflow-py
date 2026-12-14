@@ -626,3 +626,29 @@ pytest -q
 ```
 
 CI also runs a shrink-only size/complexity gate (`scripts/ci/check_size.py`): files under `src/` may not exceed 800 lines and functions may not exceed McCabe complexity 10, except for the legacy entries in `scripts/ci/size_baseline.json`, which may shrink but never grow. After splitting or simplifying something, run `python scripts/ci/check_size.py --update` to lock in the improvement.
+
+### Experimental web quote (Chinese Flow interface)
+
+Run one command per shot with the exact names of existing project images.
+This opens the selected gflow profile in headed Chrome, changes composer selections,
+reads the displayed total, clears its temporary image selections if the composer
+still matches, then closes its own browser. It never enters a prompt, uploads
+media or clicks Generate. Flow may remember settings or a partial selection after
+an interruption. Use an empty
+composer with Flow Agent off, the requested model already selected, and portrait
+image framing. A paused or busy profile must stay stopped.
+
+```sh
+gflow --json web-quote "$PROJECT" --asset first.png --asset second.png
+gflow --json web-quote "$PROJECT" --duration 13 --asset first.png
+gflow --json web-quote "$PROJECT" --duration 10 --asset first.png --asset last.png
+```
+
+The first command checks Nano Banana 3 at 2K, medium thinking. Video commands
+check Omni 1.2 Flash at 720p. All use 9:16 and one output. Read
+`estimated_credits` from `source=flow_web`. Treat zero as a valid price.
+Stop on an error or a disagreement with the approved estimate. Never substitute
+a per-second price or treat this as an SDK quote ID. The check samples visible
+prices and cannot guarantee final billing. Thumbnail and label matches do not
+prove media UUIDs. Web submission, receipt binding and downloads remain local
+fixture tests. Existing CLI and MCP generation routes are unchanged.
