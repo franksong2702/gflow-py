@@ -384,7 +384,7 @@ class _FakeGuardedRpc:
                 ["macaron_cookie_extend_10s"],
                 ["macaron_cookie_extend_10s_360p"],
             ]
-            return [[None, None, None, None, [["Omni 1.2 Flash", usages, None, "macaron_cookie"]]]]
+            return [[None, None, None, None, [["Omni 1.2 Flash", usages, True, "macaron_cookie"]]]]
         if rpc_id == "as29s":
             mid = payload[0]
             return [
@@ -433,6 +433,8 @@ async def test_client_extend_duration_and_edit_video_local_upload(tmp_path: Path
 
     pid = "11111111-2222-3333-4444-555555555555"
 
+    client._cached_service_tier = 1
+    client._cached_paygate_tier = 2
     # 1. extend_video passes duration_seconds=10 -> macaron_cookie_extend_10s
     await client.extend_video(pid, "vid-base", "camera cranes upward", model="omni", duration_seconds=10, wait=False)
     action_ext, rpc_ext, payload_ext = captured_guarded[-1]

@@ -40,6 +40,7 @@ def describe(alias: str, row: StepReport, step: Mapping[str, Any]) -> dict[str, 
         reference_count=n, base_image=bool(step.get("base_image")), count=row.count,
         documented=doc, catalog_status=row.catalog_status, cost_basis=row.cost_basis,
         credits_per_output=unit, estimated_credits=row.estimated_credits,
+        extension_eligibility=row.extension_eligibility,
         requires_paid_plan=row.requires_paid_plan, compatible=row.ok, quotable=row.quote_id is not None,
         errors=row.errors, warnings=row.warnings,
     )

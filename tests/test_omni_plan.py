@@ -208,3 +208,62 @@ def test_verified_edit_prefers_standard_but_never_exceeds_entry_limit():
     assert report["ok"] and report["steps"][0]["model_key"] == "macaron_cookie_edit"
     keys["video"].remove("macaron_cookie_edit")
     assert not preflight_steps([step], service_tier=1, paygate_tier=2, valid_keys=keys)["ok"]
+
+
+def extend(seconds=5, **kwargs):
+    return dict(op="extend_video", video_media_id="clip", step_id="e", prompt="go",
+                duration=seconds, **kwargs)
+
+
+@pytest.mark.parametrize("service,paygate,flags,status", [
+    (1, 2, [True], "confirmed"), (1, 1, [True], "unknown"), (None, None, [True], "unknown"),
+    (0, 0, [True], "unknown"), (True, 2, [True], "unknown"), (1, 2, [None], "unknown"),
+    (1, 2, [False], "ineligible"), (1, 2, [], "ineligible"), (1, 2, [True, False], "unknown"),
+])
+def test_extend_checks_subscription_independently(service, paygate, flags, status):
+    from dataclasses import replace
+    models = [replace(variant("macaron_cookie_extend_5s"), enabled=flag) for flag in flags]
+    report = preflight_steps([extend()], models=models, service_tier=service, paygate_tier=paygate,
+                             max_credits=9, compare_models=True)
+    row = report["steps"][0]
+    assert report["budget"]["status"] == ("within_budget" if status == "confirmed" else "unverifiable")
+    assert row["requires_paid_plan"] and row["extension_eligibility"] == status
+    assert report["ok"] == bool(row["quote_id"]) == (status == "confirmed")
+    omni = next(o for o in row["options"] if o["model"] == "omni")
+    assert omni["extension_eligibility"] == status
+    assert omni["price_rank"] == (1 if status == "confirmed" else None)
+
+
+@pytest.mark.parametrize("aspect", ["9:16", "16:9"])
+@pytest.mark.parametrize("seconds,refs,ok", [(3, 0, True), (10, 3, True), (11, 3, False), (3, 4, False)])
+def test_extend_offline_conditional(aspect, seconds, refs, ok):
+    row = preflight_steps([extend(seconds, aspect=aspect, refs=["img"] * refs)])["steps"][0]
+    assert row["ok"] == ok and not row["quote_id"]
+    if ok:
+        assert row["extension_eligibility"] == "unknown" and "subscription" in row["warnings"][0]
+
+
+async def test_unverified_extend_stops_before_any_upload(client):
+    key = "macaron_cookie_extend_5s"
+    client._cached_models = [variant(key)]
+    client._cached_model_keys = {"video": {key}}
+    client._ensure_video_media_id = AsyncMock()
+    client._rpc.call.return_value = [100, 1, 1]
+    with pytest.raises(ValidationError, match="subscription") as exc:
+        await client.extend_video(PID, "local.mp4", "go", duration_seconds=5, references=["local.png"])
+    assert exc.value.details["extension_eligibility"] == "unknown"
+    client._ensure_video_media_id.assert_not_called()
+    client._ensure_media_id.assert_not_called()
+    client._call_guarded.assert_not_called()
+
+
+async def test_unknown_subscription_does_not_reserve_batch_budget(client):
+    from contextlib import nullcontext
+    from gflow._batch_budget import configure, reserve
+    client.list_models = AsyncMock(return_value=[variant("macaron_cookie_extend_5s")])
+    driver = SimpleNamespace(client=AsyncMock(return_value=client), guard=lambda count: nullcontext())
+    record = {"revision": 1}
+    configure(record, 9, new=True)
+    with pytest.raises(ValidationError, match="Invalid operation"):
+        await reserve(driver, record, dict(count=1, step_id="e"), [extend()], 0)
+    assert record["budget"]["estimated_committed"] == 0 and not record["budget"]["entries"]
