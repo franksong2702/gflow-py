@@ -32,7 +32,7 @@ def _source(value: Any) -> Any:
 
 def fingerprint(step: Row, resolve: Callable[[Any], Any]) -> str:
     inputs = {k: v for k, v in step.items() if k not in {
-        "output", "download", "wait", "skip_existing", "step_id", "project_id"
+        "output", "download", "wait", "expected_quote", "skip_existing", "step_id", "project_id"
     }}
     for key in ("refs", "references", "base_image", "start_frame", "end_frame",
                 "video", "video_media_id", "scene_id"):

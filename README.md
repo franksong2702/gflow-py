@@ -407,6 +407,18 @@ This optional comparison covers the resolved key, mode, count, price, framing,
 resolution, timing and reference count. It excludes prompt text, media IDs,
 seed and account identifiers. It cannot lock a provider price. Budget checks apply independently of `expected_quote`.
 
+For storyboards, show each shot's catalog estimate and the total. Copy each approved
+`quote_id` into **that step** as `expected_quote` on `generate_image` and
+`generate_video`. Keep the cumulative `max_credits` too. The engine checks each
+pinned shot before dispatch. CLI file plans also check remaining pinned shots before
+the first new explicit upload. Relative upload paths resolve from the plan directory.
+Changing a quote alone does not invalidate a completed shot or restart a running job.
+
+If generation returns a risk challenge, stop. Billing is uncertain. After the account
+pause is cleared, inspect `batch-status` before resuming. For a verified existing
+result, use `batch-resolve --action found` with the step, current revision and media
+ID. Confirm the result belongs to that shot yourself. Never start a new plan to retry it.
+
 Check and price the plan first with `gflow batch plan.json --dry-run` (MCP: `flow_preflight`). It validates every step and estimates credits from Flow's model catalog without uploading or submitting anything, and exits `2` if a step would fail.
 
 For multi-shot storyboards, bundle uploads, chained keyframes, and start+end videos into **one warm browser session** via `gflow batch` (supports `"$step_id"` and `"$prev"` variable substitution in `base_image`, `start_frame`, `end_frame`, `refs`, and `video_media_id`, or `-` for stdin):

@@ -462,3 +462,21 @@ def test_duration_guard_recovers_running_then_reuses_completed(plan):
     fake.generate_image.assert_awaited_once()
     fake.generate_video.assert_not_called()
     assert call(command="batch-status")["budget"]["estimated_committed"] == 3
+
+
+def test_cli_approved_still_price_is_checked_by_mcp(plan):
+    fake, manifest, call, tool, _ = plan
+    manifest["steps"] = manifest["steps"][:1]
+    model = fake.list_models.return_value[0]
+    from dataclasses import replace
+    fake.list_models.return_value[0] = replace(model, enabled=True)
+    step = manifest["steps"][0]
+    step["expected_quote"] = call("--dry-run")["steps"][0]["quote_id"]
+    assert step["expected_quote"]
+    model.credits_by_tier[1] = 4
+    with pytest.raises(ToolError, match="catalog"):
+        asyncio.run(tool("submit"))
+    fake.generate_image.assert_not_awaited()
+    model.credits_by_tier[1] = 3
+    assert asyncio.run(tool("resume"))["status"] == "completed"
+    assert fake.generate_image.await_args.kwargs["max_credits"] == 3

@@ -91,7 +91,8 @@ def _plan(steps: list[Row], old: Row | None, revision: int | None) -> Row:
         duration=10,
     )
     if (
-        any(step.get(k) != v for k, v in settings.items())
+        "expected_quote" in step  # Catalog approvals cannot authorize fixture clicks.
+        or any(step.get(k) != v for k, v in settings.items())
         or step.get("refs")
         or not step.get("start_frame")
         or not step.get("end_frame")

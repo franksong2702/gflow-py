@@ -29,6 +29,7 @@ from .exceptions import (
     NotFoundError,
     ProfileLockedError,
     RateLimitedError,
+    RiskChallengedError,
     RpcError,
     ValidationError,
 )
@@ -179,6 +180,24 @@ def _load_playwright_storage_state(storage_state_path: Path) -> dict[str, Any]:
 
 
 def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
+    from ._proto import rpc_ids
+
+    try:
+        return _decode_mutation_response(rpc_id, resp)
+    except RiskChallengedError as exc:
+        # A risk signal after sending a generation is not proof of a refund.
+        # Keep pre-dispatch pauses, reads and uploads separate.
+        if rpc_id in {
+            rpc_ids.RPC_GENERATE_IMAGE, rpc_ids.RPC_GENERATE_IMAGE_ASYNC,
+            rpc_ids.RPC_VIDEO_START_FRAME, rpc_ids.RPC_VIDEO_START_END_FRAMES,
+            rpc_ids.RPC_VIDEO_TEXT, rpc_ids.RPC_VIDEO_REFERENCES, rpc_ids.RPC_VIDEO_EXPERIMENTAL,
+        }:
+            exc.charged = "maybe"
+            exc.next_action = "reconcile"
+        raise
+
+
+def _decode_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
     status = int(resp["status"])
     body_text = str(resp["text"])
     if status >= 400:
