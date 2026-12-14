@@ -452,7 +452,7 @@ def cmd_edit(
     download: bool,
     output: str | None,
 ) -> None:
-    """Conversationally edit an uploaded or generated 3-15s video clip (media_id or local video path)."""
+    """Conversationally edit an uploaded or generated 3-15s video clip (media_id or local video path). Credit caps block edits until duration pricing is verified."""
     async def _do() -> list[dict[str, Any]]:
         state.check_write(render=True)
         async with state.make_client() as client:
@@ -506,7 +506,7 @@ def cmd_upsample(
     download: bool,
     output: str | None,
 ) -> None:
-    """Upsample a Flow video clip to 1080p or 4K."""
+    """Upsample a Flow video clip to 1080p or 4K. Credit caps block upscales until duration pricing is verified."""
     async def _do() -> list[dict[str, Any]]:
         state.check_write(render=True)
         async with state.make_client() as client:

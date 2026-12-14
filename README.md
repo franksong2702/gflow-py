@@ -351,6 +351,11 @@ frame support and excludes ingredients. This client cannot submit either Lite
 request at that duration. Each option reports the requested mode, documented
 limits, and validation errors separately.
 
+Video edits and video upscales have duration-dependent tariffs. The catalog
+scalar alone cannot verify the billing unit, applicable span or overage.
+These operations have no confirmed quote and stop under a credit cap, even
+when the scalar is zero. Uncapped calls may incur charges.
+
 Pass `max_credits` with a focused step or plan. CLI JSON batch dry runs also
 include options. Use `credits_per_output` and `estimated_credits` (all outputs).
 `price_rank` starts at 1 for the cheapest confirmed tier price and ties share
@@ -361,7 +366,7 @@ If confirmed costs alone exceed the cap, the plan is over budget even when the f
 and recheck the entire plan after choosing alternatives. No model is switched
 automatically. Online reports include `catalog_read_at` when the catalog was read.
 
-For direct MCP image/video generation, extension and single-output edits, run
+For direct MCP image/video generation and extension, run
 online preflight on your selected step. Check the overall budget and pass
 `steps[0].quote_id` as `expected_quote` together with `max_credits` and a stable
 `idempotency_key`. A new submission rechecks the catalog and credits before
@@ -369,8 +374,7 @@ dispatch. A mismatch, lost availability or unknown price stops the call.
 Reconfirm the new selection before submitting. Existing jobs remain reusable.
 This optional comparison covers the resolved key, mode, count, price, framing,
 resolution, timing and reference count. It excludes prompt text, media IDs,
-seed and account identifiers. It cannot lock a provider price. Calls without
-`expected_quote` and batch execution retain their existing budget behavior.
+seed and account identifiers. It cannot lock a provider price. Budget checks apply independently of `expected_quote`.
 
 Check and price the plan first with `gflow batch plan.json --dry-run` (MCP: `flow_preflight`). It validates every step and estimates credits from Flow's model catalog without uploading or submitting anything, and exits `2` if a step would fail.
 

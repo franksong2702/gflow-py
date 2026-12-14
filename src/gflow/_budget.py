@@ -32,6 +32,13 @@ def resolve_max_credits(explicit: int | None = None) -> int | None:
     return val
 
 
+def duration_priced(key: str, mode: str | None = None) -> bool:
+    """The scalar catalog field carries no verified time unit or rate breakpoints."""
+    return mode in {"EDIT_VIDEO", "UPSAMPLE_VIDEO"} or key.lower().startswith(
+        ("macaron_cookie_edit", "abra_edit", "veo_3_1_upsampler_", "omni_upsampler_")
+    )
+
+
 def estimate_credits_from_catalog(
     models: Sequence[ModelVariant],
     model_key: str,
@@ -45,6 +52,8 @@ def estimate_credits_from_catalog(
     that exact tier quote; otherwise conservatively falls back to the highest quoted tier
     cost so budget enforcement errs on the side of protecting user credits.
     """
+    if duration_priced(model_key):
+        return None
     # Repeated keys must not make a cap depend on the catalog's ordering.
     prices: list[int] = []
     for variant in models:
@@ -75,8 +84,7 @@ def enforce_credit_cap(
     if estimated_credits is None:
         raise CreditCapExceededError(
             f"Refusing to submit {model_key} (count={count}): max_credits={max_credits} is set but the "
-            "credit cost could not be verified from Flow's model catalog. Retry later, or omit "
-            "max_credits / GFLOW_MAX_CREDITS to submit without a budget guard.",
+            "credit cost could not be verified from Flow's model catalog. Keep the budget in place and verify pricing.",
             details={
                 "model_key": model_key,
                 "count": max(1, int(count)),

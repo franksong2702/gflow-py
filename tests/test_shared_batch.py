@@ -349,7 +349,7 @@ def test_reconcile_signal_keeps_reservation_even_with_no_charge_flag(plan, named
 
 
 @pytest.mark.parametrize("cap", [5, 6])
-def test_file_video_edit_reserves_all_outputs(plan, cap):
+def test_file_video_edit_refuses_unverified_price(plan, cap):
     fake, manifest, call, _, _ = plan
     del manifest["batch_key"]
     manifest.update(max_credits=cap, steps=[dict(op="edit_video", video_media_id="old", prompt="edit", count=2)])
@@ -357,15 +357,9 @@ def test_file_video_edit_reserves_all_outputs(plan, cap):
         ModelVariant(key="macaron_cookie_edit_entry", family_id="x", family_title="x",
                      kind="video", credits_by_tier={1: 3})]
     fake.edit_video = AsyncMock(return_value=[ready("one"), ready("two")])
-    if cap == 5:
-        call(ok=False)
-        fake.edit_video.assert_not_awaited()
-    else:
-        call()
-        assert fake.edit_video.await_args.kwargs["max_credits"] == 6
-        assert call(command="batch-status")["budget"]["estimated_committed"] == 6
-        assert call("--resume")["skipped_count"] == 1
-        fake.edit_video.assert_awaited_once()
+    call(ok=False)
+    fake.edit_video.assert_not_awaited()
+    assert "budget" not in call(command="batch-status")
 
 
 def test_file_extend_preserves_legacy_video_media_id(plan):

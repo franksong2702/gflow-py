@@ -239,7 +239,8 @@ class _VideoMixin(ClientBase):
         max_edit_sec = omni_limit(paid, resolved_key)
         if end_time_seconds is not None and end_time_seconds - (start_time_seconds or 0) > 10:
             check_long_omni(paid, resolved_key)
-        await self._enforce_credit_budget(resolved_key, kind="video", count=count, max_credits=max_credits)
+        await self._enforce_credit_budget(resolved_key, kind="video", count=count, max_credits=max_credits,
+                                          duration_pricing=True)
 
         pid = await self.resolve_project_id(project_id)
         src_str = str(video).strip()
@@ -383,7 +384,8 @@ class _VideoMixin(ClientBase):
             extra_valid_keys=valid_vid_keys,
         )
         resolve_video_resolution(target)
-        await self._enforce_credit_budget(resolved_key, kind="video", count=1, max_credits=max_credits)
+        await self._enforce_credit_budget(resolved_key, kind="video", count=1, max_credits=max_credits,
+                                          duration_pricing=True)
 
         pid = await self.resolve_project_id(project_id)
         expected_uuids: list[str] = []

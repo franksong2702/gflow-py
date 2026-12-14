@@ -82,7 +82,8 @@ async def test_edit_budget_uses_actual_entry_tier_before_upload(client):
     client._rpc.videos = [family("macaron_cookie_edit", price=1), family("macaron_cookie_edit_entry", price=20)]
     with pytest.raises(CreditCapExceededError) as error:
         await client.edit_video(PID, "clip", "edit", max_credits=5)
-    assert error.value.details["estimated_credits"] == 20
+    assert error.value.details["model_key"] == "macaron_cookie_edit_entry"
+    assert error.value.details["reason"] == "price_unknown"
     client.get_media.assert_not_called()
 
 
@@ -161,3 +162,15 @@ async def test_default_mcp_quote_matches_standalone_and_batch(client):
         await server.call_tool("flow_generate_video", dict(prompt="clip", project_id=PID, start_frame_media_id=PID))
     args = client.generate_video.await_args.kwargs
     assert (args["model"], args["duration_seconds"]) == ("omni", 4)
+
+
+@pytest.mark.parametrize("target,key", [
+    ("720p", "omni_upsampler_360p"), ("1080p", "veo_3_1_upsampler_1080p"),
+    ("4k", "veo_3_1_upsampler_4k"),
+])
+async def test_upscale_zero_scalar_does_not_verify_overage(client, target, key):
+    client._rpc.videos = [family(key, price=0)]
+    with pytest.raises(CreditCapExceededError) as error:
+        await client.upsample_video(PID, "clip", target=target, aspect_ratio="16:9", max_credits=50)
+    assert error.value.details["reason"] == "price_unknown"
+    client._call_guarded.assert_not_called()

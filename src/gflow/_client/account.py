@@ -114,10 +114,17 @@ class _AccountMixin(ClientBase):
         count: int = 1,
         max_credits: int | None = None,
         known_unit_cost: int | None = None,
+        duration_pricing: bool = False,
         kind: str | None = None,
     ) -> None:
         """Abort before launching browser / minting tokens if estimated spend exceeds max_credits."""
         matches = _dispatch_models(self._cached_models, kind, model_key) if kind else None
+        if duration_pricing:
+            # Even a zero scalar can have a nonzero overage. Never publish it as a total.
+            quote(model_key, [], self._cached_service_tier, count, None)
+            enforce_credit_cap(estimated_credits=None, max_credits=resolve_max_credits(max_credits),
+                               model_key=model_key, count=count, service_tier=self._cached_service_tier)
+            return
         quote(model_key, matches if matches is not None else self._cached_models, self._cached_service_tier, count, known_unit_cost)
         cap = resolve_max_credits(max_credits)
         if cap is None:

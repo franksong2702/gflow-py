@@ -280,8 +280,9 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Conversationally edit an uploaded or generated 3-15s video clip (`video_media_id`) by prompt using Omni 1.2 Flash (`jIps6`).
 
-        Pass expected_quote from flow_preflight (quote_id) to stop on changes.
-        Check the account tier and price with flow_preflight. Entry edits are limited to 10 seconds.
+        Entry edits are limited to 10 seconds. Pricing depends on duration.
+        No confirmed edit quote is available. A credit cap or stale quote blocks
+        new submissions. Never remove a user's budget to bypass this stop.
         Upload your own 3-15s clip first via `flow_upload_video` or `flow_create_upload_link(kind='video')`.
         When `aspect_ratio` is omitted, the source clip's orientation (`16:9` / `9:16` / `1:1`) is preserved automatically.
         Optionally narrow the edited segment with `start_time_seconds` / `end_time_seconds` (3..10s free, up to 15s paid)
@@ -372,7 +373,10 @@ def register(ctx: ToolContext) -> None:
         wait: bool = True,
         wait_timeout_seconds: float = DEFAULT_SOFT_WAIT_SECONDS,
     ) -> dict[str, Any]:
-        """Upsample an existing 720p Flow video clip (`video_media_id`) to `1080p` or `4k` (auto-preserves 9:16 / 16:9 aspect ratio when `aspect_ratio` is omitted)."""
+        """Upsample an existing 720p Flow video clip (`video_media_id`) to `1080p` or `4k` (auto-preserves 9:16 / 16:9 aspect ratio when `aspect_ratio` is omitted).
+
+        Duration pricing is unverified. A credit cap blocks new upscales.
+        """
         if not video_media_id.strip():
             raise ValidationError("video_media_id must not be empty.")
         is_portrait = False

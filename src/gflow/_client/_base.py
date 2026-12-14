@@ -88,6 +88,7 @@ class ClientBase:
             count: int = 1,
             max_credits: int | None = None,
             known_unit_cost: int | None = None,
+            duration_pricing: bool = False,
             kind: str | None = None,
         ) -> None:
             ...
