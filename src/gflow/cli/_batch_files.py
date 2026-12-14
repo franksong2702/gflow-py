@@ -40,7 +40,9 @@ def _arguments(step: Row, op: str, project: str | None, resolve: Callable[[Any],
                     base_image=resolve(step.get("base_image")), seed=step.get("seed"))
     args["resolution"] = str(step.get("resolution") or "720p")
     if op in {"edit_video", "extend_video"}:
-        args["video_media_id"] = resolve(step.get("video") or step.get("video_media_id"))
+        # Only edit accepts the legacy video alias. Extend must use video_media_id.
+        video = step.get("video") if op == "edit_video" else None
+        args["video_media_id"] = resolve(video or step.get("video_media_id"))
         if not args["video_media_id"]:
             raise ValidationError("Missing source video.")
     if op == "edit_video":

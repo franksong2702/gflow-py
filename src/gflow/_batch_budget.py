@@ -43,6 +43,8 @@ async def reserve(driver: Driver, record: Row, row: Row, steps: list[Row], index
                             check_local_files=False)["steps"][index]
     if not quote["ok"]:
         raise ValidationError("Invalid operation for current catalog.", details={"step": quote})
+    if quote["count"] != row["count"]:
+        raise ValidationError("Batch output count differs from its quote. Check the manifest.")
     model_key, estimate = quote["model_key"], quote["estimated_credits"]
     details = dict(remaining=remaining, per_call=per_call, model_key=model_key, estimated_credits=estimate)
     if estimate is None or estimate < 0:

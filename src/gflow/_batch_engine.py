@@ -157,7 +157,7 @@ async def _dispatch(driver: Driver, save: Callable[[], None], record: Row, row: 
         elif error.get("details", {}).get("settled_media_ids"):
             row["media_ids"] = error["details"]["settled_media_ids"]
             _record_outcomes(row, error["details"])
-        elif error.get("charged") == "no":
+        elif error.get("charged") == "no" and error.get("next_action") != "reconcile":
             row["status"] = "pending"
             release_unsubmitted(record)
         else:

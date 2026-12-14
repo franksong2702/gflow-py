@@ -331,3 +331,47 @@ def test_file_retired_model_can_poll_saved_ids_but_cannot_submit(plan, monkeypat
     call("--no-resume", ok=False)
     fake.generate_image.assert_awaited_once()
     fake.poll_media.assert_awaited_once_with(["first"], wait=False)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_reconcile_signal_keeps_reservation_even_with_no_charge_flag(plan, named):
+    fake, manifest, call, _, _ = plan
+    if not named:
+        del manifest["batch_key"]
+    manifest.update(max_credits=6, steps=manifest["steps"][:1])
+    fake.generate_image.side_effect = GenerationError("check media", charged="no", next_action="reconcile")
+    call(ok=False)
+    info = call(command="batch-status")
+    assert info["status"] == "uncertain"
+    assert info["budget"]["estimated_committed"] == 3
+    call("--resume", ok=named)
+    fake.generate_image.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cap", [5, 6])
+def test_file_video_edit_reserves_all_outputs(plan, cap):
+    fake, manifest, call, _, _ = plan
+    del manifest["batch_key"]
+    manifest.update(max_credits=cap, steps=[dict(op="edit_video", video_media_id="old", prompt="edit", count=2)])
+    fake.list_models.return_value = [
+        ModelVariant(key="macaron_cookie_edit_entry", family_id="x", family_title="x",
+                     kind="video", credits_by_tier={1: 3})]
+    fake.edit_video = AsyncMock(return_value=[ready("one"), ready("two")])
+    if cap == 5:
+        call(ok=False)
+        fake.edit_video.assert_not_awaited()
+    else:
+        call()
+        assert fake.edit_video.await_args.kwargs["max_credits"] == 6
+        assert call(command="batch-status")["budget"]["estimated_committed"] == 6
+        assert call("--resume")["skipped_count"] == 1
+        fake.edit_video.assert_awaited_once()
+
+
+def test_file_extend_preserves_legacy_video_media_id(plan):
+    fake, manifest, call, _, _ = plan
+    del manifest["batch_key"]
+    manifest["steps"] = [dict(op="extend", prompt="continue", video="other", video_media_id="original")]
+    fake.extend_video = AsyncMock(return_value=[ready("out")])
+    call()
+    assert fake.extend_video.await_args.args[1] == "original"

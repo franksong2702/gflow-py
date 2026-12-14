@@ -20,6 +20,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
+- #143: Quote every requested CLI video edit output. Preserve the original extension source field and keep the reservation when a submission error requires reconciliation.
+
 - #142: Handle transient SQLite contention during local stats setup, including the first WAL probe. Never replay a write callback or generation. Report failure categories in contention test assertions.
 
 ## [0.8.5] - 2026-12-13
