@@ -412,3 +412,18 @@ def test_unpriced_tail_allows_prior_poll_only(plan):
     fake.generate_image.assert_awaited_once()
     fake.generate_video.assert_not_called()
     assert call(command="batch-status")["budget"]["estimated_committed"] == 3
+
+
+@pytest.mark.parametrize("op", ["extend", "extend_video"])
+def test_short_extension_unknown_plan_blocks_file_reservation(plan, op):
+    fake, manifest, call, _, _ = plan
+    del manifest["batch_key"]
+    manifest.update(max_credits=30, steps=[
+        dict(op=op, video_media_id="original", prompt="continue", duration=3)])
+    fake.list_models.return_value = [
+        ModelVariant("macaron_cookie_extend_3s", "x", "x", "video", enabled=True, credits_by_tier={1: 3})]
+    fake.get_credits.return_value = MagicMock(service_tier=1, paygate_tier=None)
+    fake.extend_video = AsyncMock()
+    result = call(ok=False)
+    assert "subscription" in json.dumps(result)
+    fake.extend_video.assert_not_called()

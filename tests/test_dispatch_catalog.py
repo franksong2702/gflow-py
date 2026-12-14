@@ -183,3 +183,24 @@ async def test_incompatible_delivery_stops_before_upload(client, size):
         await client.generate_video(PID, "x", resolution=size, start_frame="frame.png")
     client._ensure_media_id.assert_not_called()
     client._call_guarded.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["sdk", "mcp"])
+async def test_expired_catalog_cannot_keep_paid_extension_access(client, entry):
+    client._rpc.videos = [family("macaron_cookie_extend_3s")]
+    await client.list_models()
+    client._cached_service_tier, client._cached_paygate_tier = 1, 2
+    client._catalog_expires = 0.0
+    client._rpc.call.reset_mock()
+    if entry == "sdk":
+        with pytest.raises(ValidationError, match="subscription"):
+            await client.extend_video(PID, "clip", "move", duration_seconds=3)
+    else:
+        server = create_server(profile="test", client_factory=lambda: client, restricted=True)
+        with pytest.raises(ToolError, match="subscription") as error:
+            await server.call_tool("flow_extend_video", dict(
+                project_id=PID, video_media_id=PID, prompt="move", duration_seconds=3, wait=False))
+        assert json.loads(str(error.value))["error"]["charged"] == "no"
+    assert [call.args[0] for call in client._rpc.call.await_args_list] == [RPC_MODELS, RPC_CREDITS]
+    client._ensure_video_media_id.assert_not_called()
+    client._call_guarded.assert_not_called()
