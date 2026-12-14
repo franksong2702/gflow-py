@@ -31,13 +31,14 @@ function composer(duration, price, options={}) {
     el("宽高比：9:16"),el("设置触发器"),
     ...["开始","结束","在提示框中添加素材"].map(n=>el(n,()=>{list.isConnected=true;}))
   ];
+  const clear=el("清除提示",()=>selected.splice(0));
   let reads=0, seconds=options.seconds||duration;
   const document = {visibilityState:"visible",querySelectorAll(sel){
     const cost = options.unstable && reads>0 ? price+1 : price;
     if(sel==="a,[role=link]") reads++;
     const controls = {
       '[role="alert"]':options.alert?[el("",undefined,{innerText:options.alert})]:[],
-      'button,[role="button"]':selected.length?[...buttons,el("清除提示",()=>selected.splice(0))]:buttons,
+      'button,[role="button"]':selected.length?[...buttons,clear]:buttons,
       '[role="radio"],input[type=radio]':radios,
       'textarea,[contenteditable=true]':[el("您希望创作什么？",undefined,{value:options.draft||""})],
       'img[alt="素材图片"]':selected,
@@ -50,7 +51,9 @@ function composer(duration, price, options={}) {
     return controls[sel]||[];
   }};
   return {clicks,selected,run:n=>vm.runInNewContext(code,{
-    job:{project,duration,assets:assets.slice(0,n)},location:{origin,pathname},document,
+    chrome:{runtime:{sendMessage:()=>clicks.length!==(options.disconnectAt??-1)}},
+    job:{project,duration,assets:assets.slice(0,n),expectedURL:origin+(options.bound||"")+pathname},
+    location:{origin,pathname:(options.prefix||"")+pathname,href:origin+(options.prefix||"")+pathname},document,
     KeyboardEvent:class {constructor(_,init){this.key=init.key;}},HTMLInputElement:class {},getComputedStyle:()=>({visibility:"visible"}),setTimeout:f=>f()
   })};
 }
@@ -79,13 +82,13 @@ for (const options of [{duplicate:true},{draft:"writing"},{alert:"RISK_CHALLENGE
 test("only a clicked project document receives quotes, navigation disconnects",async()=>{
   const event=()=>({addListener(f){this.fire=f;}});
   const sent=[],targeted=[];
-  const tab={id:7,url:origin+pathname,active:true};
+  const tab={id:7,url:origin+"/u/2"+pathname,active:true};
   const port={onDisconnect:event(),onMessage:event(),postMessage:m=>sent.push(m),
     disconnect(){this.closed=true;}};
   const chrome={
     action:{onClicked:event(),setBadgeText(){},setTitle(){}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{getManifest:()=>({version:"0.1.0"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.0"}),connectNative:()=>port},
     scripting:{executeScript({target,args}){
       targeted.push(target);
       return [{documentId:"doc",result:args?{credits:42}:tab.url}];
@@ -110,4 +113,19 @@ test("custom duration reads back each displayed step in both directions",async()
     const page=composer(target,27,{seconds:9,adjustable:true});
     assert.equal((await page.run(1)).credits,27);
   }
+});
+
+test("numbered project route is bound to the original account path",async()=>{
+  const page=composer(5,27,{prefix:"/u/2",bound:"/u/2"});
+  assert.equal((await page.run(1)).credits,27);
+  const switched=composer(5,27,{prefix:"/u/3",bound:"/u/2"});
+  assert.equal((await switched.run(1)).error,"unverified");
+  assert.equal(switched.clicks.length,0);
+});
+
+test("disconnect while reading price leaves the composer untouched from then on",async()=>{
+  const page=composer(5,27,{disconnectAt:6});
+  assert.equal((await page.run(1)).error,"unverified");
+  assert.equal(page.selected.length,1);
+  assert(!page.clicks.includes("清除提示"));
 });

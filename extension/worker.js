@@ -1,7 +1,7 @@
 import { quote } from "./quote.js";
 
 const version = chrome.runtime.getManifest().version;
-const projectURL = /^https:\/\/flow\.google\.com\/project\/([a-f0-9-]{36})(?:[?#].*)?$/;
+const projectURL = /^https:\/\/flow\.google\.com\/(?:u\/\d+\/)?project\/([a-f0-9-]{36})(?:[?#].*)?$/;
 let session;
 
 function badge(text, title) {
@@ -23,6 +23,12 @@ chrome.tabs.onUpdated.addListener((id, change) => {
   if (session?.id === id && (change.status === "loading" || change.url)) stop(session);
 });
 
+// A disconnected port cannot cancel an injected script already running.
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  respond(Boolean(session?.busy && message?.op==="attached" && message.id===session.busy &&
+    sender.tab?.id===session.id && sender.documentId===session.documentId && sender.url===session.url));
+});
+
 async function handle(current, msg) {
   if (session !== current) return;
   if (msg.ready && msg.version === version) {
@@ -30,13 +36,13 @@ async function handle(current, msg) {
     return;
   }
   if (msg.op !== "quote" || msg.project !== current.project || current.busy) return stop(current);
-  current.busy = true;
+  current.busy = msg.id;
   try {
     const tab = await chrome.tabs.get(current.id);
     if (!tab.active || tab.url !== current.url || session !== current) throw Error();
     const [response] = await chrome.scripting.executeScript({
       target: {tabId: current.id, documentIds: [current.documentId]},
-      func: quote, args: [msg]
+      func: quote, args: [{...msg, expectedURL:current.url}]
     });
     if (session !== current || response.documentId !== current.documentId) return;
     current.port.postMessage({id:msg.id, ...response.result});

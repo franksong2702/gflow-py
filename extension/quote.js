@@ -1,5 +1,5 @@
 // Chrome serializes this function. Keep every operation packaged and self-contained.
-export async function quote({project, assets, duration}) {
+export async function quote({project, assets, duration, expectedURL, id}) {
   const stop = () => { throw Error("unverified"); };
   const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
   const all = (sel, root=document) => [...root.querySelectorAll(sel)].filter(visible);
@@ -13,16 +13,26 @@ export async function quote({project, assets, duration}) {
   const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
   const deadline = Date.now()+18000;
   function guard() {
-    if (location.origin !== "https://flow.google.com" || location.pathname !== "/project/"+project ||
+    if (location.origin !== "https://flow.google.com" || location.href !== expectedURL ||
+        location.pathname.replace(/^\/u\/\d+\//, "/") !== "/project/"+project ||
         document.visibilityState !== "visible" || Date.now()>deadline) stop();
     const alerts = all('[role="alert"]');
     if (alerts.some(el=>/RISK_CHALLENGED|unusual activity|检测到异常活动/i.test(text(el)))) throw Error("risk");
     if (alerts.length) stop();
   }
-  async function click(el) {
+  async function attached() {
     guard();
+    if(await chrome.runtime.sendMessage({op:"attached",id})!==true) stop();
+    guard();
+  }
+  async function click(el, clearing=false) {
+    await attached();
     if (!el.isConnected || el.disabled || el.getAttribute("aria-disabled")==="true" ||
         el.closest("form") || label(el).includes("开始生成")) stop();
+    if(clearing) {
+      checkAssets();
+      if(!empty() || button("清除提示")!==el) stop();
+    }
     el.click();
     await wait(160);
     guard();
@@ -94,7 +104,7 @@ export async function quote({project, assets, duration}) {
     if(video) {
       // Flow displays seconds beside a slider whose numeric value may be a tick index.
       for(let i=0;i<12;i++) {
-        guard();
+        await attached();
         const [now,slider]=seconds();
         if(now===duration) break;
         if(slider.closest("form") || slider.disabled || slider.getAttribute("aria-disabled")==="true") stop();
@@ -120,7 +130,8 @@ export async function quote({project, assets, duration}) {
     await click(button("设置触发器"));
     checkAssets();
     if(!empty() || !text(button("Flow 智能体")).includes("spark_off"))stop();
-    await click(button("清除提示"));
+    const clear=button("清除提示");
+    await click(clear,true);
     if(selected().length)stop();
     return {credits};
   } catch(e) {

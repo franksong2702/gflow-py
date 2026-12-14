@@ -153,3 +153,18 @@ def test_long_socket_path(home, monkeypatch):
     monkeypatch.setenv("GFLOW_HOME", str(home / ("z" * 110)))
     with pytest.raises(ValidationError):
         extension.setup("demo", "install")
+
+
+def test_pause_after_connect_blocks_direct_socket_request(home):
+    import socket
+
+    with connected() as proc:
+        PauseStore("demo").record("risk")
+        task = dict(profile="demo", op="quote", project=PROJECT, assets=["a"])
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(3)
+            client.connect(str(bridge.address()))
+            client.sendall(json.dumps(task).encode() + b"\n")
+            assert json.loads(client.recv(1024)) == {"error": "risk"}
+        assert proc.wait(timeout=3) == 0
+        assert proc.stdout.read() == b""
