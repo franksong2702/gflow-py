@@ -99,10 +99,10 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   assert.equal(targeted.length,0);
   await chrome.action.onClicked.fire(tab);
   const msg={op:"quote",project,id:"abc"};
-  const state = {ready:true,version:"0.1.2",paused_reason:"RISK_CHALLENGED"};
+  const state = {ready:true,version:"0.1.2",paused_reason:"本地保护已开启，未查询 Google 状态"};
   await port.onMessage.fire(state);
   assert.equal(badges.at(-1),"Ⅱ");
-  assert.match(titles.at(-1),/暂停报价.*RISK_CHALLENGED/);
+  assert.match(titles.at(-1),/暂停报价.*本地保护.*未查询 Google 状态/);
   const pauseColor=colors.at(-1);
   await port.onMessage.fire(msg);
   assert.equal(targeted.length,1);
@@ -178,7 +178,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   await port.onMessage.fire({op:"permit",id:"q"});
   assert.deepEqual(decisions,[true]);
   assert.equal(check(),true);
-  await port.onMessage.fire({...state,paused_reason:"RISK_CHALLENGED"});
+  await port.onMessage.fire({...state,paused_reason:"本地保护已开启，未查询 Google 状态"});
   await port.onMessage.fire(state);
   await port.onMessage.fire({op:"permit",id:"q"});
   check();

@@ -62,7 +62,8 @@ def connected(reason=None):
                           stderr=subprocess.PIPE, bufsize=0) as proc:
         try:
             send(proc, dict(project=PROJECT, version=bridge.VERSION))
-            assert read(proc) == dict(ready=True, version=bridge.VERSION, paused_reason=reason)
+            label = "本地保护已开启，未查询 Google 状态" if reason == "RISK_CHALLENGED" else reason
+            assert read(proc) == dict(ready=True, version=bridge.VERSION, paused_reason=label)
             yield proc
         finally:
             proc.stdin.close()
@@ -166,7 +167,7 @@ def test_pause_after_connect_blocks_direct_socket_request(home):
             client.connect(str(bridge.address()))
             client.sendall(json.dumps(task).encode() + b"\n")
             assert json.loads(client.recv(1024)) == {"error": "risk"}
-        assert read(proc)["paused_reason"] == "RISK_CHALLENGED"
+        assert read(proc)["paused_reason"] == "本地保护已开启，未查询 Google 状态"
         assert proc.poll() is None
         assert call("extension", "doctor")["connected"]
         assert not select.select([proc.stdout], [], [], 0.1)[0]
@@ -190,7 +191,7 @@ def test_paused_attach_resume_and_pause_on_same_connection(home):
         send(proc, {"id": req["id"], "credits": 18})
         assert future.result(timeout=4)["estimated_credits"] == 18
         store.record("risk")
-        assert read(proc)["paused_reason"] == "RISK_CHALLENGED"
+        assert read(proc)["paused_reason"] == "本地保护已开启，未查询 Google 状态"
         assert not call("extension", "doctor")["quote_enabled"]
         assert store.active() == "risk"
 
@@ -205,7 +206,7 @@ def test_pause_before_next_page_action_cancels_inflight(home):
         assert read(proc) == dict(id=token, op="permit")
         PauseStore("demo").record("risk")
         send(proc, dict(id=token, op="check"))
-        assert read(proc)["paused_reason"] == "RISK_CHALLENGED"
+        assert read(proc)["paused_reason"] == "本地保护已开启，未查询 Google 状态"
         assert read(proc) == dict(op="cancel", id=token)
         with pytest.raises(RiskChallengedError):
             result.result(timeout=3)
@@ -227,7 +228,7 @@ def test_local_client_disappears_and_bridge_survives(home):
             token = read(proc)["id"]
         assert read(proc) == dict(id=token, op="cancel")
         send(proc, dict(id=token, error="risk"))
-        assert read(proc)["paused_reason"] == "RISK_CHALLENGED"
+        assert read(proc)["paused_reason"] == "本地保护已开启，未查询 Google 状态"
         assert bridge.request("demo")["connected"]
 
 
@@ -271,3 +272,23 @@ def test_previous_script_still_running_has_specific_error(home):
         with pytest.raises(ValidationError, match="still finishing"):
             result.result(timeout=3)
         assert bridge.request("demo")["connected"]
+
+
+def test_project_check_before_resume_is_local_and_private(home):
+    from gflow.paths import save_context
+
+    store = PauseStore("demo")
+    store.record("risk")
+    with connected("RISK_CHALLENGED") as proc:
+        for expected, match in [(PROJECT.replace("1", "2"), False), (PROJECT, True)]:
+            save_context({"project_id": expected}, "demo")
+            status = call("extension", "doctor")
+            assert status["connected"] and status["project_matches"] is match
+            assert status["provider_status"] == "unknown" and not status["quote_enabled"]
+            assert PROJECT not in json.dumps(status) and expected not in json.dumps(status)
+            assert store.active() == "risk"
+            assert not select.select([proc.stdout], [], [], 0.1)[0]
+        for command in (["extension", "doctor"], ["mcp", "status"]):
+            result = CliRunner().invoke(cli, ["-p", "demo", *command])
+            assert result.exit_code == 0
+            assert "RISK_CHALLENGED" not in result.output and "Local" in result.output

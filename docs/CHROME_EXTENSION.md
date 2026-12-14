@@ -30,6 +30,11 @@ blocks rendering but permits this non-rendering estimate.
    a click already dispatched. Inspect partial selections before continuing. **ON** means the local check passed.
    **OFF** means disconnected. Hover over the icon for the reason. Check the
    reported `paused_reason` and `quote_enabled` before requesting a price.
+   Doctor compares the connected project against the profile's saved project
+   locally, without sending a command to the page. Check that `project_matches`
+   is true before lifting a pause for that project. A null result means unverified.
+   The JSON field `paused_reason` describes a local block. It cannot establish
+   whether Google is currently challenging the account.
    Connecting never clears a pause. Keep the project tab active
    while the command runs. Do not edit the composer during a quote.
 

@@ -13,7 +13,7 @@ import click
 from .._batch_lock import exclusive
 from .._extension_host import HOST, ORIGIN, VERSION, paused_reason, request
 from ..exceptions import GFlowError, ValidationError
-from ..paths import _atomic_write_json, get_active_profile, get_home_dir
+from ..paths import _atomic_write_json, get_active_profile, get_home_dir, load_context
 from ._common import CliState, _emit_json, _run, cli
 
 FILES = ("manifest.json", "worker.js", "quote.js")
@@ -71,16 +71,23 @@ def setup(profile: str, action: str) -> dict:
                    and all((folder / f).is_file() and (folder / f).read_bytes() == (source / f).read_bytes()
                            for f in FILES))
         connected = False
+        project_matches = None
         diagnostic = "Check the registered profile, launcher and installed extension files."
         if matches:
             try:
-                connected = bool(request(profile).get("connected"))
+                expected = load_context(profile).get("project_id")
+                status = request(profile, expected_project=expected)
+                connected = bool(status.get("connected"))
+                project_matches = status.get("project_matches")
                 diagnostic = "Connected"
+                if project_matches is False:
+                    diagnostic = "Connected to another project. Open the target project before resuming."
             except GFlowError as exc:
                 diagnostic = str(exc)
         reason = paused_reason(profile)
         return dict(installed=matches, connected=connected, version=VERSION, directory=str(folder),
-                    paused_reason=reason, quote_enabled=connected and reason is None, diagnostic=diagnostic)
+                    project_matches=project_matches, paused_reason=reason, provider_status="unknown",
+                    quote_enabled=connected and reason is None and project_matches is not False, diagnostic=diagnostic)
     with exclusive(base):
         if registration.is_symlink() or base.is_symlink() or folder.is_symlink():
             raise ValidationError("Refusing a linked extension destination.")
@@ -121,7 +128,10 @@ def _command(action: str, help_text: str) -> None:
             _emit_json(result)
         else:
             for k, v in result.items():
-                click.echo(f"{k}: {v}")
+                if k == "paused_reason" and v == "RISK_CHALLENGED":
+                    click.echo("Local protection is on. Google status has not been checked.")
+                else:
+                    click.echo(f"{k}: {v}")
 
 
 _command("install", "Copy the bundled extension and register the native host for this profile.")

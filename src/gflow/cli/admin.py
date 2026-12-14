@@ -152,7 +152,8 @@ def cmd_mcp_status(state: CliState) -> None:
                     "cli_session_policy": {"keepalive": keepalive_enabled(), "auto_recover": auto_recover_enabled()},
                     "automatic_resume": False, "provider_status": "unknown"})
     else:
-        click.echo(f"{profile}: {reason or 'No local pause'}. No automatic resume. Provider status unknown.")
+        label = "Local risk protection is on" if reason == "RISK_CHALLENGED" else reason or "No local pause"
+        click.echo(f"{profile}: {label}. No automatic resume. Provider status unknown.")
 
 
 @grp_mcp.command("resume")

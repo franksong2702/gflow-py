@@ -83,8 +83,12 @@ def _line(conn: socket.socket) -> Row:
 
 
 def request(profile: str, project: str | None = None, assets: list[str] | None = None,
-            duration: int | None = None) -> Row:
+            duration: int | None = None, *, expected_project: str | None = None) -> Row:
     task: Row = dict(profile=profile, op="ping")
+    if expected_project is not None:
+        if project is not None or not _valid_id(expected_project):
+            raise ValidationError("Specify a valid project for the local connection check.")
+        task["expected_project"] = expected_project
     if project is not None:
         validate(project, assets or [], duration)
         check_profile(profile)
@@ -170,7 +174,9 @@ def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: 
     if task.get("profile") != profile:
         return {"error": "profile"}
     if task.get("op") == "ping":
-        return dict(version=VERSION, connected=True, paused_reason=paused_reason(profile))
+        expected = task.get("expected_project")
+        return dict(version=VERSION, connected=True, paused_reason=paused_reason(profile),
+                    project_matches=None if expected is None else expected == project)
     if task.get("op") != "quote" or task.get("project") != project:
         return {"error": "project"}
     names, seconds = task.get("assets", []), task.get("duration")
@@ -216,7 +222,13 @@ def _serve(server: socket.socket, profile: str, project: str) -> None:
         nonlocal previous
         reason = paused_reason(profile)
         if reason != previous:
-            _send(dict(ready=True, version=VERSION, paused_reason=reason))
+            # The installed worker displays this field verbatim. Keep machine codes
+            # in the local CLI only. A persisted stop is not a live provider signal.
+            label = None
+            if reason:
+                label = ("本地保护已开启，未查询 Google 状态" if reason == RiskChallengedError.error_code
+                         else "无法核实本地暂停状态")
+            _send(dict(ready=True, version=VERSION, paused_reason=label))
             previous = reason
 
     while time.monotonic() < deadline:
