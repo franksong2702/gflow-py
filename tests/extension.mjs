@@ -55,7 +55,8 @@ function composer(duration, price, options={}) {
   }};
   return {clicks,selected,run:n=>vm.runInNewContext(code,{
     chrome:{runtime:{sendMessage:()=>clicks.length!==(options.disconnectAt??-1)}},
-    job:{op:options.op,project,duration,assets:assets.slice(0,n),expectedURL:origin+(options.bound||"")+pathname},
+    job:{op:options.op,project,kind:duration===null?"image":"video",
+      ...(duration===null?{}:{duration}),...options.message,assets:assets.slice(0,n),expectedURL:origin+(options.bound||"")+pathname},
     location:{origin,pathname:(options.prefix||"")+pathname,href:origin+(options.prefix||"")+pathname},document,
     KeyboardEvent:class {constructor(_,init){this.key=init.key;}},HTMLInputElement:class {},getComputedStyle:()=>({visibility:"visible"}),setTimeout:f=>f()
   })};
@@ -91,7 +92,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor({color}){colors.push(color);},setBadgeText({text}){badges.push(text);},setTitle({title}){titles.push(title);}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.3"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.4"}),connectNative:()=>port},
     scripting:{executeScript({target,args}){
       targeted.push(target);
       return [{documentId:"doc",result:args?{credits:42}:tab.url}];
@@ -102,7 +103,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   assert.equal(targeted.length,0);
   await chrome.action.onClicked.fire(tab);
   const msg={op:"quote",project,id:"abc"};
-  const state = {ready:true,version:"0.1.3",paused_reason:"本地保护已开启，未查询 Google 状态"};
+  const state = {ready:true,version:"0.1.4",paused_reason:"本地保护已开启，未查询 Google 状态"};
   await port.onMessage.fire(state);
   assert.equal(badges.at(-1),"Ⅱ");
   assert.match(titles.at(-1),/暂停报价.*本地保护.*未查询 Google 状态/);
@@ -160,7 +161,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.3"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.4"}),connectNative:()=>port},
     scripting:{executeScript({args}){
       if(!args) return [{documentId:"doc",result:tab.url}];
       started();
@@ -169,7 +170,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   };
   vm.runInNewContext(worker,{chrome,quote(){}});
   await chrome.action.onClicked.fire(tab);
-  const state={ready:true,version:"0.1.3",paused_reason:null};
+  const state={ready:true,version:"0.1.4",paused_reason:null};
   await port.onMessage.fire(state);
   const result=port.onMessage.fire({op:"quote",project,id:"q"});
   await running;
@@ -218,4 +219,15 @@ test("persistent duplicate thumbnails never clear the composer or return a price
   const page=composer(10,30,{animation:99});
   assert.equal((await page.run(2)).stage,"selection");
   assert(!page.clicks.includes("清除提示"));
+});
+
+test("image quotes need no duration and malformed video jobs never become stills",async()=>{
+  for(const message of [{kind:"video"},{kind:undefined},{kind:"image",duration:10},{kind:"video",duration:null}]){
+    const page=composer(null,0,{message});
+    assert.equal((await page.run(2)).stage,"parameters");
+    assert.equal(page.clicks.length,0);
+  }
+  const draft=composer(null,0,{draft:"existing"});
+  assert.equal((await draft.run(2)).stage,"draft");
+  assert.equal(draft.clicks.length,0);
 });

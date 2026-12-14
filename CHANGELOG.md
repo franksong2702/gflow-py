@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Chrome quote extension 0.1.4 sends an explicit image or video type instead of relying on a null duration. Parameter, agent, draft and attachment failures now have separate diagnostics. Reload the extension after upgrading.
+
 - Chrome quote extension 0.1.3 adds `extension inspect` for the connected project's visible image names. It handles icon labels and transient previews and reports which verification step stopped. Reload the unpacked extension after upgrading.
 
 - Check the saved project against the connected tab locally with `extension doctor` before resuming. Human-readable pause messages distinguish local protection from live Google status.

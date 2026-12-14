@@ -23,10 +23,10 @@ from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 QUOTE_TIMEOUT = 22
 LIMIT = 8192
-STAGES = ("project", "draft", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup")
+STAGES = ("project", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup")
 Row = dict[str, Any]
 
 
@@ -210,7 +210,11 @@ def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: 
     validate(project, names, seconds)
     with risk_scope(profile):
         token = secrets.token_hex(16)
-        _send(dict(id=token, op="quote", project=project, assets=names, duration=seconds))
+        message: Row = dict(id=token, op="quote", project=project, assets=names,
+                            kind="image" if seconds is None else "video")
+        if seconds is not None:
+            message["duration"] = seconds
+        _send(message)
         reply = _wait_reply(conn, profile, token, notify)
         if reply.get("error") in ("timeout", "client_closed", "slider", "blocked", "finishing"):
             return {"error": reply["error"]}

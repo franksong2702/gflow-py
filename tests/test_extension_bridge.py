@@ -116,7 +116,10 @@ def test_real_host_quote_then_disconnect(home):
                 args.extend(["--duration", str(duration)])
             result = pool.submit(call, *args)
             req = read(proc)
-            assert req["op"] == "quote" and req["assets"] == names and req["duration"] == duration
+            assert req["op"] == "quote" and req["assets"] == names
+            assert req["kind"] == ("image" if duration is None else "video")
+            assert ("duration" in req) == (duration is not None)
+            assert req.get("duration") == duration
             send(proc, {"id": req["id"], "credits": price})
             data = result.result(timeout=5)
             assert data["estimated_credits"] == price and data["submitted"] is False

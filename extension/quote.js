@@ -1,5 +1,5 @@
 // Chrome serializes this function. Keep every operation packaged and self-contained.
-export async function quote({op="quote", project, assets, duration, expectedURL, id}) {
+export async function quote({op="quote", project, assets, kind, duration, expectedURL, id}) {
   let stage = "project";
   const stop = () => { throw Error("unverified"); };
   const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
@@ -56,7 +56,7 @@ export async function quote({op="quote", project, assets, duration, expectedURL,
     await wait(160);
     guard();
   }
-  const video = duration !== null;
+  const video = kind === "video";
   const model = video ? "Omni 1.2 Flash" : "Nano Banana 3";
   const settings = video ? ["视频","帧","720p","9:16","x1"] : ["图片","2K","中","x1"];
   const selected = () => all('img[alt="素材图片"]').map(el=>el.currentSrc || el.src);
@@ -141,10 +141,16 @@ export async function quote({op="quote", project, assets, duration, expectedURL,
     guard();
     if(op==="inspect") return inventory();
     if(op!=="quote") stop();
-    stage="draft";
+    stage="parameters";
+    if(!video && (kind!=="image" || duration!==undefined)) stop();
     if(!Array.isArray(assets) || ![1,2].includes(assets.length) || assets.some(n=>typeof n!=="string"||!n.trim()) ||
        (video && (!Number.isInteger(duration)||duration<3||duration>(assets.length===2?10:15)))) stop();
-    if(!text(button("Flow 智能体")).includes("spark_off") || !empty() || selected().length ||
+    stage="agent";
+    if(!text(button("Flow 智能体")).includes("spark_off")) stop();
+    stage="draft";
+    if(!empty()) stop();
+    stage="attachments";
+    if(selected().length ||
       all('button,[role=button]').some(el=>label(el)==="清除提示")) stop();
     stage="settings";
     await click(button("设置触发器"));
