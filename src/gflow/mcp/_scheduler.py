@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from .._stats import event
-from .._mcp_pause import PauseStore, check_pause, pause_state, risk_code_event
+from .._mcp_pause import PauseStore, check_pause, pause_state, persist_risk
 from ..client import FlowClient
 from ..exceptions import (
     GFlowError, NotFoundError, ProfileLockedError, QuotaExceededError, RateLimitedError,
@@ -121,8 +121,10 @@ class GenerationScheduler:
 
     def _observe(self, exc: GFlowError) -> None:
         if isinstance(exc, RiskChallengedError):
-            self._pause("risk", exc)
-            risk_code_event(self._profile, exc)
+            if self._profile:
+                persist_risk(self._profile, exc)
+            if not self._profile or exc.details.get("pause_storage_error"):
+                self._memory_stop = "risk"
         elif isinstance(exc, QuotaExceededError):
             self._pause("quota", exc)
         elif isinstance(exc, RateLimitedError) and not isinstance(exc, ProfileLockedError):
@@ -135,6 +137,17 @@ class GenerationScheduler:
                 self._until = until
                 self._raw_delay = raw
             exc.details.update(self._cooldown())
+
+    @contextmanager
+    def session(self) -> Iterator[None]:
+        """Guard bootstrap and reads without reserving capacity or blocking on render quota."""
+        reason, _ = pause_state(self._pauses, self._memory_stop)
+        check_pause(reason, render=False, details={}, profile=self._profile)
+        try:
+            yield
+        except RiskChallengedError as exc:
+            self._observe(exc)
+            raise
 
     def check_mutation(self) -> None:
         self._check()

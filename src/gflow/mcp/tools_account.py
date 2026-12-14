@@ -10,6 +10,7 @@ from ..client import (
     FlowClient,
 )
 from ..exceptions import ValidationError
+from .._mcp_pause import risk_scope
 from ..paths import load_context, save_context
 from ._errors import structured_tool
 from ._filelink import DEFAULT_UPLOAD_TTL_SECONDS
@@ -48,11 +49,12 @@ def register(ctx: ToolContext) -> None:
         if restricted and target_profile != resolved_profile:
             raise ValidationError(_PROFILE_SWITCH_DISABLED)
         if target_profile != resolved_profile:
-            async with FlowClient.from_storage(profile=target_profile) as temp_client:
-                user, credits = await asyncio.gather(
-                    temp_client.whoami(),
-                    temp_client.get_credits(),
-                )
+            with risk_scope(target_profile):
+                async with FlowClient.from_storage(profile=target_profile) as temp_client:
+                    user, credits = await asyncio.gather(
+                        temp_client.whoami(),
+                        temp_client.get_credits(),
+                    )
             ctx = load_context(target_profile)
             return {
                 "profile": target_profile,
@@ -66,7 +68,8 @@ def register(ctx: ToolContext) -> None:
             }
 
         client = await manager.get()
-        user, credits = await asyncio.gather(client.whoami(), client.get_credits())
+        with scheduler.session():
+            user, credits = await asyncio.gather(client.whoami(), client.get_credits())
         ctx = load_context(resolved_profile)
         return {
             "profile": resolved_profile,
@@ -120,8 +123,9 @@ def register(ctx: ToolContext) -> None:
         if restricted and target_profile != resolved_profile:
             raise ValidationError(_PROFILE_SWITCH_DISABLED)
         if target_profile != resolved_profile:
-            async with FlowClient.from_storage(profile=target_profile) as temp_client:
-                projects = await temp_client.list_projects(limit=limit)
+            with risk_scope(target_profile):
+                async with FlowClient.from_storage(profile=target_profile) as temp_client:
+                    projects = await temp_client.list_projects(limit=limit)
             ctx = load_context(target_profile)
             return {
                 "profile": target_profile,
@@ -130,7 +134,8 @@ def register(ctx: ToolContext) -> None:
                 "projects": [p.to_dict() for p in projects],
             }
         client = await manager.get()
-        projects = await client.list_projects(limit=limit)
+        with scheduler.session():
+            projects = await client.list_projects(limit=limit)
         ctx = load_context(resolved_profile)
         return {
             "active_project_id": ctx.get("project_id"),
@@ -165,7 +170,8 @@ def register(ctx: ToolContext) -> None:
     async def flow_project_use(project_id: str) -> dict[str, Any]:
         """Set the active Google Flow project (accepts full UUID, unique prefix, or exact title)."""
         client = await manager.get()
-        proj = await client.get_project(project_id)
+        with scheduler.session():
+            proj = await client.get_project(project_id)
         ctx = load_context(resolved_profile)
         ctx["project_id"] = proj.id
         ctx["project_title"] = proj.title
@@ -190,7 +196,8 @@ def register(ctx: ToolContext) -> None:
         client = await manager.get()
         if confirm:
             scheduler.check_mutation()
-        proj = await client.get_project(project_id)
+        with scheduler.session():
+            proj = await client.get_project(project_id)
         if not confirm:
             return {
                 "status": "needs_confirmation",
@@ -214,7 +221,8 @@ def register(ctx: ToolContext) -> None:
     async def flow_project_contents(project_id: str | None = None) -> dict[str, Any]:
         """Inspect all workflows, generated images/videos, and Scene Builder timelines in a project."""
         client = await manager.get()
-        contents = await client.get_project_contents(project_id)
+        with scheduler.session():
+            contents = await client.get_project_contents(project_id)
         return {
             "project_id": contents.project_id,
             "workflow_count": len(contents.workflows),

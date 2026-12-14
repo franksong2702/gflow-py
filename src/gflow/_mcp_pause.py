@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from ._stats import event
@@ -87,13 +89,35 @@ def check_profile(profile: str, *, render: bool = False) -> None:
     check_pause(reason, render=render, details={}, profile=profile)
 
 
+@contextmanager
+def risk_scope(profile: str) -> Iterator[None]:
+    """Guard an independent profile, including bootstrap and reads."""
+    check_profile(profile)
+    with capture_risk(profile):
+        yield
+
+
+@contextmanager
+def capture_risk(profile: str | None) -> Iterator[None]:
+    """Save the first upstream risk result before a caller can catch or transform it."""
+    try:
+        yield
+    except RiskChallengedError as exc:
+        if profile:
+            persist_risk(profile, exc)
+        raise
+
+
 def persist_risk(profile: str | None, exc: GFlowError) -> None:
     """Persist the upstream stop independently of opt-in/out telemetry."""
     if exc.error_code != RiskChallengedError.error_code or exc.details.get("paused_reason"):
         return
     try:
         profile = get_active_profile(profile)
+        if getattr(exc, "_risk_saved_for", None) == profile:
+            return
         PauseStore(profile).record("risk")
+        setattr(exc, "_risk_saved_for", profile)
     except (OSError, GFlowError):
         exc.details["pause_storage_error"] = True
         return

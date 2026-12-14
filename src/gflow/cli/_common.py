@@ -39,7 +39,7 @@ class CliState:
             check_pause(PAUSE_STATE_UNREADABLE, render=render, details={}, profile=self.profile)
 
     def make_client(self) -> FlowClient:
-        self.profile = get_active_profile(self.profile)
+        self.check_write(render=False)
         client = FlowClient.from_storage(
             profile=self.profile,
             storage_path=self.storage,

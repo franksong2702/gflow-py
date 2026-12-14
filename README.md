@@ -173,7 +173,11 @@ Use `flow_scheduler_status` to check pending jobs, capacity and cooldown locally
 Images and videos share a conservative local pool of four outputs by default.
 Risk and quota pauses survive restart and require operator recovery. CLI writes
 also honor these pauses, including `batch --resume`. Use `batch --dry-run --offline` for planning during a risk stop.
-Online planning and automatic session recovery are paused.
+During a risk pause, the CLI and MCP block new Flow requests, including login,
+account reads, online planning, polling, and signed media downloads. Calls
+already in flight may finish. Local status, statistics, offline planning and
+previously exported local files remain available. A quota pause alone still
+allows reads. After operator review, clear the risk pause before logging in.
 
 **Pacing from v0.8.1.** MCP defaults to one pending output across images and videos
 (`GFLOW_MCP_MAX_PENDING_OUTPUTS=1`). Requests for multiple outputs need an explicit

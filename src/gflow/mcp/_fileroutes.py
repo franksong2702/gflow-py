@@ -105,6 +105,14 @@ def compute_file_checksum(path: Path) -> tuple[int, str]:
     return size, h.hexdigest()
 
 
+def _download_error(exc: GFlowError) -> PlainTextResponse:
+    if isinstance(exc, RiskChallengedError):
+        return PlainTextResponse("RISK_CHALLENGED", status_code=403, headers={"Cache-Control": "no-store"})
+    if isinstance(exc, NotFoundError):
+        return PlainTextResponse(str(exc), status_code=404)
+    return PlainTextResponse(f"Upstream Google Flow error: {exc}", status_code=502)
+
+
 def register_file_routes(
     mcp: FastMCP,
     config: FileTransferConfig,
@@ -163,15 +171,17 @@ def register_file_routes(
             if not media_id:
                 return PlainTextResponse("Missing media_id in token.", status_code=400)
 
-            client = await get_client()
-            item = await client.get_media(media_id)
+            with scheduler.session():
+                client = await get_client()
+                item = await client.get_media(media_id)
             if not item.download_url:
                 return PlainTextResponse(
                     f"Media {media_id} is not ready yet (status={item.status}).",
                     status_code=409,
                 )
 
-            data, upstream_ctype = await client._rpc.download_bytes(item.download_url)
+            with scheduler.session():
+                data, upstream_ctype = await client._rpc.download_bytes(item.download_url)
             ctype = (
                 upstream_ctype
                 or item.mime_type
@@ -192,10 +202,8 @@ def register_file_routes(
                     "X-GFlow-SHA256": sha_hex,
                 },
             )
-        except NotFoundError as exc:
-            return PlainTextResponse(str(exc), status_code=404)
         except GFlowError as exc:
-            return PlainTextResponse(f"Upstream Google Flow error: {exc}", status_code=502)
+            return _download_error(exc)
         finally:
             _inflight_downloads -= 1
 

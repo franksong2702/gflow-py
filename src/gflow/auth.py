@@ -616,6 +616,7 @@ async def login_via_browser(
     require_display()
     _resolve_headless(None)
     resolved_profile = get_active_profile(profile)
+    check_profile(resolved_profile)
     browser_dir = get_browser_profile_dir(resolved_profile)
     dest = storage_override or get_storage_state_path(resolved_profile)
     dest.parent.mkdir(parents=True, exist_ok=True)

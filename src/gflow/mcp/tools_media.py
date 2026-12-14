@@ -361,7 +361,8 @@ def register(ctx: ToolContext) -> None:
         `dimension_mismatch=True` when the measured size differs from the metadata.
         """
         client = await manager.get()
-        item = await client.get_media(media_id)
+        with scheduler.session():
+            item = await client.get_media(media_id)
         data = _serialize_media(item, file_transfer)
         data.setdefault("dimensions_source", getattr(item, "dimensions_source", None))
         is_video = item.media_type == "video" or (item.mime_type or "").startswith("video/")
@@ -369,12 +370,14 @@ def register(ctx: ToolContext) -> None:
         raw_bytes: bytes | None = None
         if output_path is not None:
             # Download once to disk, then checksum/probe the saved file (no second download).
-            saved = await client.download_media(item, output_path=output_path)
+            with scheduler.session():
+                saved = await client.download_media(item, output_path=output_path)
             data["saved_path"] = str(saved)
             if include_checksum or want_probe:
                 raw_bytes = saved.read_bytes()
         elif (include_checksum or want_probe) and item.download_url:
-            raw_bytes, _ = await client._rpc.download_bytes(item.download_url)
+            with scheduler.session():
+                raw_bytes, _ = await client._rpc.download_bytes(item.download_url)
         if include_checksum and raw_bytes is not None:
             data["file_size_bytes"] = len(raw_bytes)
             data["sha256"] = hashlib.sha256(raw_bytes).hexdigest()
