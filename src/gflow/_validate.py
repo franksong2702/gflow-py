@@ -23,7 +23,7 @@ from ._proto import (
     resolve_video_resolution,
     video_generation_mode,
 )
-from .exceptions import ValidationError
+from .exceptions import ValidationError, VideoShapeError
 
 MAX_COUNT = 4
 MAX_REFERENCES = 3
@@ -73,10 +73,6 @@ def check_long_omni(paid: bool, model_key: str) -> None:
         raise ValidationError(
             f"{reason}: maximum 10s for Omni. Choose 3–10s or verify a paid plan for 11–15s."
         )
-
-
-class VideoShapeError(ValidationError):
-    """Invalid for a new dispatch, but does not invalidate stored jobs."""
 
 
 _OMNI_MODES = {"TEXT": "t2v", "START_FRAME": "i2v", "START_END_FRAMES": "i2v_fl",

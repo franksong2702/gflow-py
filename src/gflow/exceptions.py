@@ -118,6 +118,10 @@ class ValidationError(GFlowError):
     next_action = "fix_input"
 
 
+class VideoShapeError(ValidationError):
+    """Invalid for a new dispatch, but does not invalidate stored jobs."""
+
+
 class NotFoundError(GFlowError):
     """Requested project, scene, job_id, or media_id does not exist."""
 

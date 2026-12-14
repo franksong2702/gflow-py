@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from ._proto.models import IMAGE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS
+from ._proto.models import LITE_KEYS, IMAGE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS
 from ._model_policy import NB_PRO_RETIREMENT, pro_retired
 from ._validate import (
     MAX_COUNT, MAX_EDIT_VIDEO_SECONDS, MAX_REFERENCES, MIN_EDIT_VIDEO_SECONDS,
@@ -102,6 +102,11 @@ def _account(
     return {"status": "mixed", "seconds_by_status": groups}
 
 
+def lite_duration_conflict(item: ModelVariant) -> bool:
+    """A catalog duration is evidence about the key, never a request selector."""
+    return item.kind == "video" and item.key in LITE_KEYS and item.duration_seconds not in (None, 8)
+
+
 def _catalog_flags(
     models: Sequence[ModelVariant] | None, family: str,
 ) -> dict[str, set[bool | None]] | None:
@@ -110,7 +115,7 @@ def _catalog_flags(
     flags: dict[str, set[bool | None]] = {}
     for item in models:
         if item.kind == family:
-            flags.setdefault(item.key, set()).add(item.enabled)
+            flags.setdefault(item.key, set()).add(None if lite_duration_conflict(item) and item.enabled else item.enabled)
     return flags
 
 

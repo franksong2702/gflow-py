@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from .._observe import quote, balance
-from ..capabilities import catalog_status
+from ..capabilities import catalog_status, lite_duration_conflict
 from .._budget import (
     enforce_credit_cap,
     estimate_credits_from_catalog,
@@ -45,6 +45,8 @@ def _dispatch_models(models: list[ModelVariant] | None, kind: str, key: str) -> 
             "Check account capabilities for this mode and duration before choosing a model.",
             details={"model_key": key, "kind": kind, "catalog_status": status},
         )
+    if any(lite_duration_conflict(m) for m in matches):
+        raise ValidationError("Catalog duration conflicts with the 8s Lite request.")
     return matches
 
 
