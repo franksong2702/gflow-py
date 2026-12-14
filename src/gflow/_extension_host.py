@@ -1,8 +1,11 @@
 """Single-project, user-local Native Messaging host. Only ping and quote are allowed."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import suppress
 import json
 import os
+import re
 import secrets
 import select
 import socket
@@ -13,14 +16,15 @@ from pathlib import Path
 from typing import Any
 
 from ._batch_lock import exclusive
-from ._mcp_pause import check_profile, risk_scope
+from ._mcp_pause import check_profile, persist_risk, risk_scope
 from ._web_batch import _valid_id
 from .exceptions import GFlowError, RiskChallengedError, ValidationError
 from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
+QUOTE_TIMEOUT = 22
 LIMIT = 8192
 Row = dict[str, Any]
 
@@ -38,11 +42,22 @@ def validate(project: str, assets: list[str], duration: int | None) -> None:
         raise ValidationError("Invalid clip duration.")
 
 
+def _exact(size: int) -> bytes:
+    # Do not prefetch a second frame past select().
+    data = bytearray()
+    while len(data) < size:
+        chunk = os.read(sys.stdin.fileno(), size - len(data))
+        if not chunk:
+            raise EOFError
+        data.extend(chunk)
+    return bytes(data)
+
+
 def _native_read() -> Row:
-    size, = struct.unpack("=I", sys.stdin.buffer.read(4))
+    size, = struct.unpack("=I", _exact(4))
     if not 0 < size <= LIMIT:
         raise ValueError
-    data = json.loads(sys.stdin.buffer.read(size))
+    data = json.loads(_exact(size))
     if not isinstance(data, dict):
         raise ValueError
     return data
@@ -80,11 +95,24 @@ def request(profile: str, project: str | None = None, assets: list[str] | None =
             conn.connect(str(address()))
             conn.sendall(json.dumps(task, ensure_ascii=False).encode() + b"\n")
             result = _line(conn)
+    except TimeoutError:
+        raise ValidationError("Local quote timed out. Check the Flow draft before continuing.") from None
     except (OSError, ValueError, AttributeError):
         raise ValidationError("No extension connection. Click the extension on the target Flow project.") from None
     if result.get("error") == "risk":
         raise RiskChallengedError("Flow reported unusual activity. Check profile status.")
-    if result.get("error") or result.get("version") != VERSION:
+    if result.get("error"):
+        messages = {
+            "timeout": "Flow page timed out. Inspect the draft before requesting another quote.",
+            "profile": "Wrong extension profile. Use the profile registered at installation.",
+            "project": "The connected Flow project does not match the requested project.",
+            "unverified": "Could not verify the page response. Inspect the draft and settings.",
+            "finishing": "Previous page action still finishing. Inspect the draft before continuing.",
+            "slider": "Could not verify the duration. Set it manually in Flow.",
+            "blocked": "Quote blocked. Check extension doctor and the profile pause state.",
+        }
+        raise ValidationError(messages.get(result["error"], "Invalid local quote request."))
+    if result.get("version") != VERSION:
         raise ValidationError("Extension refused the request. Check profile, project, settings and connection.")
     return result
 
@@ -98,7 +126,47 @@ def paused_reason(profile: str) -> str | None:
     return None
 
 
-def _handle(task: Row, profile: str, project: str) -> Row:
+def _read_reply(profile: str, token: str) -> Row:
+    reply = _native_read()
+    if reply.get("error") == "risk":
+        # A late risk signal must still stop the profile.
+        raise RiskChallengedError("Flow reported unusual activity.")
+    reply_id = reply.get("id")
+    if not isinstance(reply_id, str) or not re.fullmatch(r"[0-9a-f]{32}", reply_id):
+        return {"error": "unverified"}
+    if reply_id != token:
+        # Discard stale checks and results without extending the current deadline.
+        return {}
+    check_profile(profile)
+    if reply.get("op") == "check":
+        _send(dict(op="permit", id=token))
+        return {}
+    return reply
+
+
+def _wait_reply(conn: socket.socket, profile: str, token: str, notify: Callable[[], None]) -> Row:
+    deadline = time.monotonic() + QUOTE_TIMEOUT
+    finished = False
+    try:
+        while (remaining := deadline - time.monotonic()) > 0:
+            ready = select.select([sys.stdin, conn], [], [], min(remaining, 0.2))[0]
+            notify()
+            check_profile(profile)
+            if conn in ready:
+                return {"error": "client_closed"}
+            if sys.stdin in ready:
+                reply = _read_reply(profile, token)
+                if reply:
+                    finished = reply.get("id") == token
+                    return reply
+        return {"error": "timeout"}
+    finally:
+        # Revoke the document's next action even when the caller disappears.
+        if not finished:
+            _send(dict(op="cancel", id=token))
+
+
+def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: Callable[[], None]) -> Row:
     if task.get("profile") != profile:
         return {"error": "profile"}
     if task.get("op") == "ping":
@@ -110,14 +178,9 @@ def _handle(task: Row, profile: str, project: str) -> Row:
     with risk_scope(profile):
         token = secrets.token_hex(16)
         _send(dict(id=token, op="quote", project=project, assets=names, duration=seconds))
-        if not select.select([sys.stdin], [], [], 22)[0]:
-            raise TimeoutError
-        reply = _native_read()
-        if reply.get("id") != token:
-            raise ValueError
-        if reply.get("error") == "risk":
-            raise RiskChallengedError("Flow reported unusual activity.")
-        check_profile(profile)
+        reply = _wait_reply(conn, profile, token, notify)
+        if reply.get("error") in ("timeout", "client_closed", "slider", "blocked", "finishing"):
+            return {"error": reply["error"]}
         price = reply.get("credits")
         if reply.get("error") or type(price) is not int or price < 0:
             return {"error": "unverified"}
@@ -126,6 +189,23 @@ def _handle(task: Row, profile: str, project: str) -> Row:
                     resolution="720p" if seconds else "2K", thinking=None if seconds else "medium",
                     count=1, aspect_ratio="9:16", input_count=len(names), asset_identity="thumbnail_only",
                     estimated_credits=price)
+
+
+def _client(conn: socket.socket, profile: str, project: str, notify: Callable[[], None]) -> None:
+    conn.settimeout(2)
+    try:
+        task = _line(conn)
+    except (OSError, ValueError, RecursionError):
+        return
+    try:
+        notify()
+        response = _handle(task, profile, project, conn, notify)
+    except RiskChallengedError:
+        response = {"error": "risk"}
+    except GFlowError:
+        response = {"error": "blocked"}
+    with suppress(OSError):
+        conn.sendall(json.dumps(response).encode() + b"\n")
 
 
 def _serve(server: socket.socket, profile: str, project: str) -> None:
@@ -143,26 +223,27 @@ def _serve(server: socket.socket, profile: str, project: str) -> None:
         notify()
         ready = select.select([server, sys.stdin], [], [], 1)[0]
         if sys.stdin in ready:
-            return
+            try:
+                late = _native_read()
+            except EOFError:
+                return
+            if late.get("error") == "risk":
+                persist_risk(profile, RiskChallengedError("Flow reported unusual activity."))
+            continue
         if server not in ready or time.monotonic() >= deadline:
             continue
         with server.accept()[0] as conn:
-            conn.settimeout(2)
-            try:
-                task = _line(conn)
-                notify()
-                response = _handle(task, profile, project)
-            except RiskChallengedError:
-                response = {"error": "risk"}
-            except GFlowError:
-                response = {"error": "blocked"}
-            conn.sendall(json.dumps(response).encode() + b"\n")
+            _client(conn, profile, project, notify)
 
 
 def main() -> int:
     if len(sys.argv) != 3 or sys.argv[2] != ORIGIN:
         return 1
-    profile = validate_profile_name(sys.argv[1])
+    try:
+        profile = validate_profile_name(sys.argv[1])
+    except ValidationError:
+        _send({"error": "profile"})
+        return 1
     hello = _native_read()
     project = hello.get("project", "")
     if not _valid_id(project) or hello.get("version") != VERSION:
@@ -191,5 +272,5 @@ if __name__ == "__main__":
     except GFlowError:
         _send({"error": "busy"})
         sys.exit(1)
-    except (OSError, ValueError, struct.error):
+    except (OSError, EOFError, ValueError, struct.error):
         sys.exit(1)

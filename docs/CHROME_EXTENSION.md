@@ -11,7 +11,8 @@ the protocol and page logic. Live Chrome compatibility and risk outcomes are unv
 Use a trusted build of gflow-py that includes this feature. Replace NAME with
 the local profile corresponding to the signed-in Google account. Verify the
 account yourself. The bridge checks the local profile and project ID but cannot
-verify which Google account is active. A paused profile stays blocked.
+verify which Google account is active. A risk pause or unreadable pause record blocks quotes. A quota-only pause
+blocks rendering but permits this non-rendering estimate.
 
 1. Run `gflow -p NAME extension install`. This writes a user-level Chrome native
    host registration and copies the bundled files under `GFLOW_HOME/chrome-quote`.
@@ -24,7 +25,9 @@ verify which Google account is active. A paused profile stays blocked.
 4. Check the badge and run `gflow -p NAME extension doctor`. Both
    `installed` and `connected` should be true. **PAUSE** means the local bridge
    is connected but quotes are blocked. The host checks the local pause marker
-   once a second without contacting Flow. **ON** means the local check passed.
+   once a second while idle and before every page action during a quote.
+   These checks stay local. A pause cancels the pending quote. It cannot undo
+   a click already dispatched. Inspect partial selections before continuing. **ON** means the local check passed.
    **OFF** means disconnected. Hover over the icon for the reason. Check the
    reported `paused_reason` and `quote_enabled` before requesting a price.
    Connecting never clears a pause. Keep the project tab active
@@ -47,7 +50,9 @@ The result contains `source=flow_web_extension`, `estimated_credits` and
 The adapter checks ordered thumbnails, not media IDs. It reads visible seconds
 after each slider step. If the slider does not respond, set the duration manually.
 On success it clears its own temporary selections. Settings may remain changed.
-On failure inspect the draft for partial selections. A visible risk challenge
+On failure inspect the draft for partial selections. A quote times out
+after 22 seconds. A timeout or disconnected CLI cancels that quote without
+automatically starting another one. A new request requires a fresh action check. A visible risk challenge
 stops the operation and a reported risk pauses the configured profile.
 Do not retry or change accounts after a challenge.
 

@@ -59,7 +59,7 @@ def connected(reason=None):
     installed = call("extension", "install")
     host = Path(installed["directory"]).parent / "host"
     with subprocess.Popen([host, bridge.ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE) as proc:
+                          stderr=subprocess.PIPE, bufsize=0) as proc:
         try:
             send(proc, dict(project=PROJECT, version=bridge.VERSION))
             assert read(proc) == dict(ready=True, version=bridge.VERSION, paused_reason=reason)
@@ -193,3 +193,81 @@ def test_paused_attach_resume_and_pause_on_same_connection(home):
         assert read(proc)["paused_reason"] == "RISK_CHALLENGED"
         assert not call("extension", "doctor")["quote_enabled"]
         assert store.active() == "risk"
+
+
+def test_pause_before_next_page_action_cancels_inflight(home):
+    from gflow.exceptions import RiskChallengedError
+
+    with connected() as proc, ThreadPoolExecutor(1) as pool:
+        result = pool.submit(bridge.request, "demo", PROJECT, ["a"])
+        token = read(proc)["id"]
+        send(proc, dict(id=token, op="check"))
+        assert read(proc) == dict(id=token, op="permit")
+        PauseStore("demo").record("risk")
+        send(proc, dict(id=token, op="check"))
+        assert read(proc)["paused_reason"] == "RISK_CHALLENGED"
+        assert read(proc) == dict(op="cancel", id=token)
+        with pytest.raises(RiskChallengedError):
+            result.result(timeout=3)
+        assert call("extension", "doctor")["connected"]
+
+
+def test_local_client_disappears_and_bridge_survives(home):
+    import socket
+
+    with connected() as proc:
+        for payload in (b"", b"not-json\n", b"[]\n"):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.connect(str(bridge.address()))
+                conn.sendall(payload)
+            assert bridge.request("demo")["connected"]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(str(bridge.address()))
+            conn.sendall(json.dumps(dict(profile="demo", op="quote", project=PROJECT, assets=["a"])).encode()+b"\n")
+            token = read(proc)["id"]
+        assert read(proc) == dict(id=token, op="cancel")
+        send(proc, dict(id=token, error="risk"))
+        assert read(proc)["paused_reason"] == "RISK_CHALLENGED"
+        assert bridge.request("demo")["connected"]
+
+
+def test_quote_timeout_does_not_kill_connection(home):
+    with connected() as proc, ThreadPoolExecutor(1) as pool:
+        result = pool.submit(bridge.request, "demo", PROJECT, ["a"])
+        token = read(proc)["id"]
+        with pytest.raises(ValidationError, match="page timed out"):
+            result.result(timeout=28)
+        assert read(proc) == dict(id=token, op="cancel")
+        assert bridge.request("demo")["connected"]
+        result = pool.submit(bridge.request, "demo", PROJECT, ["b"])
+        new = read(proc)["id"]
+        assert new != token
+        send(proc, dict(id=token, credits=99))
+        send(proc, dict(id=token, op="check"))
+        send(proc, dict(id=new, op="check"))
+        assert read(proc) == dict(id=new, op="permit")
+        send(proc, dict(id=new, credits=8))
+        assert result.result(timeout=3)["estimated_credits"] == 8
+
+
+def test_quota_only_does_not_block_non_render_quotes(home):
+    PauseStore("demo").record("quota")
+    with connected():
+        assert call("extension", "doctor")["quote_enabled"]
+
+
+def test_invalid_profile_not_reported_as_busy(home):
+    result = subprocess.run([sys.executable, "-I", "-m", "gflow._extension_host", "../bad", bridge.ORIGIN],
+                            input=b"", capture_output=True, timeout=5)
+    assert result.returncode == 1
+    assert json.loads(result.stdout[4:]) == {"error": "profile"}
+
+
+def test_previous_script_still_running_has_specific_error(home):
+    with connected() as proc, ThreadPoolExecutor(1) as pool:
+        result = pool.submit(bridge.request, "demo", PROJECT, ["a"])
+        req = read(proc)
+        send(proc, dict(id=req["id"], error="finishing"))
+        with pytest.raises(ValidationError, match="still finishing"):
+            result.result(timeout=3)
+        assert bridge.request("demo")["connected"]

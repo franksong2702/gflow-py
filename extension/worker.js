@@ -3,15 +3,30 @@ import { quote } from "./quote.js";
 const version = chrome.runtime.getManifest().version;
 const projectURL = /^https:\/\/flow\.google\.com\/(?:u\/\d+\/)?project\/([a-f0-9-]{36})(?:[?#].*)?$/;
 let session;
+// A revoked script can still be finishing a click. Keep its document reserved
+// until executeScript settles, even if the native port reconnects.
+const running = new Set();
 
 function badge(text, title) {
   chrome.action.setBadgeText({text});
   chrome.action.setTitle({title});
 }
 
+function settle(current, allowed) {
+  const reply = current.pending;
+  current.pending = undefined;
+  if (reply) reply(allowed);
+}
+
+function cancel(current) {
+  current.busy = false;
+  settle(current, false);
+}
+
 function stop(current, reason) {
   if (!current || session !== current) return;
   session = undefined;
+  cancel(current);
   current.port.disconnect();
   badge(reason ? "OFF" : "", reason || "Connect this Flow project for quotes");
 }
@@ -25,14 +40,35 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 
 // A disconnected port cannot cancel an injected script already running.
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  respond(Boolean(session?.busy && !session.paused && message?.op==="attached" && message.id===session.busy &&
-    sender.tab?.id===session.id && sender.documentId===session.documentId && sender.url===session.url));
+  const current = session;
+  if (!current?.busy || current.paused || current.pending || message?.op!=="attached" ||
+      message.id!==current.busy || sender.tab?.id!==current.id ||
+      sender.documentId!==current.documentId || sender.url!==current.url) {
+    respond(false);
+    return;
+  }
+  // Check the local pause marker before every click or slider adjustment.
+  current.pending = respond;
+  try {
+    current.port.postMessage({op:"check", id:current.busy});
+    return true;
+  } catch {
+    stop(current, "本地连接已断开");
+  }
 });
 
 async function handle(current, msg) {
   if (session !== current) return;
+  if (msg.op==="permit" || msg.op==="cancel") {
+    if (current.busy && msg.id===current.busy) {
+      if (msg.op==="cancel") cancel(current);
+      else settle(current, !current.paused);
+    }
+    return;
+  }
   if (msg.error) {
     const reasons = {
+      profile:"本地档案名称无效，请检查扩展注册",
       version:"扩展与本地程序版本不符，请重新加载扩展",
       permissions:"本地目录权限异常，请检查 GFLOW_HOME",
       busy:"已有项目连接，请先断开原连接",
@@ -42,6 +78,7 @@ async function handle(current, msg) {
   }
   if (msg.ready && msg.version === version) {
     current.paused = msg.paused_reason !== null;
+    if (current.paused) cancel(current);
     if (current.paused) badge("PAUSE", "已连接 · 暂停报价 · " + (msg.paused_reason || "状态未知"));
     else badge("ON", "已连接 · 可报价 · 点击断开");
     return;
@@ -51,20 +88,29 @@ async function handle(current, msg) {
     current.port.postMessage({id:msg.id,error:"blocked"});
     return;
   }
+  if (running.has(current.documentId)) {
+    current.port.postMessage({id:msg.id,error:"finishing"});
+    return;
+  }
+  running.add(current.documentId);
   current.busy = msg.id;
   try {
     const tab = await chrome.tabs.get(current.id);
+    if (current.busy!==msg.id) return;
     if (!tab.active || tab.url !== current.url || session !== current) throw Error();
     const [response] = await chrome.scripting.executeScript({
       target: {tabId: current.id, documentIds: [current.documentId]},
       func: quote, args: [{...msg, expectedURL:current.url}]
     });
     if (session !== current || response.documentId !== current.documentId) return;
-    current.port.postMessage({id:msg.id, ...response.result});
+    if (current.busy===msg.id || response.result?.error==="risk") {
+      current.port.postMessage({id:msg.id, ...response.result});
+    }
   } catch {
-    stop(current, "项目页已变化、未激活或脚本执行失败");
+    if (current.busy===msg.id) stop(current, "项目页已变化、未激活或脚本执行失败");
   } finally {
-    current.busy = false;
+    running.delete(current.documentId);
+    if (current.busy===msg.id) cancel(current);
   }
 }
 
@@ -84,6 +130,7 @@ chrome.action.onClicked.addListener(async tab => {
       const reason = chrome.runtime.lastError?.message;
       if (session === current) {
         session = undefined;
+        cancel(current);
         badge("OFF", reason || "连接已结束或已超过 15 分钟");
       }
     });

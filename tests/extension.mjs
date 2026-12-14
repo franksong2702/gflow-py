@@ -88,7 +88,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   const chrome={
     action:{onClicked:event(),setBadgeText({text}){badges.push(text);},setTitle({title}){titles.push(title);}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.1"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.2"}),connectNative:()=>port},
     scripting:{executeScript({target,args}){
       targeted.push(target);
       return [{documentId:"doc",result:args?{credits:42}:tab.url}];
@@ -99,7 +99,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   assert.equal(targeted.length,0);
   await chrome.action.onClicked.fire(tab);
   const msg={op:"quote",project,id:"abc"};
-  const state = {ready:true,version:"0.1.1",paused_reason:"RISK_CHALLENGED"};
+  const state = {ready:true,version:"0.1.2",paused_reason:"RISK_CHALLENGED"};
   await port.onMessage.fire(state);
   assert.equal(badges.at(-1),"PAUSE");
   await port.onMessage.fire(msg);
@@ -141,4 +141,52 @@ test("disconnect while reading price leaves the composer untouched from then on"
   assert.equal((await page.run(1)).error,"unverified");
   assert.equal(page.selected.length,1);
   assert(!page.clicks.includes("清除提示"));
+});
+
+test("each action needs a live permit and a paused job never restarts",async()=>{
+  const event=()=>({addListener(f){this.fire=f;}});
+  const sent=[],decisions=[];
+  const tab={id:7,url:origin+pathname,active:true};
+  const sender={tab,documentId:"doc",url:tab.url};
+  const port={onDisconnect:event(),onMessage:event(),postMessage:m=>sent.push(m),disconnect(){}};
+  let finish,started;
+  const running=new Promise(resolve=>{started=resolve;});
+  const chrome={
+    action:{onClicked:event(),setBadgeText(){},setTitle(){}},
+    tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.2"}),connectNative:()=>port},
+    scripting:{executeScript({args}){
+      if(!args) return [{documentId:"doc",result:tab.url}];
+      started();
+      return new Promise(resolve=>{finish=resolve;});
+    }}
+  };
+  vm.runInNewContext(worker,{chrome,quote(){}});
+  await chrome.action.onClicked.fire(tab);
+  const state={ready:true,version:"0.1.2",paused_reason:null};
+  await port.onMessage.fire(state);
+  const result=port.onMessage.fire({op:"quote",project,id:"q"});
+  await running;
+  const check=()=>chrome.runtime.onMessage.fire({op:"attached",id:"q"},sender,v=>decisions.push(v));
+  assert.equal(check(),true);
+  assert.equal(sent.at(-1).op,"check");
+  await port.onMessage.fire({op:"permit",id:"old"});
+  assert.deepEqual(decisions,[]);
+  await port.onMessage.fire({op:"permit",id:"q"});
+  assert.deepEqual(decisions,[true]);
+  assert.equal(check(),true);
+  await port.onMessage.fire({...state,paused_reason:"RISK_CHALLENGED"});
+  await port.onMessage.fire(state);
+  await port.onMessage.fire({op:"permit",id:"q"});
+  check();
+  assert.deepEqual(decisions,[true,false,false]);
+  const overlap=port.onMessage.fire({op:"quote",project,id:"overlap"});
+  assert.equal(sent.at(-1).error,"finishing");
+  await overlap;
+  finish([{documentId:"doc",result:{credits:22}}]);
+  await result;
+  assert(!sent.some(m=>"credits" in m));
+  chrome.scripting.executeScript=()=>[{documentId:"doc",result:{credits:18}}];
+  await port.onMessage.fire({op:"quote",project,id:"fresh"});
+  assert.equal(sent.at(-1).credits,18);
 });
