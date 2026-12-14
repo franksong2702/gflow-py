@@ -170,8 +170,8 @@ def test_download_only_after_failure(tmp_path):
         with pytest.raises(GFlowError):
             tick(fake, True)
         assert fake.calls == ["download"]
-        assert not list(tmp_path.rglob("*.mp4"))
-    assert tick(fake)["steps"][0]["phase"] == "download_pending"
+        assert len(list(tmp_path.rglob("*.partial.mp4"))) == int(case == "broken")
+    assert tick(fake)["steps"][0]["phase"] == "inspect_pending"
 
 
 def test_saved_execution_path_is_immutable():

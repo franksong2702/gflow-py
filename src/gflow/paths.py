@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -160,6 +161,11 @@ def _atomic_write_json(path: Path, payload: Any, *, mode: int = 0o600, durable: 
             directory = os.open(path.parent, os.O_RDONLY)
             try:
                 os.fsync(directory)
+            except OSError as exc:
+                # Some filesystems do not implement directory sync. File sync
+                # above is mandatory, and genuine storage failures propagate.
+                if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                    raise
             finally:
                 os.close(directory)
     finally:

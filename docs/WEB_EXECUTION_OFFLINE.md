@@ -20,7 +20,10 @@ total before clicking. Page pricing is subject to the batch and per-call caps.
 | running / awaiting_result | Check only the receipt-bound result. Explicit pending waits. Missing or conflicting evidence stops |
 | running / download_pending | Download only the bound output or verify an already published file |
 | completed / verified | On explicit resume verify the file. Recover a missing file from the same ID and compare its checksum |
-| failed / file_conflict | Keep the existing file untouched. Resolve the local conflict separately from billing |
+| failed / file_conflict | Keep the existing file untouched. Move the conflict aside, then explicitly resume the same output |
+| running / inspect_pending | Recheck the cached file digest and inspect locally. Only download again if missing |
+| failed / invalid_artifact | Bound bytes have the wrong type, dimensions or duration. Stop downloading |
+| failed / closed_by_operator | Terminal archive. No replay or refund |
 
 The adapter must return one direct receipt for the specific click. A local
 attempt identifier only correlates calls. It cannot prove server ownership.
@@ -36,13 +39,41 @@ The SDK cannot resume or resolve a web checkpoint. The web path cannot convert
 a legacy batch. Before invoking the click adapter, the engine writes a guard
 containing the plan identity and attempt ID. New named batch starts in that
 profile and project check the guard even if the key changes. Cancel and reopen
-retain the guard and budget. Only verified completion of the owning attempt can
-clear the guard. If interrupted after completion, explicitly resuming that
+retain the guard and budget. Only verified completion or explicit local closure of the owning
+attempt can clear the guard. If interrupted after completion, explicitly resuming that
 completed attempt rechecks the file and finishes cleanup. Unrelated projects
 remain independent. This relies on intact shared local storage. It cannot
 control independently started SDK operations, other installations or already
-running plans. There is no automatic retry, fallback or web reconciliation
-command. An uncertain submission can therefore block new plans indefinitely.
+running plans. There is no automatic retry or fallback. Unresolved attempts block
+new named batches until reviewed.
+
+## Manual reconciliation in an isolated experiment
+
+Read the current batch status and review the attempt and possible charge independently.
+If evidence is insufficient, keep the hold. Closing lets a **new key** submit again,
+which could duplicate a charge. Use only after deciding to abandon this attempt.
+There is no result adoption, refund, new click, SDK call or account access.
+The original key stays terminal and retains the full estimate and recorded IDs.
+This private maintenance command requires an explicit experiment GFLOW_HOME.
+
+```sh
+GFLOW_HOME=/path/to/isolated/experiment python -m gflow._web_reconcile \
+  --profile PROFILE --project PROJECT --batch-key KEY --revision REVISION \
+  --click-id CLICK_ID --confirm-reviewed-keep-budget
+```
+
+Only reconcile, invalid_artifact and inspect_pending are eligible. Reopen a
+cancelled plan first. An inspection failure keeps the partial file for local
+diagnosis, including after closure. The command locks the plan and profile,
+checks the exact guard owner and saves the archive before releasing the guard.
+After interruption, reread status and repeat with the new revision only if the
+same guard remains. A missing or foreign guard cannot be released by the command.
+
+If completion reports `guard_warning=restore_project_guard`, the file remains
+verified. Restore the original guard from trusted local evidence and retry
+the owning operation. Do not delete or reconstruct a guard from a guess.
+File fsync errors propagate. Directory sync is best effort only on filesystems
+reporting EINVAL or ENOTSUP for that operation.
 
 Preparation errors report no charge. A pre-click pause after the checkpoint
 also reports no charge but conservatively retains the reservation. Once control

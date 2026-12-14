@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -135,15 +136,88 @@ def check_new_batch(store: BatchStore) -> None:
     )
 
 
-def _finish(store: BatchStore, record: Row) -> None:
-    # Resuming an older completed plan must never clear a newer plan's guard.
+def _owner(store: BatchStore) -> list[str] | None:
     path = _pending(store)
     try:
-        owner = json.loads(path.read_text(encoding="utf-8"))
+        mode = path.lstat().st_mode
     except FileNotFoundError:
-        return
-    if owner == [store.identity, record["steps"][0]["click_id"]]:
-        path.unlink()
+        return None
+    if not stat.S_ISREG(mode):
+        raise ValueError
+    owner = json.loads(path.read_text(encoding="utf-8"))
+    if not (
+        isinstance(owner, list)
+        and len(owner) == 2
+        and isinstance(owner[0], str)
+        and re.fullmatch(r"[a-f0-9]{64}", owner[0])
+        and _valid_id(owner[1])
+    ):
+        raise ValueError
+    return owner
+
+
+def _finish(store: BatchStore, record: Row) -> None:
+    # A verified output stays verified even if project cleanup needs repair.
+    try:
+        if _owner(store) == [store.identity, record["steps"][0]["click_id"]]:
+            _pending(store).unlink()
+    except (OSError, ValueError, RecursionError):
+        record["guard_warning"] = "restore_project_guard"
+        store.save(record)
+    else:
+        if record.pop("guard_warning", None):
+            store.save(record)
+
+
+def reconcile_web(
+    store: BatchStore, revision: int, attempt: str, *, confirm: bool
+) -> Row:
+    """Archive a manually reviewed attempt. Never refund, adopt, or resubmit."""
+    with exclusive(store.path), exclusive(store.path.parent / "web-profile"):
+        record = store.load()
+        if not record or record.get("executor") != EXECUTOR or record.get("cancelled"):
+            raise ValidationError("Expected an open web batch.")
+        row = record["steps"][0]
+        if (
+            confirm is not True
+            or type(revision) is not int
+            or revision != record["revision"]
+            or not _valid_id(attempt)
+            or row.get("click_id") != attempt
+        ):
+            raise ValidationError(
+                "Confirm the current revision and click ID after manual review."
+            )
+        state = (row["status"], row["phase"])
+        closed = state == ("failed", "closed_by_operator")
+        if not closed and state not in {
+            ("uncertain", "reconcile"),
+            ("failed", "invalid_artifact"),
+            ("running", "inspect_pending"),
+        }:
+            raise ValidationError("Only unresolved or invalid outputs can be closed.")
+        try:
+            owner = _owner(store)
+        except (OSError, ValueError, RecursionError):
+            raise GFlowError(
+                "Restore the project guard before closing.",
+                retriable=False,
+                next_action="reconcile",
+            ) from None
+        if owner != [store.identity, attempt]:
+            raise GFlowError(
+                "Missing or different project guard.",
+                retriable=False,
+                next_action="reconcile",
+            )
+        if not closed:
+            row.update(
+                status="failed", phase="closed_by_operator", closed_from=row["phase"]
+            )
+            record["revision"] += 1
+            store.save(record, resolution=True)
+        _finish(store, record)
+        return store.status()
 
 
 @contextmanager
@@ -225,27 +299,72 @@ async def _submit(
         store.save(record)
 
 
-def _verify(path: Path) -> str:
-    if path.is_symlink():
+def _checksum(path: Path) -> str:
+    if not stat.S_ISREG(path.lstat().st_mode):
         raise ValidationError("Invalid web output.")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+class _InvalidArtifact(ValidationError):
+    pass
+
+
+def _verify(path: Path) -> None:
     info = inspect_media(path)
     if (
         info["kind"] != "video"
         or (info["width"], info["height"]) != (720, 1280)
         or abs((info["duration_seconds"] or 0) - 10) > 0.1
     ):
-        raise ValidationError("Unexpected web video dimensions or duration.")
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        raise _InvalidArtifact("Unexpected web video dimensions or duration.")
 
 
 async def _matches_file(path: Path, row: Row) -> bool:
     if not row.get("sha256"):
         return False
     try:
-        return await asyncio.to_thread(_verify, path) == row["sha256"]
+        if await asyncio.to_thread(_checksum, path) != row["sha256"]:
+            return False
+        await asyncio.to_thread(_verify, path)
+        return True
     except (ValidationError, OSError):
         return False
+
+
+async def _publish(
+    page: Page, store: BatchStore, record: Row, receipt: Receipt, target: Path
+) -> bool:
+    row = record["steps"][0]
+    temp = target.with_suffix(f".{row['click_id']}.partial.mp4")
+    cached = row["phase"] == "inspect_pending" and temp.exists()
+    keep = False
+    try:
+        if not cached:
+            temp.unlink(missing_ok=True)
+            if await page.download(receipt, temp) != receipt:
+                _stop(store, record)
+                return False
+        if await asyncio.to_thread(_checksum, temp) != row.get("sha256"):
+            _stop(store, record)
+            return False
+        try:
+            await asyncio.to_thread(_verify, temp)
+        except _InvalidArtifact:
+            row.update(status="failed", phase="invalid_artifact")
+            store.save(record)
+            return False
+        except (ValidationError, OSError):
+            # A missing probe or local inspection failure is not proof of bad media.
+            row.update(status="running", phase="inspect_pending")
+            store.save(record)
+            keep = True
+            raise
+        os.link(temp, target)
+        return True
+    finally:
+        if not keep:
+            temp.unlink(missing_ok=True)
 
 
 async def _download(
@@ -259,20 +378,8 @@ async def _download(
             store.save(record)
             return
     else:
-        temp = target.with_suffix(f".{row['click_id']}.partial.mp4")
-        temp.unlink(missing_ok=True)
-        try:
-            if await page.download(receipt, temp) != receipt:
-                _stop(store, record)
-                return
-            checksum = await asyncio.to_thread(_verify, temp)
-            if row.get("sha256") != checksum:
-                _stop(store, record)
-                return
-            # Never overwrite an unrelated artifact, even across a crash.
-            os.link(temp, target)
-        finally:
-            temp.unlink(missing_ok=True)
+        if not await _publish(page, store, record, receipt, target):
+            return
     row.update(status="completed", phase="verified")
     store.save(record)
     _finish(store, record)
@@ -308,7 +415,12 @@ async def _resume(page: Page, store: BatchStore, record: Row, project: str) -> N
     if row["phase"] == "verified" and not store.path.with_suffix(".mp4").exists():
         row.update(status="running", phase="download_pending")
         store.save(record)
-    if row["phase"] in ("download_pending", "verified"):
+    if row["phase"] in (
+        "download_pending",
+        "verified",
+        "file_conflict",
+        "inspect_pending",
+    ):
         await _download(page, store, record, receipt)
         return
     _stop(store, record)
@@ -321,6 +433,14 @@ def _check_checkpoint(store: BatchStore, project: str, old: Row | None) -> None:
         raise ValidationError("Cannot switch a saved batch to web execution.")
     if old and not _valid_id(old["steps"][0].get("click_id", "")):
         raise ValidationError("Web checkpoint has no valid attempt identifier.")
+
+
+def _can_resume(record: Row) -> bool:
+    row = record["steps"][0]
+    return not record.get("cancelled") and (
+        row["status"] in ("running", "completed")
+        or (row["status"] == "failed" and row["phase"] == "file_conflict")
+    )
 
 
 async def advance_web(
@@ -338,11 +458,7 @@ async def advance_web(
     configure(record, cap, new=old is None)
     if "budget" not in record:
         raise ValidationError("Web generation requires an explicit budget.")
-    if old and (
-        not resume
-        or old.get("cancelled")
-        or old["steps"][0]["status"] not in ("running", "completed")
-    ):
+    if old and (not resume or not _can_resume(old)):
         return store.status()
     record["executor"] = EXECUTOR
     with exclusive(store.path.parent / "web-profile"), capture_risk(store.profile):
