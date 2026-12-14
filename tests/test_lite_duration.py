@@ -10,7 +10,7 @@ from gflow.capabilities import capabilities
 from gflow.cli.main import CliState, cli
 from gflow.client import FlowClient
 from gflow.exceptions import ValidationError
-from gflow.preflight import preflight_steps
+from gflow.preflight import preflight_steps, preflight_with_client
 from gflow.types import ModelVariant
 
 KEY = "veo_3_1_i2v_lite"
@@ -94,3 +94,20 @@ def test_matching_duration_spellings_still_work():
     step = dict(op="generate_video", model="lite", prompt="x", start_frame="frame",
                 duration=8, duration_seconds="8")
     assert preflight_steps([step], models=[lite(8)], service_tier=1)["steps"][0]["quote_id"]
+
+
+async def test_whole_plan_preflight_detects_late_catalog_conflict():
+    steps = [dict(op="generate_image", prompt="x", step_id="frame"),
+             dict(op="generate_video", prompt="y", model="lite", start_frame="$frame", duration=8)]
+    assert preflight_steps(steps)["ok"]
+    client = Mock(spec=["list_models", "get_credits"])
+    image = ModelVariant("BELUGA_THINKING_MED", "x", "x", "image", enabled=True, credits_by_tier={1: 2})
+    client.list_models = AsyncMock(return_value=[image, lite(8), lite(6)])
+    client.get_credits = AsyncMock(return_value=Mock(service_tier=1, paygate_tier=None))
+    report = await preflight_with_client(client, steps, require_session=True, compare_models=True)
+    first, last = report["steps"]
+    assert first["quote_id"] and not report["ok"]
+    assert not last["quote_id"] and last["estimated_credits"] is None
+    assert "duration" in str(last["errors"])
+    client.list_models.assert_awaited_once()
+    client.get_credits.assert_awaited_once()

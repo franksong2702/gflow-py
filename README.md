@@ -349,7 +349,16 @@ For example, ask whether the input image is a starting frame (`start_frame`)
 or an ingredient (`refs`). At 6 seconds the Lite documentation snapshot lists
 frame support and excludes ingredients. This client cannot submit either Lite
 request at that duration. Lite options show `client_seconds` separately from
-`documented.seconds`. A conflicting catalog duration blocks a new submission.
+`documented.seconds`. If the same Lite key lists both 8 and 6 seconds,
+the client blocks new submissions for that key, even at 8 seconds.
+
+File and named batches check the catalog at dispatch. Earlier steps can spend
+credits before a later catalog conflict surfaces. Before starting a new batch,
+run `gflow batch plan.json --dry-run` or `flow_preflight(steps=steps)` on the
+whole plan with account access. Stop on a catalog error or failed check.
+Offline checks catch unsupported durations but cannot see catalog conflicts.
+A preflight reads a snapshot and cannot guarantee later availability.
+
 Each option reports the requested mode, documented
 limits, and validation errors separately.
 
