@@ -1,9 +1,34 @@
 # Web execution experiment
 
-The private web driver supports offline testing of one named Omni start/end video
-step (9:16, 720p, 10 seconds, one output, existing media UUIDs, explicit credit
-cap). There is no live adapter, public switch, account access or default routing
-change. Do not point this fixture at a live site.
+The private driver exercises one named portrait shot with one output, existing
+project inputs and an explicit credit cap. It supports a Nano Banana 3 still,
+an Omni 1.2 Flash start frame or an Omni start/end pair. The installed extension
+still exposes only inspection and quotes. There is no public generation switch,
+account access or change to CLI and MCP routing.
+
+## Run the isolated extension test
+
+With desktop Chrome and the browser and dev extras installed, run
+`GFLOW_TEST_EXTENSION_DOM=1 python -m pytest -q tests/test_extension_page.py`.
+The Python 3.12 CI job runs this suite separately. Use a disposable browser context
+with no saved state. Playwright hosts an offline about:blank document and captures
+local downloads. The network route aborts requests. No Flow login is required.
+
+The driver runs the extension's quote controls with a private JavaScript callback.
+Only the offline harness provides that callback. The installed worker passes a
+single JSON argument and never loads offline.js. A draft can be submitted once
+after a durable reservation matching the plan, project, attempt and displayed
+cost. If the approved price or cap rejects the shot before reservation, the
+driver removes only its own unchanged inputs. It leaves other edits alone.
+A pause stops all further page actions, including cleanup. Check the draft
+manually before continuing. A process interruption after reservation can require
+review even when the click may never have occurred.
+
+The fixture supplies ordered input IDs, a synchronous click receipt, a result
+card with an independent checksum, and an embedded original link. These are
+test contracts. Real Flow support for each remains unverified. The tests use
+inert bytes and replace only the codec probe on successful downloads. Do not
+infer real download formats, billing, recovery or account safety from this test.
 
 ## Ownership and recovery
 
@@ -16,7 +41,7 @@ total before clicking. Page pricing is subject to the batch and per-call caps.
 | Durable state | Permitted next action |
 | --- | --- |
 | No record | Check project guard, prepare, verify quote, persist reservation, intent and guard, then click once |
-| uncertain / reconcile | Local status only. Hold reservation even if no card is visible |
+| uncertain / reconcile | Only explicit resume may restore a valid journaled receipt. Otherwise hold the reservation and never resubmit |
 | running / awaiting_result | Check only the receipt-bound result. Explicit pending waits. Missing or conflicting evidence stops |
 | running / download_pending | Download only the bound output or verify an already published file |
 | completed / verified | On explicit resume verify the file. Recover a missing file from the same ID and compare its checksum |
@@ -34,6 +59,14 @@ an independent SHA-256 digest via its embedded original link before download.
 The driver verifies the downloaded MP4 and compares its bytes to that digest
 before publication with a no-overwrite hard link. A live site may lack such
 evidence. Never substitute the hash of the first file received as the reference.
+
+The extension adapter saves a validated receipt in the project guard before
+releasing the page handle. On explicit resume, a matching guard can repair a
+missing checkpoint ID without any browser action. A legacy guard contains only
+the two owner fields and cannot supply an ID. Missing, invalid, conflicting or
+late evidence never authorizes another click. A crash before the journal write
+still requires manual reconciliation. Closing a recoverable attempt requires
+resuming the receipt first.
 
 The SDK cannot resume or resolve a web checkpoint. The web path cannot convert
 a legacy batch. Before invoking the click adapter, the engine writes a guard

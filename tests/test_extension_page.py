@@ -1,0 +1,246 @@
+"""Desktop Chrome, isolated disposable browser context, no real media or account."""
+import base64
+import hashlib
+import os
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from playwright.async_api import async_playwright
+
+from gflow import _web_batch
+from gflow._batch import BatchStore
+from gflow._batch_engine import run
+from gflow._batch_lock import exclusive
+from gflow._extension_page import ExtensionPage
+from gflow._mcp_pause import PauseStore
+from gflow._web_batch import WebDriver
+from gflow.exceptions import GFlowError, RiskChallengedError
+from test_web_batch import STEP, START, END, MID
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(
+    os.getenv("GFLOW_TEST_EXTENSION_DOM") != "1", reason="Opt-in isolated Chrome")]
+HTML = (Path(__file__).parent / "fixtures/web/portrait.html").read_text()
+DATA = b"offline transport sentinel, not media"
+IMAGE = dict(step_id="still", op="generate_image", model="3", aspect_ratio="9:16",
+             refs=[START, END], prompt="fixture\nsecond line")
+SINGLE = {**STEP, "duration": 13}
+del SINGLE["end_frame"]
+
+
+@pytest_asyncio.fixture
+async def scene(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    monkeypatch.delenv("GFLOW_MAX_CREDITS", raising=False)
+    blocked = []
+
+    async def deny(route):
+        blocked.append(True)
+        await route.abort()
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(channel="chrome", headless=True,
+                                          args=["--use-mock-keychain", "--disable-background-networking"])
+        try:
+            ctx = await browser.new_context(offline=True, service_workers="block")
+            await ctx.route("**/*", deny)
+            tab = await ctx.new_page()
+            tab.set_default_timeout(2000)
+            await tab.set_content(HTML)
+            await tab.evaluate("ids => assets(ids)", [END, START])
+            yield tab, BatchStore("test", "project", "shot")
+            assert not blocked
+        finally:
+            await browser.close()
+
+
+async def advance(scene, step=STEP, price=30, resume=False, driver=None, cap=None):
+    tab, store = scene
+    with exclusive(store.path):
+        return await run(WebDriver(driver or ExtensionPage(tab, store), price), store, "project",
+                         [step], resume, None, price if cap is None else cap)
+
+
+async def seed(tab, video=True, **extra):
+    mime = "video/mp4" if video else "image/png"
+    await tab.evaluate("out => { window.output=out }", {
+        "id": MID, "video": video, "sha": hashlib.sha256(DATA).hexdigest(),
+        "url": f"data:{mime};base64," + base64.b64encode(DATA).decode(), **extra})
+
+
+@pytest.mark.parametrize("step,price", [(IMAGE, 0), (SINGLE, 48), (STEP, 30)])
+async def test_real_dom_and_download(scene, monkeypatch, step, price):
+    tab, store = scene
+    video = step is not IMAGE
+    await seed(tab, video)
+    state = await advance(scene, step, price)
+    assert state["status"] == "running" and state["budget"]["estimated_committed"] == price
+    assert store.load()["steps"][0]["media_ids"] == [MID]
+    assert step["prompt"] not in store.path.read_text()
+    await advance(scene, step, price, True)
+    await tab.evaluate("finish()")
+    await advance(scene, step, price, True)
+    assert store.load()["steps"][0]["phase"] == "download_pending"
+    # No material is generated. Stub only the codec probe, keep real byte/hash checks.
+    def probe(path, seconds):
+        assert path.read_bytes() == DATA and seconds == step.get("duration")
+    monkeypatch.setattr(_web_batch, "_verify", probe)
+    for _ in range(2):
+        assert (await advance(scene, step, price, True))["status"] == "completed"
+    dest = store.path.with_suffix(".mp4" if video else ".png")
+    assert dest.read_bytes() == DATA
+    dest.unlink()
+    await advance(scene, step, price, True)
+    assert dest.read_bytes() == DATA
+    assert await tab.evaluate("requests.length") == 1
+    assert await tab.evaluate("requests[0].at(-1)") == step["prompt"]
+    assert (await tab.evaluate("requests[0].slice(4,-1).map(slot=>slot[1])")) == (
+        [START] if step is SINGLE else [START, END])
+
+
+@pytest.mark.parametrize("case", ["lost", "duplicate", "existing", "risk", "changed", "pause"])
+async def test_no_second_click(scene, case):
+    tab, store = scene
+    await seed(tab, lost=case == "lost")
+    if case == "existing":
+        await tab.evaluate("id=>document.querySelector('article').dataset.result=id", MID)
+    if case in ("risk", "duplicate"):
+        await tab.evaluate("""mode=>document.querySelector('#send').addEventListener('click',e=>{
+          if (mode==='risk') document.body.insertAdjacentHTML('beforeend','<p role="alert">RISK_CHALLENGED</p>');
+          else e.target.dispatchEvent(new CustomEvent('local-receipt',{detail:output.id}));
+        })""", case)
+
+    class Interrupt(ExtensionPage):
+        async def click(self, expected):
+            assert self.store.load()["steps"][0]["status"] == "uncertain"
+            assert self.store.load()["budget"]["estimated_committed"] == 30
+            if case == "changed":
+                await tab.evaluate("document.querySelector('textarea').value='edited'")
+            if case == "pause":
+                PauseStore("test").record("quota")
+            return await super().click(expected)
+
+    with pytest.raises(RiskChallengedError if case == "risk" else GFlowError):
+        await advance(scene, driver=Interrupt(tab, store))
+    assert store.status()["status"] == "uncertain"
+    if case == "risk":
+        assert PauseStore("test").active() == "risk"
+    for resume in (True, False):
+        assert (await advance(scene, resume=resume))["status"] == "uncertain"
+    assert await tab.evaluate("requests.length") == (0 if case in ("changed", "pause") else 1)
+    assert not store.load()["steps"][0]["media_ids"]
+
+
+async def test_no_over_budget_or_foreign_download(scene):
+    tab, store = scene
+    await seed(tab, sha="0"*64)
+    with pytest.raises(GFlowError):
+        await advance(scene, cap=29)
+    assert not store.load() and not await tab.evaluate("requests")
+    assert not await tab.locator("textarea").input_value()
+    assert not await tab.locator('img[alt="素材图片"]').count()
+    await advance(scene)
+    await tab.evaluate("finish()")
+    await advance(scene, resume=True)
+    assert (await advance(scene, resume=True))["status"] == "uncertain"
+    assert not store.path.with_suffix(".mp4").exists()
+    assert await tab.evaluate("requests.length") == 1
+
+
+async def test_interrupted_download_survives_new_page(scene, monkeypatch):
+    tab, store = scene
+    await seed(tab)
+    await advance(scene)
+    await tab.evaluate("finish()")
+    await advance(scene, resume=True)
+
+    class Interrupted(ExtensionPage):
+        async def download(self, receipt, destination):
+            destination.write_bytes(b"partial")
+            raise TimeoutError
+
+    with pytest.raises(GFlowError):
+        await advance(scene, resume=True, driver=Interrupted(tab, store))
+    assert store.load()["steps"][0]["phase"] == "download_pending"
+    assert not list(store.path.parent.glob("*.mp4"))
+    assert await tab.evaluate("requests.length") == 1
+    # Recreate only the bound output, with no composer, gallery or submit control.
+    markup = await tab.locator("article[data-result]").evaluate("el=>el.outerHTML")
+    ctx = tab.context
+    await tab.close()
+    fresh = await ctx.new_page()
+    fresh.set_default_timeout(2000)
+    await fresh.set_content('<h1 data-project="project">offline</h1>' + markup)
+    await fresh.evaluate("() => {document.querySelector('button').onclick=()=>document.querySelector('a').hidden=false}")
+    monkeypatch.setattr(_web_batch, "_verify", lambda path, seconds: None)
+    assert (await advance((fresh, store), resume=True))["status"] == "completed"
+    assert store.path.with_suffix(".mp4").read_bytes() == DATA
+    assert store.load()["budget"]["estimated_committed"] == 30
+
+
+async def test_resume_after_receipt_before_checkpoint(scene, monkeypatch):
+    tab, store = scene
+    await seed(tab)
+    original = store.save
+
+    def fail(record, **kwargs):
+        if record["steps"][0]["status"] == "running":
+            raise OSError("simulated checkpoint failure")
+        original(record, **kwargs)
+
+    monkeypatch.setattr(store, "save", fail)
+    with pytest.raises(GFlowError):
+        await advance(scene)
+    monkeypatch.setattr(store, "save", original)
+    assert (await advance(scene))["status"] == "uncertain"
+    assert not store.load()["steps"][0]["media_ids"]
+    state = await advance(scene, resume=True)
+    assert state["status"] == "running"
+    assert store.load()["steps"][0]["media_ids"] == [MID]
+    assert state["budget"]["estimated_committed"] == 30
+    assert await tab.evaluate("requests.length") == 1
+
+
+async def test_pause_during_page_action_is_not_a_draft_error(scene):
+    tab, store = scene
+
+    class Paused(ExtensionPage):
+        def _permit(self):
+            PauseStore("test").record("risk")
+            return super()._permit()
+
+    with pytest.raises(RiskChallengedError):
+        await advance(scene, driver=Paused(tab, store))
+    assert not store.load() and not await tab.evaluate("requests")
+
+
+async def test_rejection_does_not_clear_other_edits(scene):
+    tab, store = scene
+
+    class Edited(ExtensionPage):
+        async def discard(self):
+            await tab.locator("textarea").fill("unrelated edit")
+            await super().discard()
+
+    with pytest.raises(GFlowError):
+        await advance(scene, driver=Edited(tab, store), price=27)
+    assert not store.load() and not await tab.evaluate("requests")
+    assert await tab.locator("textarea").input_value() == "unrelated edit"
+
+
+async def test_rich_text_editor_and_existing_gallery_id(scene):
+    tab, store = scene
+    await seed(tab, id="10000000-0000-4000-8000-000000000009")
+    await tab.evaluate("""() => {
+        assets([output.id]);
+        const box=document.querySelector("textarea");
+        box.hidden=true;
+        box.insertAdjacentHTML("afterend",'<div role="textbox" contenteditable="true" aria-label="您希望创作什么？"><p><br></p></div>');
+        box.nextElementSibling.oninput=e=>box.value=e.target.innerText;
+    }""")
+    with pytest.raises(GFlowError):
+        await advance(scene)
+    assert await tab.evaluate("requests[0].at(-1)") == STEP["prompt"]
+    assert not store.load()["steps"][0]["media_ids"]
+    assert (await advance(scene, resume=True))["status"] == "uncertain"
+    assert await tab.evaluate("requests.length") == 1

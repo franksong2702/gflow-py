@@ -10,7 +10,7 @@
 <div>生成将消耗 <a href="#price" id="price"></a></div>
 </section>
 <div id="slots"></div><button id="clear" hidden>清除提示</button>
-<label>您希望创作什么？<textarea></textarea></label>
+<label>您希望创作什么？<textarea aria-label="您希望创作什么？"></textarea></label>
 <button id="send">开始生成</button>
 <dialog><div role="listbox" aria-label="资源列表"></div><div id="preview"></div>
 <button id="confirmAsset">添加到提示</button></dialog>
@@ -86,7 +86,7 @@ window.assets=ids=>{
    tile.setAttribute('aria-label',id+'.png');
    const img=new Image(24,24);img.alt='显示用户图片的图块';
    img.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><title>'+id+'</title></svg>');
-   tile.append(img);by('gallery').append(tile);
+   img.dataset.mediaId=id;tile.append(img);by('gallery').append(tile);
  }
 };
 by("clear").onclick=()=>{selected.length=0;document.querySelector("textarea").value="";refresh()};
@@ -98,6 +98,7 @@ send.onclick=()=>{
     document.querySelector('textarea').value]);
  const card=document.createElement('article');
  card.dataset.result=output.id;
+ card.dataset.kind=video()?"video":"image";
  card.innerHTML='<progress value="1" max="100"></progress>';
  document.body.append(card);
  if(!output.lost) send.dispatchEvent(new CustomEvent('local-receipt',{detail:output.id}));

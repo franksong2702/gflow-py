@@ -24,7 +24,7 @@ from ._batch import BatchStore, Row, digest, plan_steps, revise
 from ._batch_budget import configure, reserve_estimate
 from ._batch_lock import exclusive
 from ._mcp_pause import capture_risk, check_profile
-from .exceptions import GFlowError, RiskChallengedError, ValidationError
+from .exceptions import CreditCapExceededError, GFlowError, RiskChallengedError, ValidationError
 from .media_inspect import inspect_media
 from .paths import _atomic_write_json
 
@@ -145,7 +145,7 @@ def check_new_batch(store: BatchStore) -> None:
     )
 
 
-def _owner(store: BatchStore) -> list[str] | None:
+def _guard(store: BatchStore) -> tuple[list[str], str | None] | None:
     path = _pending(store)
     try:
         mode = path.lstat().st_mode
@@ -153,7 +153,14 @@ def _owner(store: BatchStore) -> list[str] | None:
         return None
     if not stat.S_ISREG(mode):
         raise ValueError
-    owner = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    media = None
+    if isinstance(data, dict):
+        owner, media = data.get("owner"), data.get("media")
+        if not isinstance(media, str) or not _valid_id(media) or data.get("checksum") != digest([owner, media]):
+            raise ValueError
+    else:
+        owner = data  # Original two-element guard, without a receipt.
     if not (
         isinstance(owner, list)
         and len(owner) == 2
@@ -162,7 +169,42 @@ def _owner(store: BatchStore) -> list[str] | None:
         and _valid_id(owner[1])
     ):
         raise ValueError
-    return owner
+    return owner, media
+
+
+def _owner(store: BatchStore) -> list[str] | None:
+    guard = _guard(store)
+    return guard[0] if guard else None
+
+
+def journal_receipt(store: BatchStore, receipt: Receipt) -> None:
+    """Record the verified acknowledgment before yielding to browser cleanup."""
+    owner = [store.identity, receipt.intent.attempt]
+    media = receipt.media_id
+    if (_guard(store) != (owner, None) or receipt.intent.project != store.project_id
+            or not _valid_id(media)):
+        raise ValidationError("Mismatched web receipt.")
+    _atomic_write_json(_pending(store), dict(owner=owner, media=media,
+                       checksum=digest([owner, media])), durable=True)
+
+
+def _recover_receipt(store: BatchStore, record: Row, step: Row) -> None:
+    row = record["steps"][0]
+    if (record.get("cancelled") or row["status"] != "uncertain"
+            or row["phase"] != "reconcile" or row["media_ids"]):
+        return
+    with exclusive(store.path.parent / "web-profile"):
+        try:
+            guard = _guard(store)
+        except (OSError, ValueError, RecursionError):
+            return
+        if not guard or guard[0] != [store.identity, row["click_id"]]:
+            return
+        media = guard[1]
+        if media and media not in _inputs(step):
+            check_profile(store.profile, render=True)
+            row.update(status="running", phase="awaiting_result", media_ids=[media])
+            store.save(record)
 
 
 def _finish(store: BatchStore, record: Row) -> None:
@@ -206,7 +248,10 @@ def reconcile_web(
         }:
             raise ValidationError("Only unresolved or invalid outputs can be closed.")
         try:
-            owner = _owner(store)
+            guard = _guard(store)
+            if guard and guard[1] and not row["media_ids"]:
+                raise ValidationError("Resume the journaled receipt before closing.")
+            owner = guard[0] if guard else None
         except (OSError, ValueError, RecursionError):
             raise GFlowError(
                 "Restore the project guard before closing.",
@@ -296,7 +341,13 @@ async def _submit(
     check_new_batch(store)
     row = record["steps"][0]
     with _web_errors(dispatched=False):
-        intent = await _prepare(driver, store, record, project, step)
+        try:
+            intent = await _prepare(driver, store, record, project, step)
+        except (ValidationError, CreditCapExceededError):
+            discard = getattr(driver.page, "discard", None)
+            if discard and "click_id" not in row:
+                await discard()
+            raise
     with _web_errors(dispatched=True):
         reply = await driver.page.click(intent)
     if not reply or reply.intent != intent or not _valid_id(reply.media_id):
@@ -480,6 +531,8 @@ async def advance_web(
     if "budget" not in record:
         raise ValidationError("Web generation requires an explicit budget.")
     if old and (not resume or not _can_resume(old)):
+        if resume:
+            _recover_receipt(store, record, steps[0])
         return store.status()
     record["executor"] = EXECUTOR
     with exclusive(store.path.parent / "web-profile"), capture_risk(store.profile):

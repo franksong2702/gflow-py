@@ -1,5 +1,5 @@
 // Chrome serializes this function. Keep every operation packaged and self-contained.
-export async function quote({op="quote", project, assets, kind, duration, expectedURL, id}) {
+export async function quote({op="quote", project, assets, kind, duration, expectedURL, id}, fixture) {
   let stage = "project";
   const stop = () => { throw Error("unverified"); };
   const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
@@ -23,9 +23,12 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
   const deadline = Date.now()+18000;
   function guard() {
-    if (location.origin !== "https://flow.google.com" || location.href !== expectedURL ||
-        location.pathname.replace(/^\/u\/\d+\//, "/") !== "/project/"+project ||
-        document.visibilityState !== "visible" || Date.now()>deadline) stop();
+    if (fixture) {
+      if (location.href!=="about:blank" || typeof fixture.prepare!=="function" ||
+          only(all("h1")).dataset.project!==project) stop();
+    } else if (location.origin !== "https://flow.google.com" || location.href !== expectedURL ||
+        location.pathname.replace(/^\/u\/\d+\//, "/") !== "/project/"+project) stop();
+    if (document.visibilityState !== "visible" || Date.now()>deadline) stop();
     const alerts = all('[role="alert"]');
     if (alerts.some(el=>/RISK_CHALLENGED|unusual activity|检测到异常活动/i.test(text(el)))) throw Error("risk");
     if (alerts.length) stop();
@@ -41,7 +44,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   }
   async function attached() {
     guard();
-    if(await chrome.runtime.sendMessage({op:"attached",id})!==true) stop();
+    if(await (fixture ? fixture.permit() : chrome.runtime.sendMessage({op:"attached",id}))!==true) stop();
     guard();
   }
   async function click(el, clearing=false) {
@@ -194,6 +197,11 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     await click(button("设置触发器"));
     checkAssets();
     if(!empty() || !text(button("Flow 智能体")).includes("spark_off"))stop();
+    // Only a function supplied by the isolated test driver can retain this draft.
+    // Chrome's worker passes one JSON argument and always clears its quote.
+    if(fixture) return await fixture.prepare({
+      credits, attached, guard, checkAssets, read, button, click, only, all, text, empty, stop
+    });
     stage="cleanup";
     const clear=button("清除提示");
     await click(clear,true);

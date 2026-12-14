@@ -67,5 +67,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg
           ffmpeg -version
           ffprobe -version
+      - name: Isolated extension DOM and recovery (runner Chrome)
+        if: matrix.python == '3.12'
+        env:
+          GFLOW_TEST_EXTENSION_DOM: "1"
+        run: uv run --python ${{ matrix.python }} pytest -q tests/test_extension_page.py
       - name: Pytest
         run: uv run --python ${{ matrix.python }} pytest -q -rs

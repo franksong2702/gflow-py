@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Exercise three portrait shots in isolated Chrome with the extension controls. Recover a journaled click receipt or interrupted download without resubmitting. The installed extension remains quote-only.
+
 - Chrome quote extension 0.1.4 sends an explicit image or video type instead of relying on a null duration. Parameter, agent, draft and attachment failures now have separate diagnostics. Reload the extension after upgrading.
 
 - Chrome quote extension 0.1.3 adds `extension inspect` for the connected project's visible image names. It handles icon labels and transient previews and reports which verification step stopped. Reload the unpacked extension after upgrading.

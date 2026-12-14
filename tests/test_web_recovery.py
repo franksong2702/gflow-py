@@ -256,3 +256,27 @@ def test_published_probe_failure_is_not_conflict(store, monkeypatch, invalid):
             assert store.status()["steps"][0]["phase"] == "inspect_pending"
     assert tick(page, True)["status"] == ("failed" if invalid else "completed")
     assert target.read_bytes() == before and not page.calls
+
+
+@pytest.mark.parametrize("case", ["valid", "wrong_attempt", "wrong_owner", "corrupt", "input", "cancelled"])
+def test_receipt_journal_recovers_only_matching_unfinished_attempt(store, case):
+    from test_web_batch import MID, START, END
+    from gflow._batch import digest
+
+    status = tick(Fake("lost"))
+    attempt = status["steps"][0]["click_id"]
+    owner = ["a"*64 if case == "wrong_owner" else store.identity, END if case == "wrong_attempt" else attempt]
+    media = START if case == "input" else MID
+    checksum = digest([owner, media]) if case != "corrupt" else "x"
+    _atomic_write_json(web._pending(store), dict(owner=owner, media=media, checksum=checksum))
+    if case == "cancelled":
+        store.cancel(1, False)
+    if case == "valid":
+        with pytest.raises(ValidationError, match="Resume"):
+            web.reconcile_web(store, 1, attempt, confirm=True)
+    page = Fake()
+    tick(page, True)
+    assert not page.calls
+    row = store.load()["steps"][0]
+    assert row["media_ids"] == ([MID] if case == "valid" else [])
+    assert store.load()["budget"]["estimated_committed"] == 30
