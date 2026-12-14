@@ -239,8 +239,7 @@ def _validate_generation(
         if not (step.get("video") or step.get("video_media_id")):
             rep.fail("missing 'video' or 'video_media_id'.", field_name="video")
             return
-        if "count" in step:
-            rep.warnings.append("`gflow batch` submits one edit per step; 'count' is ignored.")
+        rep.count = _generation_count(step)
         rep.model_key = check_edit_request(
             str(step.get("model") or defaults.VIDEO_EDIT),
             prompt=str(step.get("prompt") or ""),

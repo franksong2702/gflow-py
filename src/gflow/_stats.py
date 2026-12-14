@@ -221,7 +221,7 @@ def workflow(
     reused: bool = False,
     revision: int = 1,
 ) -> None:
-    """One latest observation per CLI invocation or hashed MCP plan, in its original cohort."""
+    """One latest observation per CLI invocation or hashed named plan, in its original cohort."""
     at = time.time()
 
     def insert(db: sqlite3.Connection) -> None:
@@ -266,7 +266,7 @@ def _workflows(rows: list[Row]) -> Row:
             completion_rate=len(done) / len(cohort) if cohort else None,
             unassisted_proxy_rate=clean / len(cohort) if cohort else None,
         ),
-        "note": "First observation cohort. CLI returns do not verify media. MCP proxy excludes explicit resolution, edits and cancellation. External intervention and lost observations may be invisible.",
+        "note": "First observation cohort. CLI returns do not verify media. Named plan proxy excludes explicit resolution, edits and cancellation. External intervention and lost observations may be invisible.",
     }
 
 
