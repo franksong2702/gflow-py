@@ -11,6 +11,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
+- Reject invalid Omni and Veo durations in file batches before earlier steps spend credits. Resume can still poll previously submitted work and reuse matching completed results.
+
 - #130: Distinguish requested native image size from available controls in focused planning. Keep explicit 1K and 2K requests unquoted when no selector is available.
 - #130: Catch unsupported short Lite clips and conflicting duration fields before earlier CLI batch writes. Withhold quotes and refuse dispatch when catalog durations conflict with the 8-second Lite layout.
 
