@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import click
 
+from .._extension_host import request
 from .._lease import ProfileLease
 from .._mcp_pause import check_profile, risk_scope
 from .._web_batch import _valid_id
@@ -32,8 +33,14 @@ async def inspect_quote(tab: Page, url: str, assets: tuple[str, ...], duration: 
                 asset_identity="thumbnail_only", estimated_credits=price)
 
 
-async def _quote(state: CliState, project: str, assets: tuple[str, ...], duration: int | None) -> dict:
+async def _quote(state: CliState, project: str, assets: tuple[str, ...], duration: int | None,
+                 extension: bool = False) -> dict:
     state.check_write(render=False)
+    if extension:
+        if state.storage or os.environ.get(STORAGE_ENV) or state.headed is False:
+            raise ValidationError("The extension uses the connected Chrome project only.")
+        assert state.profile
+        return request(state.profile, project, list(assets), duration)
     if state.storage or os.environ.get(STORAGE_ENV) or state.headed is False or state.browser_engine == "patchright":
         raise ValidationError("Requires the profile's normal headed Chrome session.")
     if not _valid_id(project) or len(assets) not in (1, 2) or any(not name.strip() for name in assets):
@@ -73,10 +80,12 @@ async def _quote(state: CliState, project: str, assets: tuple[str, ...], duratio
 @click.argument("project")
 @click.option("--asset", "assets", multiple=True, required=True, help="Exact existing image name, in frame order.")
 @click.option("--duration", type=int, help="Omni clip seconds. Omit for a Nano Banana 3 still.")
+@click.option("--extension", is_flag=True, help="Use a connected Chrome extension. No browser launch or fallback.")
 @click.pass_obj
-def web_quote(state: CliState, project: str, assets: tuple[str, ...], duration: int | None) -> None:
+def web_quote(state: CliState, project: str, assets: tuple[str, ...], duration: int | None,
+              extension: bool) -> None:
     """Experimental: read the signed-in Chinese Flow composer's price without generating."""
-    result = _run(_quote(state, project, assets, duration))
+    result = _run(_quote(state, project, assets, duration, extension))
     if state.as_json:
         _emit_json(result)
     else:

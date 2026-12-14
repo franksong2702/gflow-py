@@ -73,6 +73,7 @@ packages = ["src/gflow"]
 
 # The MCP server serves these as gflow://docs/* resources; ship them in the wheel.
 [tool.hatch.build.targets.wheel.force-include]
+"extension" = "gflow/_extension_files"
 "docs/CONNECTOR.md" = "gflow/mcp/_docs/CONNECTOR.md"
 "docs/MCP_CONNECTOR_LIMITS.md" = "gflow/mcp/_docs/MCP_CONNECTOR_LIMITS.md"
 

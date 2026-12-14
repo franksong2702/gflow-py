@@ -1,0 +1,113 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import vm from "node:vm";
+
+const load = name => readFile(new URL("../extension/"+name+".js",import.meta.url),"utf8");
+const code = (await load("quote")).replace("export ","")+"\nquote(job)";
+const worker = (await load("worker")).replace(/^import .*$/m,"");
+const project = "10000000-0000-4000-8000-000000000001";
+const origin = "https://flow.google.com";
+const pathname = "/project/"+project;
+
+// A small Chinese composer fixture. Only the named controls can change the draft.
+function composer(duration, price, options={}) {
+  const clicks = [], selected = [], assets = ["a","b"];
+  const el = (name, action=()=>{}, attrs={}) => ({
+    getClientRects:()=>[1], isConnected:true, closest:()=>null,
+    getAttribute:key=>key==="aria-label"?name:null,
+    click(){ clicks.push(name); action(); }, ...attrs
+  });
+  const gallery = assets.map(src=>el("",undefined,{src}));
+  const tiles = assets.map((n,i)=>el(n,undefined,{querySelectorAll:()=>[gallery[i]]}));
+  if(options.duplicate) tiles.push(tiles[0]);
+  const radios = ["视频","帧","720p","9:16","x1","图片","2K","中"].map(n=>
+    el(n,function(){}, {checked:true}));
+  const list = el("资源列表",undefined,{querySelectorAll:()=>assets.map((n,i)=>
+    el(duration?n:n+" 图片",()=>{selected.push(gallery[i]);list.isConnected=false;}))});
+  const buttons = [
+    el("开始生成"),el("Flow 智能体",undefined,{innerText:"spark_off"}),
+    el("选择模型系列",undefined,{innerText:options.model || (duration?"Omni 1.2 Flash":"Nano Banana 3")}),
+    el("宽高比：9:16"),el("设置触发器"),
+    ...["开始","结束","在提示框中添加素材"].map(n=>el(n,()=>{list.isConnected=true;}))
+  ];
+  let reads=0, seconds=options.seconds||duration;
+  const document = {visibilityState:"visible",querySelectorAll(sel){
+    const cost = options.unstable && reads>0 ? price+1 : price;
+    if(sel==="a,[role=link]") reads++;
+    const controls = {
+      '[role="alert"]':options.alert?[el("",undefined,{innerText:options.alert})]:[],
+      'button,[role="button"]':selected.length?[...buttons,el("清除提示",()=>selected.splice(0))]:buttons,
+      '[role="radio"],input[type=radio]':radios,
+      'textarea,[contenteditable=true]':[el("您希望创作什么？",undefined,{value:options.draft||""})],
+      'img[alt="素材图片"]':selected,
+      'img[alt="显示用户图片的图块"]':gallery,
+      '[role=group]':tiles, '[role=listbox]':[list],
+      '[role=slider],input[type=range]':[el("时长",undefined,{parentElement:{innerText:seconds+"秒"},
+        dispatchEvent(e){ if(options.adjustable) seconds+=e.key==="ArrowRight"?1:-1; }})],
+      'a,[role=link]':[el("",undefined,{innerText:cost+"个点数",parentElement:{innerText:"生成将消耗 "+cost+"个点数"}})]
+    };
+    return controls[sel]||[];
+  }};
+  return {clicks,selected,run:n=>vm.runInNewContext(code,{
+    job:{project,duration,assets:assets.slice(0,n)},location:{origin,pathname},document,
+    KeyboardEvent:class {constructor(_,init){this.key=init.key;}},HTMLInputElement:class {},getComputedStyle:()=>({visibility:"visible"}),setTimeout:f=>f()
+  })};
+}
+
+for (const [duration,n,price] of [[null,2,0],[13,1,47],[10,2,33]]) {
+  test("read displayed credits and clear refs: "+duration+" / "+n, async()=>{
+    const page=composer(duration,price);
+    assert.equal((await page.run(n)).credits,price);
+    assert.equal(page.selected.length,0);
+    assert.equal(page.clicks.at(-1),"清除提示");
+    assert(!page.clicks.includes("开始生成"));
+    if(duration) assert.equal(page.clicks.includes("结束"),n===2);
+  });
+}
+for (const options of [{duplicate:true},{draft:"writing"},{alert:"RISK_CHALLENGED"},
+  {alert:"错误"},{unstable:true},{seconds:6},{model:"other"}]) {
+  test("stop on "+Object.keys(options)[0]+JSON.stringify(options),async()=>{
+    const page=composer(8,17,options);
+    const reply=await page.run(1);
+    assert.equal(reply.error,options.alert==="RISK_CHALLENGED"?"risk":options.seconds?"slider":"unverified");
+    assert(!page.clicks.includes("开始生成") && !page.clicks.includes("清除提示"));
+    if(options.draft || options.alert) assert.equal(page.clicks.length,0);
+  });
+}
+
+test("only a clicked project document receives quotes, navigation disconnects",async()=>{
+  const event=()=>({addListener(f){this.fire=f;}});
+  const sent=[],targeted=[];
+  const tab={id:7,url:origin+pathname,active:true};
+  const port={onDisconnect:event(),onMessage:event(),postMessage:m=>sent.push(m),
+    disconnect(){this.closed=true;}};
+  const chrome={
+    action:{onClicked:event(),setBadgeText(){},setTitle(){}},
+    tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
+    runtime:{getManifest:()=>({version:"0.1.0"}),connectNative:()=>port},
+    scripting:{executeScript({target,args}){
+      targeted.push(target);
+      return [{documentId:"doc",result:args?{credits:42}:tab.url}];
+    }}
+  };
+  vm.runInNewContext(worker,{chrome,quote(){}});
+  await chrome.action.onClicked.fire({...tab,url:"https://example.org"+pathname});
+  assert.equal(targeted.length,0);
+  await chrome.action.onClicked.fire(tab);
+  const msg={op:"quote",project,id:"abc"};
+  await port.onMessage.fire(msg);
+  assert.equal(targeted[1].documentIds[0],"doc");
+  assert.equal(sent[1].credits,42);
+  chrome.tabs.onUpdated.fire(tab.id,{status:"loading"});
+  assert(port.closed);
+  await port.onMessage.fire(msg);
+  assert.equal(targeted.length,2);
+});
+
+test("custom duration reads back each displayed step in both directions",async()=>{
+  for(const target of [5,13]){
+    const page=composer(target,27,{seconds:9,adjustable:true});
+    assert.equal((await page.run(1)).credits,27);
+  }
+});

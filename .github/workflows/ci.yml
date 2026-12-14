@@ -15,6 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
+      - name: Test Chrome quote extension offline
+        run: node --test tests/extension*.mjs
       # Pyflakes-only for now: catches undefined names, unused imports and
       # unused variables without forcing a style reformat of the codebase.
       - name: Ruff (pyflakes)

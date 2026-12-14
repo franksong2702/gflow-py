@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Add an optional [unpacked Chrome extension](docs/CHROME_EXTENSION.md) for CLI `web-quote --extension`. It reads the connected project’s displayed estimate without launching a separate browser or submitting generation.
+
 - Experimental `gflow web-quote` reads the Chinese Flow composer’s displayed credit estimate for a portrait still or Omni frame clip. It never submits. Requires existing project images and a signed-in Chrome profile.
 - Offline web experiment now exercises Nano Banana 3 reference stills and portrait Omni start-only and start/end clips through local browser controls. No live routing change.
 

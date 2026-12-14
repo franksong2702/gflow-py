@@ -1,0 +1,129 @@
+// Chrome serializes this function. Keep every operation packaged and self-contained.
+export async function quote({project, assets, duration}) {
+  const stop = () => { throw Error("unverified"); };
+  const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
+  const all = (sel, root=document) => [...root.querySelectorAll(sel)].filter(visible);
+  const only = xs => xs.length === 1 ? xs[0] : stop();
+  const text = el => (el.innerText || "").trim();
+  const label = el => el.getAttribute("aria-label") || text(el);
+  const button = name => only(all('button,[role="button"]').filter(el => label(el) === name));
+  const radio = name => only(all('[role="radio"],input[type=radio]').filter(el =>
+    label(el) === name || (el.labels?.length === 1 && text(el.labels[0]) === name)));
+  const checked = el => el.checked === true || el.getAttribute("aria-checked") === "true";
+  const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+  const deadline = Date.now()+18000;
+  function guard() {
+    if (location.origin !== "https://flow.google.com" || location.pathname !== "/project/"+project ||
+        document.visibilityState !== "visible" || Date.now()>deadline) stop();
+    const alerts = all('[role="alert"]');
+    if (alerts.some(el=>/RISK_CHALLENGED|unusual activity|检测到异常活动/i.test(text(el)))) throw Error("risk");
+    if (alerts.length) stop();
+  }
+  async function click(el) {
+    guard();
+    if (!el.isConnected || el.disabled || el.getAttribute("aria-disabled")==="true" ||
+        el.closest("form") || label(el).includes("开始生成")) stop();
+    el.click();
+    await wait(160);
+    guard();
+  }
+  const video = duration !== null;
+  const model = video ? "Omni 1.2 Flash" : "Nano Banana 3";
+  const settings = video ? ["视频","帧","720p","9:16","x1"] : ["图片","2K","中","x1"];
+  const selected = () => all('img[alt="素材图片"]').map(el=>el.currentSrc || el.src);
+  const empty = () => {
+    const el = only(all('textarea,[contenteditable=true]').filter(e=>label(e)==="您希望创作什么？" ||
+      e.placeholder==="您希望创作什么？"));
+    return !(el.value ?? text(el)).trim();
+  };
+  const seconds = () => {
+    const slider = only(all('[role=slider],input[type=range]').filter(e=>label(e)==="时长"));
+    for(let el=slider.parentElement;el && el!==document.body;el=el.parentElement){
+      const match = text(el).match(/^(?:时长\s*)?(\d+)\s*秒$/);
+      if(match) return [Number(match[1]),slider];
+      if(text(el) && text(el)!=="时长") break;
+    }
+    return stop();
+  };
+  const checkSettings = () => {
+    guard();
+    if(!text(button("Flow 智能体")).includes("spark_off")) stop();
+    const name = text(button("选择模型系列")).replace("arrow_drop_down","").replace("🍌","").trim();
+    if(name!==model || !settings.every(n=>checked(radio(n)))) stop();
+    if(video ? seconds()[0]!==duration : !button("宽高比：9:16")) stop();
+  };
+  const sources = [];
+  function checkAssets() {
+    const actual = selected();
+    if(actual.length!==sources.length || actual.some((src,i)=>src!==sources[i])) stop();
+    if(video && actual.length===1) button("结束");
+  }
+  async function pick(name) {
+    const tile = only(all('[role=group]').filter(el=>label(el)===name));
+    const selector = 'img[alt="显示用户图片的图块"]';
+    const img = only(all(selector,tile));
+    const src = img.currentSrc || img.src;
+    if(!src || sources.includes(src) || all(selector).filter(el=>(el.currentSrc||el.src)===src).length!==1) stop();
+    await click(button(video ? (sources.length ? "结束":"开始") : "在提示框中添加素材"));
+    const list = only(all('[role=listbox]').filter(el=>label(el)==="资源列表"));
+    const option = only(all('[role=option]',list).filter(el=>label(el).replace(/\s+/g," ")===
+      (video ? name : name+" 图片")));
+    await click(option);
+    if(list.isConnected && visible(list)) {
+      only(all("img").filter(el=>el.alt==="“"+name+"”的预览"));
+      await click(button("添加到提示"));
+    }
+    sources.push(src);
+    checkAssets();
+  }
+  function read() {
+    checkSettings();checkAssets();
+    const link=only(all('a,[role=link]').filter(el=>/^\d+\s*个点数$/.test(text(el))));
+    const match=text(link.parentElement).match(/^生成将消耗\s*(\d+)\s*个点数$/);
+    if(!match || parseInt(text(link),10)!==Number(match[1]) || !Number.isSafeInteger(Number(match[1]))) stop();
+    return Number(match[1]);
+  }
+  try {
+    guard();
+    if(!Array.isArray(assets) || ![1,2].includes(assets.length) || assets.some(n=>typeof n!=="string"||!n.trim()) ||
+       (video && (!Number.isInteger(duration)||duration<3||duration>(assets.length===2?10:15)))) stop();
+    if(!text(button("Flow 智能体")).includes("spark_off") || !empty() || selected().length ||
+      all('button,[role=button]').some(el=>label(el)==="清除提示")) stop();
+    await click(button("设置触发器"));
+    for(const name of settings) if(!checked(radio(name))) await click(radio(name));
+    if(video) {
+      // Flow displays seconds beside a slider whose numeric value may be a tick index.
+      for(let i=0;i<12;i++) {
+        guard();
+        const [now,slider]=seconds();
+        if(now===duration) break;
+        if(slider.closest("form") || slider.disabled || slider.getAttribute("aria-disabled")==="true") stop();
+        const delta=Math.sign(duration-now);
+        if(slider instanceof HTMLInputElement && slider.type==="range") {
+          slider.stepUp(delta);
+          slider.dispatchEvent(new Event("input",{bubbles:true}));
+        } else {
+          const key=delta>0?"ArrowRight":"ArrowLeft";
+          slider.dispatchEvent(new KeyboardEvent("keydown",{key,code:key,bubbles:true,cancelable:true}));
+        }
+        await wait(200);
+        guard();
+        if(seconds()[0]!==now+delta) return {error:"slider"};
+      }
+    }
+    checkSettings();
+    await click(button("设置触发器"));
+    for(const name of assets) await pick(name);
+    await click(button("设置触发器"));
+    const credits=read();
+    for(let i=0;i<3;i++){await wait(500);if(read()!==credits)stop();}
+    await click(button("设置触发器"));
+    checkAssets();
+    if(!empty() || !text(button("Flow 智能体")).includes("spark_off"))stop();
+    await click(button("清除提示"));
+    if(selected().length)stop();
+    return {credits};
+  } catch(e) {
+    return {error:e.message==="risk"?"risk":"unverified"};
+  }
+}

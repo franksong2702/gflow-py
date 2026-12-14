@@ -1,0 +1,155 @@
+"""Offline bridge tests: disposable HOME, real Python host, stubbed Chrome pipe."""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+
+import pytest
+from click.testing import CliRunner
+
+from gflow import _extension_host as bridge
+from gflow.cli import extension
+from gflow.cli.main import cli
+from gflow._mcp_pause import PauseStore
+from gflow.exceptions import ValidationError
+
+PROJECT = "10000000-0000-4000-8000-000000000001"
+pytestmark = pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="POSIX bridge")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    monkeypatch.delenv("GFLOW_STORAGE_STATE", raising=False)
+    assert extension._registration().is_relative_to(tmp_path)
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        monkeypatch.setenv("GFLOW_HOME", folder)
+        yield tmp_path
+
+
+def call(*args, ok=True):
+    res = CliRunner().invoke(cli, ["-p", "demo", "--json", *args])
+    assert (res.exit_code == 0) == ok, (res.output, res.exception)
+    return json.loads(res.output)
+
+
+def send(p, data):
+    body = json.dumps(data).encode()
+    p.stdin.write(struct.pack("=I", len(body)) + body)
+    p.stdin.flush()
+
+
+def read(p):
+    assert select.select([p.stdout], [], [], 6)[0]
+    header = p.stdout.read(4)
+    assert header, p.stderr.read()
+    return json.loads(p.stdout.read(struct.unpack("=I", header)[0]))
+
+
+@contextmanager
+def connected():
+    installed = call("extension", "install")
+    host = Path(installed["directory"]).parent / "host"
+    with subprocess.Popen([host, bridge.ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        try:
+            send(proc, dict(project=PROJECT, version=bridge.VERSION))
+            assert read(proc)["ready"]
+            yield proc
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=6)
+
+
+def test_install_upgrade_and_wrong_extension(home):
+    result = call("extension", "install")
+    folder = Path(result["directory"])
+    spec = json.loads(extension._registration().read_text())
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert manifest["version"] == bridge.VERSION
+    assert set(manifest["permissions"]) == {"activeTab", "nativeMessaging", "scripting"}
+    assert not set(manifest) & {"host_permissions", "externally_connectable", "content_scripts"}
+    digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
+    origin = "chrome-extension://" + "".join(chr(97 + int(c, 16)) for c in digest) + "/"
+    assert spec["allowed_origins"] == [origin] == [bridge.ORIGIN]
+    assert subprocess.run([spec["path"], "chrome-extension://other/"], timeout=6).returncode != 0
+    call("extension", "install", ok=False)
+    assert call("extension", "doctor")["installed"]
+    assert not call("extension", "doctor")["connected"]
+    (folder / "worker.js").write_text("outdated")
+    assert not call("extension", "doctor")["installed"]
+    call("extension", "upgrade")
+    assert call("extension", "doctor")["installed"]
+    with pytest.raises(ValidationError):
+        extension.setup("other", "upgrade")
+
+
+def test_existing_registration_not_replaced(home):
+    path = extension._registration()
+    path.parent.mkdir(parents=True)
+    path.write_text("{}")
+    for action in ("install", "upgrade"):
+        call("extension", action, ok=False)
+        assert path.read_text() == "{}"
+
+
+def test_real_host_quote_then_disconnect(home):
+    with connected() as proc, ThreadPoolExecutor(1) as pool:
+        assert call("extension", "doctor")["connected"]
+        for profile, project in [("other", PROJECT), ("demo", PROJECT.replace("1", "2"))]:
+            with pytest.raises(ValidationError):
+                bridge.request(profile, project, ["ref"])
+        for duration, price, names in [(None, 0, ["a", "b"]), (13, 48, ["a"]), (10, 30, ["a", "b"])]:
+            args = ["web-quote", "--extension", PROJECT]
+            for n in names:
+                args.extend(["--asset", n])
+            if duration:
+                args.extend(["--duration", str(duration)])
+            result = pool.submit(call, *args)
+            req = read(proc)
+            assert req["op"] == "quote" and req["assets"] == names and req["duration"] == duration
+            send(proc, {"id": req["id"], "credits": price})
+            data = result.result(timeout=5)
+            assert data["estimated_credits"] == price and data["submitted"] is False
+            assert data["source"] == "flow_web_extension"
+    assert not bridge.address().exists()
+    call("web-quote", "--extension", PROJECT, "--asset", "a", ok=False)
+
+
+def test_risk_persisted_and_no_next_request(home):
+    with connected() as proc, ThreadPoolExecutor(1) as pool:
+        result = pool.submit(call, "web-quote", "--extension", PROJECT, "--asset", "a", ok=False)
+        req = read(proc)
+        send(proc, {"id": req["id"], "error": "risk"})
+        assert result.result(timeout=5)["error_code"] == "RISK_CHALLENGED"
+        assert PauseStore("demo").active() == "risk"
+        assert call("web-quote", "--extension", PROJECT, "--asset", "a", ok=False)["error_code"] == "RISK_CHALLENGED"
+
+
+def test_no_unmatched_reply_or_wrong_type(home):
+    with connected() as proc, ThreadPoolExecutor(1) as pool:
+        for bad in (True, -1, "30", None):
+            future = pool.submit(bridge.request, "demo", PROJECT, ["a"])
+            req = read(proc)
+            send(proc, {"id": req["id"], "credits": bad})
+            with pytest.raises(ValidationError):
+                future.result(timeout=4)
+        future = pool.submit(bridge.request, "demo", PROJECT, ["a"])
+        read(proc)
+        send(proc, {"id": "stale", "credits": 0})
+        with pytest.raises(ValidationError):
+            future.result(timeout=4)
+
+
+def test_long_socket_path(home, monkeypatch):
+    monkeypatch.setenv("GFLOW_HOME", str(home / ("z" * 110)))
+    with pytest.raises(ValidationError):
+        extension.setup("demo", "install")

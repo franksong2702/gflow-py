@@ -1,0 +1,65 @@
+# Chrome project quotes (experimental)
+
+For desktop Google Chrome on macOS and Linux. This opt-in CLI path uses an existing
+Chinese Flow project tab. It changes composer settings and selects project images
+to read the displayed price. It has no generation, upload or download command.
+It does not change the default CLI or MCP execution path. Offline fixtures cover
+the protocol and page logic. Live Chrome compatibility and risk outcomes are unverified.
+
+## Local setup
+
+Use a trusted build of gflow-py that includes this feature. Replace NAME with
+the local profile corresponding to the signed-in Google account. Verify the
+account yourself. The bridge checks the local profile and project ID but cannot
+verify which Google account is active. A paused profile stays blocked.
+
+1. Run `gflow -p NAME extension install`. This writes a user-level Chrome native
+   host registration and copies the bundled files under `GFLOW_HOME/chrome-quote`.
+   It does not open Chrome. There is one registration per OS user for this Chrome installation.
+2. In `chrome://extensions`, enable Developer mode, select **Load unpacked**
+   and choose the printed **directory**. Pin **gflow-py · Flow Quote**.
+3. Open the intended project, turn Flow Agent off and leave the composer empty.
+   Select the requested model family and portrait framing. Keep the source
+   thumbnails visible with unique names. Click the extension on that project.
+4. Check for **ON** and run `gflow -p NAME extension doctor`. Both
+   `installed` and `connected` should be true. Keep the project tab active
+   while the command runs. Do not edit the composer during a quote.
+
+## Read a price
+
+Replace PROJECT with the UUID from the project URL and use exact existing names.
+The following commands cover a portrait Nano Banana 3 still (2K, medium),
+an Omni 1.2 Flash start frame and an Omni start/end pair (720p). All use x1.
+
+```sh
+gflow -p NAME --json web-quote PROJECT --extension --asset a.png --asset b.png
+gflow -p NAME --json web-quote PROJECT --extension --asset a.png --duration 13
+gflow -p NAME --json web-quote PROJECT --extension --asset a.png --asset b.png --duration 10
+```
+
+The result contains `source=flow_web_extension`, `estimated_credits` and
+`submitted=false`. Prices come from the composer. Actual billing is untested.
+The adapter checks ordered thumbnails, not media IDs. It reads visible seconds
+after each slider step. If the slider does not respond, set the duration manually.
+On success it clears its own temporary selections. Settings may remain changed.
+On failure inspect the draft for partial selections. A visible risk challenge
+stops the operation and a reported risk pauses the configured profile.
+Do not retry or change accounts after a challenge.
+
+## Permissions, upgrades and removal
+
+The extension uses activeTab, scripting and nativeMessaging. It targets the clicked
+project document, does not request cookie access and does not open a TCP listener.
+Local processes running as your OS user can request quotes while connected.
+Click again to disconnect. Navigation or closing the tab disconnects the bridge.
+It stops accepting new requests after 15 minutes. There is no automatic fallback.
+Omitting `--extension` uses the separate Playwright path.
+
+After upgrading the Python package, disconnect, run `gflow -p NAME extension upgrade`
+and reload the extension in Chrome. This replaces the bundled copies and launcher.
+To remove, disconnect and remove the extension in Chrome. Check the registration
+below points to your `GFLOW_HOME/chrome-quote/host` before removing that registration
+and the dedicated `chrome-quote` folder. Keep your profiles and pause records.
+
+- macOS — `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/org.gflow.quote.json`
+- Linux — `~/.config/google-chrome/NativeMessagingHosts/org.gflow.quote.json`
