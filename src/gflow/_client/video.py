@@ -482,7 +482,7 @@ class _VideoMixin(ClientBase):
                     low_err = err_txt.lower()
                     if any(k in low_err for k in ("unusual_activity", "user_banned")):
                         raise RiskChallengedError(
-                            f"Google Flow anti-automation risk challenge triggered while generating {mid}: {err_txt}. "
+                            f"Google Flow anti-automation risk challenge triggered while generating {mid}. "
                             "Stop automated calls immediately; do not auto-retry.", details=details
                         )
                     if any(
@@ -495,11 +495,11 @@ class _VideoMixin(ClientBase):
                         )
                     ):
                         raise RateLimitedError(
-                            f"Rate or concurrency limit reached while generating {mid}: {err_txt}", details=details
+                            f"Rate or concurrency limit reached while generating {mid}.", details=details
                         )
                     if any(k in low_err for k in ("credit", "quota", "insufficient", "balance")):
                         raise QuotaExceededError(
-                            f"Quota or credits exhausted while generating {mid}: {err_txt}", details=details
+                            f"Quota or credits exhausted while generating {mid}.", details=details
                         )
                     if any(
                         k in low_err
@@ -518,9 +518,9 @@ class _VideoMixin(ClientBase):
                         )
                     ):
                         raise ValidationError(
-                            f"Prompt or media blocked by Google Flow policy for {mid}: {err_txt}", details=details
+                            f"Prompt or media blocked by Google Flow policy for {mid}.", details=details
                         )
-                    raise GenerationError(f"Generation failed for media {mid}: {err_txt}", details=details)
+                    raise GenerationError(f"Generation failed for media {mid}.", details=details)
                 if not it.download_url:
                     all_settled = False
                 by_id[mid] = it

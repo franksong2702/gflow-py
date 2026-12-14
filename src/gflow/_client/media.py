@@ -124,7 +124,7 @@ class _MediaMixin(ClientBase):
         )
         items = parse_generation_response(raw)
         if not items:
-            raise GenerationError(f"Image upload succeeded but returned no MediaItem: {raw}")
+            raise GenerationError("Image upload succeeded but returned no MediaItem.")
         return await self.get_media(items[0].id)
 
     async def upload_images(
@@ -230,7 +230,7 @@ class _MediaMixin(ClientBase):
         )
         item = parse_video_upload_response(raw, project_id=pid, mime_type=mtype)
         if item is None:
-            raise GenerationError(f"Video upload succeeded but returned no MediaItem: {raw}")
+            raise GenerationError("Video upload succeeded but returned no MediaItem.")
         # MediaItem is frozen: fill in locally probed metadata with dataclasses.replace.
         if item.duration_seconds is None:
             probed_dur = measure_mp4_duration(video_bytes)
@@ -294,7 +294,7 @@ class _MediaMixin(ClientBase):
         raw = await self._rpc.call(RPC_SAVE_VIDEO_FRAME, req, source_path=f"/project/{pid}")
         items = parse_generation_response(raw)
         if not items:
-            raise GenerationError(f"Frame capture returned no MediaItem: {raw}")
+            raise GenerationError("Frame capture returned no MediaItem.")
         # Batch callers persist the returned ID before making a separate read.
         return await self.get_media(items[0].id) if fetch_details else items[0]
 

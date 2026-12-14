@@ -482,7 +482,7 @@ class FlowHttpRpc:
             resp = await self._client.get(f"{FLOW_BASE_URL}/?pli=1")
         except httpx.HTTPError as exc:
             raise RpcError(
-                f"Network error connecting to Google Flow: {exc}",
+                "Network error connecting to Google Flow.",
                 error_code=ERR_UPSTREAM_ERROR,
                 retriable=True,
             ) from exc
@@ -659,7 +659,7 @@ class FlowHttpRpc:
             )
         except httpx.HTTPError as exc:
             raise RpcError(
-                f"Network error starting Google Flow Scotty video upload: {exc}",
+                "Network error starting Google Flow Scotty video upload.",
                 rpc_id="SCOTTY_VIDEO_UPLOAD",
                 error_code=ERR_UPSTREAM_ERROR,
                 retriable=True,
@@ -683,16 +683,16 @@ class FlowHttpRpc:
         if r_start.status_code == 429:
             raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
         if r_start.status_code == 404:
-            raise NotFoundError(f"Google Flow project or video upload endpoint not found (HTTP 404): {project_id}")
+            raise NotFoundError("Google Flow project or video upload endpoint not found (HTTP 404).")
         if r_start.status_code in (400, 413, 415):
             raise ValidationError(
-                f"Google Flow rejected video upload metadata (HTTP {r_start.status_code}): {r_start.text[:300]}",
+                f"Google Flow rejected video upload metadata (HTTP {r_start.status_code}).",
                 error_code=ERR_INVALID_INPUT,
                 retriable=False,
             )
         if r_start.status_code >= 400:
             raise RpcError(
-                f"Google Flow Scotty video upload start failed (HTTP {r_start.status_code}): {r_start.text[:300]}",
+                f"Google Flow Scotty video upload start failed (HTTP {r_start.status_code}).",
                 rpc_id="SCOTTY_VIDEO_UPLOAD",
                 code=r_start.status_code,
                 error_code=ERR_UPSTREAM_ERROR,
@@ -705,7 +705,7 @@ class FlowHttpRpc:
                 parsed = r_start.json()
             except ValueError as exc:
                 raise RpcError(
-                    f"Malformed JSON from Scotty video upload: {r_start.text[:300]}",
+                    "Malformed JSON from Scotty video upload.",
                     rpc_id="SCOTTY_VIDEO_UPLOAD",
                 ) from exc
             if isinstance(parsed, dict):
@@ -715,7 +715,7 @@ class FlowHttpRpc:
         upload_url = r_start.headers.get("x-goog-upload-url")
         if not upload_url or upload_status != "active":
             raise RpcError(
-                f"Scotty video upload start did not return an active upload URL (status={upload_status!r}).",
+                "Scotty video upload start did not return an active upload URL.",
                 rpc_id="SCOTTY_VIDEO_UPLOAD",
                 error_code=ERR_UPSTREAM_ERROR,
                 retriable=True,
@@ -751,7 +751,7 @@ class FlowHttpRpc:
                 )
             except httpx.HTTPError as exc:
                 raise RpcError(
-                    f"Network error transferring video bytes to Google Flow Scotty: {exc}",
+                    "Network error transferring video bytes to Google Flow Scotty.",
                     rpc_id="SCOTTY_VIDEO_UPLOAD",
                     error_code=ERR_UPSTREAM_ERROR,
                     retriable=True,
@@ -765,13 +765,13 @@ class FlowHttpRpc:
                 raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
             if resp.status_code in (400, 413, 415):
                 raise ValidationError(
-                    f"Google Flow rejected uploaded video (HTTP {resp.status_code}): {resp.text[:300]}",
+                    f"Google Flow rejected uploaded video (HTTP {resp.status_code}).",
                     error_code=ERR_INVALID_INPUT,
                     retriable=False,
                 )
             if resp.status_code >= 400:
                 raise RpcError(
-                    f"Google Flow Scotty video upload failed (HTTP {resp.status_code}): {resp.text[:300]}",
+                    f"Google Flow Scotty video upload failed (HTTP {resp.status_code}).",
                     rpc_id="SCOTTY_VIDEO_UPLOAD",
                     code=resp.status_code,
                     error_code=ERR_UPSTREAM_ERROR,
@@ -783,7 +783,7 @@ class FlowHttpRpc:
                 break
             if chunk_status != "active":
                 raise RpcError(
-                    f"Unexpected Scotty upload status {chunk_status!r} at offset {offset}/{total}.",
+                    "Unexpected Scotty upload status during transfer.",
                     rpc_id="SCOTTY_VIDEO_UPLOAD",
                     error_code=ERR_UPSTREAM_ERROR,
                     retriable=True,
@@ -795,7 +795,7 @@ class FlowHttpRpc:
             data = resp.json()
         except ValueError as exc:
             raise RpcError(
-                f"Malformed JSON response from Scotty video upload: {resp.text[:300]}",
+                "Malformed JSON response from Scotty video upload.",
                 rpc_id="SCOTTY_VIDEO_UPLOAD",
             ) from exc
         if not isinstance(data, dict):
@@ -809,7 +809,7 @@ class FlowHttpRpc:
         try:
             resp = await self._client.get(url)
             if resp.status_code == 404:
-                raise NotFoundError(f"Media URL returned HTTP 404: {url[:120]}")
+                raise NotFoundError("Media URL returned HTTP 404.")
             if resp.status_code == 429:
                 raise RateLimitedError("Rate-limited while downloading media bytes from Google.")
             resp.raise_for_status()
@@ -818,7 +818,7 @@ class FlowHttpRpc:
             raise
         except httpx.HTTPError as exc:
             raise RpcError(
-                f"Failed downloading media asset from Google Flow: {exc}",
+                "Failed downloading media asset from Google Flow.",
                 error_code=ERR_UPSTREAM_ERROR,
                 retriable=True,
             ) from exc

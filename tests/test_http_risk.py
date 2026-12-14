@@ -220,3 +220,45 @@ def test_later_matching_risk_precedes_authentication(status):
     second = ["wrb.fr", "mock", None, None, None, [7, None, [risk]]]
     with pytest.raises(RiskChallengedError):
         _parse_mutation_response("mock", {"status": status, "text": json.dumps([first, second])})
+
+
+@pytest.mark.parametrize("phase", ["start", "final", "network", "malformed", "invalid_status", "download"])
+async def test_transfer_errors_exclude_body_and_signed_urls(local, phase):
+    from gflow.mcp._errors import exception_to_error_payload
+
+    _, _, rpc = local
+    secret = "PRIVATE_CANARY"
+    url = "https://example.invalid/?sig=" + secret
+    start = httpx.Response(200, headers={"x-goog-upload-url": url, "x-goog-upload-status": "active"})
+    error = httpx.Response(400, text=secret)
+    rpc._client.post.side_effect = {
+        "start": [error],
+        "final": [start, error],
+        "network": [start, httpx.ConnectError(url)],
+        "malformed": [start, httpx.Response(200, text=secret)],
+        "invalid_status": [httpx.Response(200, headers={"x-goog-upload-status": secret})],
+        "download": [],
+    }[phase]
+    with pytest.raises(GFlowError) as caught:
+        if phase == "download":
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(rpc._client, "get", AsyncMock(return_value=httpx.Response(404)))
+                await rpc.download_bytes(url)
+        else:
+            await rpc.upload_video_scotty("p", b"fake")
+    assert secret.lower() not in json.dumps(exception_to_error_payload(caught.value)).lower()
+
+
+@pytest.mark.parametrize("operation", ["upload_image", "create_project"])
+async def test_unexpected_success_payload_is_private(local, operation, monkeypatch):
+    client, _, rpc = local
+    secret = "PRIVATE_CANARY"
+    monkeypatch.setattr(client, "resolve_project_id", AsyncMock(return_value="p"))
+    monkeypatch.setattr(client, "_call_guarded", AsyncMock(return_value={"extra": secret}))
+    monkeypatch.setattr(rpc, "call", AsyncMock(return_value={"extra": secret}))
+    with pytest.raises(GFlowError) as caught:
+        if operation == "upload_image":
+            await client.upload_image("p", b"fake")
+        else:
+            await client.create_project("demo")
+    assert secret not in json.dumps(caught.value.to_error_payload())
