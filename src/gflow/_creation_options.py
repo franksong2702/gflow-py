@@ -71,6 +71,9 @@ def compare(reports: list[StepReport], loaded: bool, cap: int | None) -> None:
         others_known = blockers == int(not confirmed(row))
         others = subtotal - ((row.estimated_credits or 0) if confirmed(row) else 0)
         for o in row.options:
+            if o["model_key"]:
+                o["same_key_as"] = [other["model"] for other in row.options
+                                    if other is not o and other["model_key"] == o["model_key"]]
             price = o["estimated_credits"]
             o["price_rank"] = costs.index(price) + 1 if o["quotable"] else None
             known = others + (price if o["quotable"] else 0)

@@ -170,9 +170,9 @@ def _omni_oriented_key(
         if extra_valid_keys is None:
             return key_360
         candidates = (
-            (f"{base_key}_portrait_360p", f"{base_key}_360p_portrait", key_360, f"{base_key}_portrait", base_key)
+            (f"{base_key}_portrait_360p", f"{base_key}_360p_portrait", key_360)
             if is_portrait
-            else (key_360, base_key)
+            else (key_360,)
         )
         for cand in candidates:
             if cand in extra_valid_keys:
@@ -264,7 +264,7 @@ def resolve_video_model_key(
             if extra_valid_keys is None or preferred in extra_valid_keys:
                 return preferred, False
             candidates = (
-                (f"{fallback_base}_360p", primary_base, fallback_base)
+                (f"{fallback_base}_360p",)
                 if is_360p
                 else (fallback_base, primary_base)
             )

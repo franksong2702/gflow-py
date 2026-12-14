@@ -351,3 +351,42 @@ async def test_stale_edit_quote_cannot_dispatch(endpoint):
         await call("edit_video", project_id="proj", prompt="edit", video_media_id="v",
                    end_time_seconds=9, expected_quote="0" * 64)
     client.edit_video.assert_not_called()
+
+
+@pytest.mark.parametrize("aspect", ["16:9", "9:16"])
+@pytest.mark.parametrize("resolution", ["360p", "720p", "1080p", "4k"])
+def test_rank_only_native_sizes(aspect, resolution):
+    keys = {"macaron_cookie_t2v_8s", "veo_3_1_t2v_lite"}
+    def check():
+        return preflight_steps([step(duration=8, aspect=aspect, resolution=resolution)],
+                               models=[model(k) for k in keys], valid_keys={"video": keys},
+                               service_tier=1, compare_models=True)["steps"][0]
+    row = check()
+    assert row["ok"] == (resolution == "720p")
+    assert all((o["price_rank"] is not None) == (resolution == "720p" and o["model"] in {"lite", "omni"})
+               for o in row["options"])
+    keys.add("macaron_cookie_t2v_8s_360p")
+    if resolution == "360p":
+        assert options(check())["omni"]["price_rank"] == 1
+        assert options(check())["lite"]["price_rank"] is None
+
+
+@pytest.mark.parametrize("key,seconds", [
+    ("macaron_cookie_t2v_8s", 5), ("macaron_cookie_i2v_8s", 8),
+    ("macaron_cookie_t2v_8s_portrait", 8), ("macaron_cookie_t2v_8s_360p", 8),
+    ("veo_3_1_t2v_5s", 8), ("unknown_key", 8), ("veo_3_1_t2v_lite", 5), ("veo_3_1_r2v_lite", 8),
+])
+def test_raw_video_shape_must_match(key, seconds):
+    result = preflight_steps([step(model=key, duration=seconds)], service_tier=1,
+                             models=[model(key)], valid_keys={"video": {key}})
+    assert not result["ok"] and result["steps"][0]["quote_id"] is None
+
+
+def test_aliases_with_same_ingredient_key_are_disclosed():
+    key = "veo_3_1_r2v_fast_landscape_ultra"
+    result = preflight_steps([step(duration=8, refs=["still"], model="fast")],
+                             models=[model(key)], service_tier=1, compare_models=True)
+    choices = options(result["steps"][0])
+    assert choices["fast"]["same_key_as"] == ["quality"]
+    assert choices["quality"]["same_key_as"] == ["fast"]
+    assert choices["quality"]["price_rank"] == choices["fast"]["price_rank"] == 1

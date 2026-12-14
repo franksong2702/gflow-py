@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from ._proto.models import IMAGE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS, VIDEO_RESOLUTIONS
+from ._proto.models import IMAGE_ASPECT_RATIOS, VIDEO_ASPECT_RATIOS
 from ._model_policy import NB_PRO_RETIREMENT, pro_retired
 from ._validate import (
     MAX_COUNT, MAX_EDIT_VIDEO_SECONDS, MAX_REFERENCES, MIN_EDIT_VIDEO_SECONDS,
@@ -120,7 +120,7 @@ def _implementation(mode: str, variants: dict[int | None, str]) -> dict[str, Any
         ratios = IMAGE_ASPECT_RATIOS if mode == "IMAGE" else VIDEO_ASPECT_RATIOS
         result["aspect_ratios"] = [r for r in ratios if ":" in r]
     if variants and mode != "IMAGE":
-        result["resolution_inputs"] = list(VIDEO_RESOLUTIONS)
+        result["resolution_inputs"] = ["360p", "720p"] if any(k.startswith("macaron_cookie_") for k in variants.values()) else ["720p"]
         result["max_references"] = MAX_REFERENCES if mode in ("REFERENCES", "EDIT_VIDEO", "EXTEND_VIDEO") else 0
     if variants and mode == "IMAGE":
         result.update(native_resolution_selector=False, style_preset_selector=False)

@@ -22,7 +22,7 @@ from typing import Any
 from . import _model_policy as defaults
 from ._budget import duration_priced, estimate_credits_from_catalog
 from ._validate import (
-    RetiredImageModel, check_count, check_edit_request, check_image_options,
+    RetiredImageModel, VideoShapeError, check_count, check_edit_request, check_image_options,
     check_image_request, check_long_omni, check_video_inputs, check_video_request, omni_paid,
 )
 from .exceptions import GFlowError, ValidationError
@@ -297,6 +297,9 @@ def _check_step(
         return rep
     try:
         _validate_generation(rep, step, valid_keys, service_tier)
+    except VideoShapeError as exc:
+        rep.fail(str(exc), field_name="model")
+        rep.errors[-1]["reason"] = "video_shape"
     except RetiredImageModel as exc:
         rep.fail(str(exc), field_name="model")
         rep.errors[-1]["reason"] = "retired"

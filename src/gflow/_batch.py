@@ -102,7 +102,7 @@ def plan_steps(steps: list[Row], old: Row | None = None) -> list[Row]:
     recovering = active in {"running", "submitting"}
     historical = {r["fingerprint"] for r in previous if recovering or r["status"] != "pending"}
     errors = [e for row in report["steps"] for e in row["errors"]]
-    if errors and (not historical or any(e.get("reason") != "retired" for e in errors)):
+    if errors and (not historical or any(e.get("reason") not in {"retired", "video_shape"} for e in errors)):
         raise ValidationError("Fix the batch before submitting.", details={"steps": report["steps"]})
     prior: dict[str, Row] = {}
     for step in steps:
@@ -115,6 +115,8 @@ def plan_steps(steps: list[Row], old: Row | None = None) -> list[Row]:
         }
     for row, result in zip(prior.values(), report["steps"], strict=True):
         if not result["ok"] and row["fingerprint"] not in historical:
+            if any(e.get("reason") == "video_shape" for e in result["errors"]):
+                raise ValidationError("Cannot submit incompatible video settings.", details={"step": result})
             raise ValidationError("Cannot submit a retired model.", details={"step": result})
     return list(prior.values())
 

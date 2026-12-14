@@ -117,6 +117,7 @@ def register(ctx: ToolContext) -> None:
         """Generate video clips in Google Flow using Omni 1.2 Flash (`omni`, default, 3..10s free, up to 15s paid) or Veo 3.1 (`fast`, `quality`, `lite`).
 
         Pass expected_quote from flow_preflight (quote_id) to stop on changes.
+        Use 720p or Omni 360p. Higher resolutions require a separate, potentially paid upscale.
         Use duration in flow_preflight and duration_seconds here. Defaults match across tools. On not_listed or disabled,
         check flow_capabilities(offline=false) before proposing a different model.
         Omit duration_seconds for the default (4s on Omni, 8 on Veo). Only Omni accepts

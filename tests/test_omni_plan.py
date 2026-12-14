@@ -99,7 +99,7 @@ async def test_long_stops_before_upload_and_submission(client, tier):
 async def test_encoded_duration_cannot_be_hidden_by_short_argument(client):
     raw = "macaron_cookie_r2v_15s_360p_portrait"
     assert not preflight_steps([shot(4, model=raw)], service_tier=1)["ok"]
-    with pytest.raises(ValidationError, match="10s"):
+    with pytest.raises(ValidationError, match="does not match"):
         await client.generate_video(PID, "move", model=raw, duration_seconds=4)
     client._call_guarded.assert_not_called()
 
