@@ -8,6 +8,7 @@ from typing import Any
 from . import _model_policy as defaults
 from ._batch import BatchStore, Row, digest, plan_steps, revise
 from ._batch_budget import check_pending_edits, configure, release_unsubmitted, reserve
+from ._web_batch import WebDriver, advance_web, check_new_batch
 from ._batch_resolution import settled_outcome, verify_media, verify_membership
 from ._client.media import RemoteMediaId
 from .client import FlowClient
@@ -253,11 +254,17 @@ async def _advance(driver: Driver, store: BatchStore, project: str, record: Row,
     return store.status()
 
 
-async def run(driver: Driver, store: BatchStore, project: str, steps: list[Row],
+async def run(driver: Driver | WebDriver, store: BatchStore, project: str, steps: list[Row],
                resume: bool, revision: int | None, cap: int | None) -> Row:
     old = store.load()
     if resume and old is None:
         raise NotFoundError("Cannot resume a missing batch. Check project_id and batch_key.")
+    if isinstance(driver, WebDriver):
+        return await advance_web(driver, store, project, steps, old, resume, revision, cap)
+    if old is None:
+        check_new_batch(store)
+    if old and old.get("executor"):
+        raise ValidationError("Cannot switch execution paths for a saved batch.")
     if old and resume:
         await driver.sync(old)
     if old and old.get("cancelled"):

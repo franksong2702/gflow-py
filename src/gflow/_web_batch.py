@@ -1,0 +1,355 @@
+"""Private web execution contract. No live adapter and no fallback to the SDK.
+
+Only a direct, click-scoped receipt can bind an output. The local attempt token
+correlates adapter callbacks; a card search must never manufacture a receipt.
+The caller holds the regular per-plan lock across each advance.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Protocol
+from uuid import UUID, uuid4
+
+from ._batch import BatchStore, Row, digest, plan_steps, revise
+from ._batch_budget import configure, reserve_estimate
+from ._batch_lock import exclusive
+from ._mcp_pause import capture_risk, check_profile
+from .exceptions import GFlowError, RiskChallengedError, ValidationError
+from .media_inspect import inspect_media
+from .paths import _atomic_write_json
+
+EXECUTOR = "web-v1"
+
+
+@dataclass(frozen=True)
+class Intent:
+    attempt: str
+    project: str
+    fingerprint: str
+    credits: int
+
+
+@dataclass(frozen=True)
+class Receipt:
+    intent: Intent
+    media_id: str
+
+
+@dataclass(frozen=True)
+class Artifact:
+    """Digest from the bound result, independent of the subsequent download."""
+
+    receipt: Receipt
+    sha256: str
+
+
+class Page(Protocol):
+    """Prepare reads the actual controls. Click rechecks them before dispatch."""
+
+    async def prepare(self, project: str, step: Row) -> Intent: ...
+    async def click(self, expected: Intent) -> Receipt | None: ...
+    async def ready(self, receipt: Receipt) -> Artifact | Literal["pending"] | None: ...
+    async def download(self, receipt: Receipt, destination: Path) -> Receipt: ...
+
+
+@dataclass(frozen=True)
+class WebDriver:
+    page: Page
+    expected_credits: int
+
+
+def _valid_id(value: str) -> bool:
+    try:
+        return (
+            isinstance(value, str)
+            and str(UUID(value)) == value
+            and UUID(value).int != 0
+        )
+    except ValueError:
+        return False
+
+
+def _plan(steps: list[Row], old: Row | None, revision: int | None) -> Row:
+    if len(steps) != 1 or not isinstance(steps[0], dict):
+        raise ValidationError("The web experiment requires one step.")
+    step = steps[0]
+    settings = dict(
+        op="generate_video",
+        model="omni",
+        aspect_ratio="9:16",
+        resolution="720p",
+        duration=10,
+    )
+    if (
+        any(step.get(k) != v for k, v in settings.items())
+        or step.get("refs")
+        or not step.get("start_frame")
+        or not step.get("end_frame")
+    ):
+        raise ValidationError("Unsupported web video settings.")
+    plan = plan_steps(steps, old)
+    if plan[0]["count"] != 1 or (
+        old and old["steps"][0]["fingerprint"] != plan[0]["fingerprint"]
+    ):
+        raise ValidationError("Only a single immutable web output is supported.")
+    return revise(plan, old, revision)
+
+
+def _stop(store: BatchStore, record: Row) -> None:
+    record["steps"][0].update(status="uncertain", phase="reconcile")
+    store.save(record)
+
+
+def _pending(store: BatchStore) -> Path:
+    # One durable owner per project. Never derive project membership from the
+    # checkpoint filename (it hashes profile, project AND batch key).
+    return store.path.parent / (".web-" + digest(store.project_id) + ".pending")
+
+
+def check_new_batch(store: BatchStore) -> None:
+    try:
+        _pending(store).lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise GFlowError(
+            "Cannot verify web reservations.",
+            charged="no",
+            retriable=False,
+            next_action="wait",
+        ) from None
+    raise GFlowError(
+        "Check the existing web batch before starting another in this project.",
+        charged="no",
+        retriable=False,
+        next_action="reconcile",
+    )
+
+
+def _finish(store: BatchStore, record: Row) -> None:
+    # Resuming an older completed plan must never clear a newer plan's guard.
+    path = _pending(store)
+    try:
+        owner = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    if owner == [store.identity, record["steps"][0]["click_id"]]:
+        path.unlink()
+
+
+@contextmanager
+def _web_errors(*, dispatched: bool) -> Iterator[None]:
+    charge = "maybe" if dispatched else "no"
+    action = "reconcile" if dispatched else "wait"
+    try:
+        yield
+    except RiskChallengedError:
+        raise RiskChallengedError(
+            "Web execution paused.", charged=charge, next_action=action
+        ) from None
+    except ValidationError:
+        if not dispatched:
+            raise ValidationError(
+                "Cannot verify web settings, assets or budget."
+            ) from None
+        raise GFlowError(
+            "Could not validate web output. Inspect the saved state.",
+            retriable=False,
+            charged=charge,
+            next_action=action,
+        ) from None
+    except Exception:
+        raise GFlowError(
+            "Web operation interrupted. Inspect the saved state.",
+            retriable=False,
+            charged=charge,
+            next_action=action,
+        ) from None
+
+
+async def _prepare(
+    driver: WebDriver, store: BatchStore, record: Row, project: str, step: Row
+) -> Intent:
+    row = record["steps"][0]
+    observed = await driver.page.prepare(project, dict(step))
+    cost = driver.expected_credits
+    if (
+        type(cost) is not int
+        or cost < 0
+        or type(observed.credits) is not int
+        or observed != Intent("", project, row["fingerprint"], cost)
+    ):
+        raise ValidationError("Cannot confirm the web settings and total price.")
+    check_profile(store.profile, render=True)
+    reserve_estimate(record, row, "omni", cost)
+    attempt = str(uuid4())
+    intent = Intent(attempt, project, row["fingerprint"], cost)
+    # The first durable state is already non-replayable, even if killed before click.
+    row.update(
+        status="uncertain",
+        phase="reconcile",
+        transport="web",
+        click_id=attempt,
+        quoted_credits=cost,
+    )
+    store.save(record, start=True)
+    _atomic_write_json(_pending(store), [store.identity, attempt], durable=True)
+    check_profile(store.profile, render=True)
+    return intent
+
+
+async def _submit(
+    driver: WebDriver, store: BatchStore, record: Row, project: str, step: Row
+) -> None:
+    check_new_batch(store)
+    row = record["steps"][0]
+    with _web_errors(dispatched=False):
+        intent = await _prepare(driver, store, record, project, step)
+    with _web_errors(dispatched=True):
+        reply = await driver.page.click(intent)
+    if not reply or reply.intent != intent or not _valid_id(reply.media_id):
+        return
+    if reply.media_id in (step["start_frame"].lower(), step["end_frame"].lower()):
+        return
+    row.update(status="running", phase="awaiting_result", media_ids=[reply.media_id])
+    with _web_errors(dispatched=True):
+        store.save(record)
+
+
+def _verify(path: Path) -> str:
+    if path.is_symlink():
+        raise ValidationError("Invalid web output.")
+    info = inspect_media(path)
+    if (
+        info["kind"] != "video"
+        or (info["width"], info["height"]) != (720, 1280)
+        or abs((info["duration_seconds"] or 0) - 10) > 0.1
+    ):
+        raise ValidationError("Unexpected web video dimensions or duration.")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+async def _matches_file(path: Path, row: Row) -> bool:
+    if not row.get("sha256"):
+        return False
+    try:
+        return await asyncio.to_thread(_verify, path) == row["sha256"]
+    except (ValidationError, OSError):
+        return False
+
+
+async def _download(
+    page: Page, store: BatchStore, record: Row, receipt: Receipt
+) -> None:
+    row = record["steps"][0]
+    target = store.path.with_suffix(".mp4")
+    if target.exists() or target.is_symlink():
+        if not await _matches_file(target, row):
+            row.update(status="failed", phase="file_conflict")
+            store.save(record)
+            return
+    else:
+        temp = target.with_suffix(f".{row['click_id']}.partial.mp4")
+        temp.unlink(missing_ok=True)
+        try:
+            if await page.download(receipt, temp) != receipt:
+                _stop(store, record)
+                return
+            checksum = await asyncio.to_thread(_verify, temp)
+            if row.get("sha256") != checksum:
+                _stop(store, record)
+                return
+            # Never overwrite an unrelated artifact, even across a crash.
+            os.link(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
+    row.update(status="completed", phase="verified")
+    store.save(record)
+    _finish(store, record)
+
+
+async def _resume(page: Page, store: BatchStore, record: Row, project: str) -> None:
+    row = record["steps"][0]
+    intent = Intent(
+        row["click_id"],
+        project,
+        row["fingerprint"],
+        row["quoted_credits"],
+    )
+    if len(row["media_ids"]) != 1 or not _valid_id(row["media_ids"][0]):
+        _stop(store, record)
+        return
+    receipt = Receipt(intent, row["media_ids"][0])
+    if row["phase"] == "awaiting_result":
+        ready = await page.ready(receipt)
+        if ready == "pending":
+            return
+        if (
+            not isinstance(ready, Artifact)
+            or ready.receipt != receipt
+            or not re.fullmatch(r"[a-f0-9]{64}", ready.sha256)
+        ):
+            _stop(store, record)
+            return
+        row["sha256"] = ready.sha256
+        row["phase"] = "download_pending"
+        store.save(record)
+        return
+    if row["phase"] == "verified" and not store.path.with_suffix(".mp4").exists():
+        row.update(status="running", phase="download_pending")
+        store.save(record)
+    if row["phase"] in ("download_pending", "verified"):
+        await _download(page, store, record, receipt)
+        return
+    _stop(store, record)
+
+
+def _check_checkpoint(store: BatchStore, project: str, old: Row | None) -> None:
+    if project != store.project_id:
+        raise ValidationError("Web project does not match the checkpoint.")
+    if old and old.get("executor") != EXECUTOR:
+        raise ValidationError("Cannot switch a saved batch to web execution.")
+    if old and not _valid_id(old["steps"][0].get("click_id", "")):
+        raise ValidationError("Web checkpoint has no valid attempt identifier.")
+
+
+async def advance_web(
+    driver: WebDriver,
+    store: BatchStore,
+    project: str,
+    steps: list[Row],
+    old: Row | None,
+    resume: bool,
+    revision: int | None,
+    cap: int | None,
+) -> Row:
+    _check_checkpoint(store, project, old)
+    record = _plan(steps, old, revision)
+    configure(record, cap, new=old is None)
+    if "budget" not in record:
+        raise ValidationError("Web generation requires an explicit budget.")
+    if old and (
+        not resume
+        or old.get("cancelled")
+        or old["steps"][0]["status"] not in ("running", "completed")
+    ):
+        return store.status()
+    record["executor"] = EXECUTOR
+    with exclusive(store.path.parent / "web-profile"), capture_risk(store.profile):
+        check_profile(store.profile, render=True)
+        if old:
+            with _web_errors(dispatched=True):
+                await _resume(driver.page, store, record, project)
+        else:
+            await _submit(driver, store, record, project, steps[0])
+    return store.status()

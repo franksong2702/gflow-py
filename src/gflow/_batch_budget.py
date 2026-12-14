@@ -38,10 +38,7 @@ def check_pending_edits(record: Row) -> None:
 
 async def reserve(driver: Driver, record: Row, row: Row, steps: list[Row], index: int) -> int:
     """Quote only the next dispatch. Persist with submitting before any mutation."""
-    budget = record["budget"]
-    per_call = resolve_max_credits()
-    remaining = budget["max_credits"] - budget["estimated_committed"]
-    ceiling = remaining if per_call is None else min(per_call, remaining)
+    limits = _limits(record)
     with driver.guard(row["count"]):
         client = await driver.client()
         models = await client.list_models()
@@ -57,6 +54,22 @@ async def reserve(driver: Driver, record: Row, row: Row, steps: list[Row], index
     if quote["count"] != row["count"]:
         raise ValidationError("Batch output count differs from its quote. Check the manifest.")
     model_key, estimate = quote["model_key"], quote["estimated_credits"]
+    return reserve_estimate(record, row, model_key, estimate, limits=limits)
+
+
+def _limits(record: Row) -> tuple[int, int | None]:
+    budget = record["budget"]
+    per_call = resolve_max_credits()
+    remaining = budget["max_credits"] - budget["estimated_committed"]
+    return remaining, per_call
+
+
+def reserve_estimate(record: Row, row: Row, model_key: str, estimate: int | None,
+                     *, limits: tuple[int, int | None] | None = None) -> int:
+    """Apply the same cumulative and per-call caps to either source of prices."""
+    budget = record["budget"]
+    remaining, per_call = limits or _limits(record)
+    ceiling = remaining if per_call is None else min(per_call, remaining)
     details = dict(remaining=remaining, per_call=per_call, model_key=model_key, estimated_credits=estimate)
     if estimate is None or estimate < 0:
         raise CreditCapExceededError("Unknown price under batch budget. Check the catalog.", details=details)
