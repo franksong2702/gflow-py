@@ -14,7 +14,7 @@ import click
 from .. import _model_policy as defaults
 from .._stats import event, workflow
 from ..client import FlowClient
-from .._validate import RetiredImageModel, check_image_lifecycle, check_image_options, check_image_references
+from .._validate import RetiredImageModel, check_image_lifecycle, check_image_options, check_image_references, check_video_inputs
 from .._batch import plan_steps
 from .._budget import resolve_max_credits
 from ..exceptions import GFlowError, ValidationError
@@ -38,10 +38,18 @@ from ..types import Project
 # ── Single-Session Batch Pipeline Command ────────────────────────────────────
 
 
-def _check_image_steps(steps: list[Any]) -> dict[int, RetiredImageModel]:
-    retired = {}
+def _check_render_steps(steps: list[Any]) -> dict[int, ValidationError]:
+    blocked: dict[int, ValidationError] = {}
     for index, step in enumerate(steps):
-        if isinstance(step, dict) and str(step.get("op")).strip().lower().replace("-", "_") == "generate_image":
+        if not isinstance(step, dict):
+            continue
+        op = str(step.get("op")).strip().lower().replace("-", "_")
+        if op == "generate_video":
+            try:
+                check_video_inputs(step)
+            except ValidationError as exc:
+                blocked[index] = exc
+        elif op == "generate_image":
             try:
                 check_image_options(step)
                 refs = step.get("refs", step.get("references")) or []
@@ -49,10 +57,10 @@ def _check_image_steps(steps: list[Any]) -> dict[int, RetiredImageModel]:
                 check_image_references(model, len(refs))
                 check_image_lifecycle(model)
             except RetiredImageModel as exc:
-                retired[index] = exc
+                blocked[index] = exc
             except ValidationError as exc:
                 raise ValidationError(f"Step #{index}: {exc}") from exc
-    return retired
+    return blocked
 
 
 def _resolve_batch_var(value: Any, step_vars: dict[str, str], prev_id: str | None) -> Any:
@@ -112,8 +120,8 @@ def _cached_id(step: dict, op: str, row: dict, variables: dict[str, str], prev: 
     return None
 
 
-def _verify_retired_steps(
-    steps: list[Any], retired: dict[int, RetiredImageModel], state: dict, profile: str,
+def _verify_blocked_steps(
+    steps: list[Any], blocked: dict[int, ValidationError], state: dict, profile: str,
     project: str | None, root_title: str | None, resume: bool | None, reuse: bool,
 ) -> None:
     """Replay only provable IDs locally. An unresolved dependency cannot justify reuse."""
@@ -127,7 +135,7 @@ def _verify_retired_steps(
         project = project_id("root", root_title, reuse)
     variables: dict[str, str] = {}
     prev = None
-    for i, step in enumerate(steps[:max(retired) + 1]):
+    for i, step in enumerate(steps[:max(blocked) + 1]):
         if not isinstance(step, dict):
             raise ValidationError(f"Invalid batch step #{i}.")
         op = str(step.get("op")).strip().lower().replace("-", "_")
@@ -144,8 +152,8 @@ def _verify_retired_steps(
                 prev = _cached_id(step, op, row, variables, prev) if row else None
             except ValidationError:
                 prev = None
-        if i in retired and not prev:
-            raise ValidationError(f"Step #{i}: {retired[i]}") from retired[i]
+        if i in blocked and not prev:
+            raise ValidationError(f"Step #{i}: {blocked[i]}") from blocked[i]
         if name and prev:
             variables[name] = prev
 
@@ -181,11 +189,11 @@ def _dry_run(state: CliState, manifest_path: str, offline: bool, project: str | 
             named_identity(manifest, project)
             plan_steps(manifest["steps"])
         if offline:
-            return preflight_steps(manifest["steps"], max_credits=max_credits, base_dir=base_dir)
+            return preflight_steps(manifest["steps"], max_credits=max_credits, base_dir=base_dir, compare_models=True)
         state.check_write(render=False)  # Honor profile risk stops before online planning.
         async with state.make_client() as client:
             return await preflight_with_client(
-                client, manifest["steps"], max_credits=max_credits, base_dir=base_dir, require_session=True,
+                client, manifest["steps"], max_credits=max_credits, base_dir=base_dir, require_session=True, compare_models=True,
             )
 
     report = _run(_plan())
@@ -294,9 +302,9 @@ def cmd_batch(
         state_doc = read_checkpoint(sidecar_path)
         file_budget(state_doc, manifest.get("max_credits"), sidecar_path is not None)
 
-        retired = _check_image_steps(steps)
-        if retired:
-            _verify_retired_steps(steps, retired, state_doc, prof, current_pid or active_ctx_pid or "_active_",
+        blocked = _check_render_steps(steps)
+        if blocked:
+            _verify_blocked_steps(steps, blocked, state_doc, prof, current_pid or active_ctx_pid or "_active_",
                                   manifest.get("create_project"), resume, reuse_steps)
 
         def _scope_key_for(pid_val: str | None) -> str:

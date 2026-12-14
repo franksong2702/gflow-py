@@ -375,3 +375,14 @@ def test_file_extend_preserves_legacy_video_media_id(plan):
     fake.extend_video = AsyncMock(return_value=[ready("out")])
     call()
     assert fake.extend_video.await_args.args[1] == "original"
+
+
+def test_ambiguous_video_source_rejected_before_any_file_batch_spend(plan):
+    fake, manifest, call, _, _ = plan
+    del manifest["batch_key"]
+    manifest["steps"][1].pop("start_frame")
+    manifest["steps"][1]["image"] = "$a"
+    assert not call("--dry-run", "--offline", ok=False)["ok"]
+    call(ok=False)
+    fake.generate_image.assert_not_awaited()
+    fake.generate_video.assert_not_awaited()

@@ -345,6 +345,22 @@ an enabled catalog key, a known service tier and a price. Online comparison
 reads the catalog and credits once each. Offline costs stay unknown. The matrix
 lists client resolution inputs, which do not guarantee native output dimensions.
 
+For example, ask whether the input image is a starting frame (`start_frame`)
+or an ingredient (`refs`). At 6 seconds the Lite documentation snapshot lists
+frame support and excludes ingredients. This client cannot submit either Lite
+request at that duration. Each option reports the requested mode, documented
+limits, and validation errors separately.
+
+Pass `max_credits` with a focused step or plan. CLI JSON batch dry runs also
+include options. Use `credits_per_output` and `estimated_credits` (all outputs).
+`price_rank` starts at 1 for the cheapest confirmed tier price and ties share
+a rank. Unknown or conflicting tier prices have no rank or quote ID. A
+conservative estimate can still inform the budget guard. `plan_estimated_credits`
+and `plan_budget_status` replace just this step, keeping other choices fixed.
+If confirmed costs alone exceed the cap, the plan is over budget even when the full total is unknown. Follow `next_action`
+and recheck the entire plan after choosing alternatives. No model is switched
+automatically. Online reports include `catalog_read_at` when the catalog was read.
+
 For direct MCP image/video generation, extension and single-output edits, run
 online preflight on your selected step. Check the overall budget and pass
 `steps[0].quote_id` as `expected_quote` together with `max_credits` and a stable

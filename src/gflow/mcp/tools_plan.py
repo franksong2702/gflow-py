@@ -26,6 +26,16 @@ async def _plan(ctx: ToolContext, steps: list[dict[str, Any]], max_credits: int 
         )
 
 
+def _check_focus(kind: str | None, step: dict[str, Any] | None, cap: int | None) -> None:
+    if step is None:
+        if cap is not None:
+            raise ValidationError("A credit cap requires a concrete step.")
+        return
+    family = GENERATION_OPS.get(str(step.get("op", "")).strip().lower().replace("-", "_"))
+    if not family or (kind and kind != family):
+        raise ValidationError("Provide a generation step matching kind.")
+
+
 def register(ctx: ToolContext) -> None:
     """Register this group's tools on ``ctx.mcp`` (called from ``create_server``)."""
     mcp = ctx.mcp
@@ -54,21 +64,21 @@ def register(ctx: ToolContext) -> None:
         kind: Literal["image", "video"] | None = None,
         offline: bool = True,
         step: dict[str, Any] | None = None,
+        max_credits: int | None = None,
     ) -> dict[str, Any]:
         """Discover generation modes before planning. Defaults to offline, without a Flow session.
 
         Supply a single manifest step to get a focused model comparison instead of the full
-        matrix. Keep duration explicit when switching aliases. Online comparisons read the
+        matrix. Pass max_credits with step to compare against a cap. Ask whether an
+        image is a start_frame or an ingredient (refs) before planning. Keep duration explicit when switching aliases. Online comparisons read the
         catalog and credits once each. Only enabled, priced choices can produce a quote_id.
         Compare documented and implemented seconds for each alias. With offline=false, read
         the model catalog once. An enabled family is not proof of access. live_verified=null
         means no render was tested. Use flow_preflight for exact parameters and pricing.
         """
+        _check_focus(kind, step, max_credits)
         if step is not None:
-            family = GENERATION_OPS.get(str(step.get("op", "")))
-            if not family or (kind and kind != family):
-                raise ValidationError("Provide a generation step matching kind.")
-            return await _plan(ctx, [step], None, offline)
+            return await _plan(ctx, [step], max_credits, offline)
         if offline:
             return capabilities(kind)
         with ctx.scheduler.mutation():
@@ -93,6 +103,9 @@ def register(ctx: ToolContext) -> None:
         options compares aliases at the same duration and input shape. compatible covers model
         constraints only. quotable requires enabled access, a known tier and a price. Check the
         top-level ok and budget as well. No automatic fallback.
+        options[].price_rank compares exact tier prices for this step (1 is cheapest).
+        Check plan_budget_status for the cost of replacing just this step. Re-run
+        preflight with the chosen model and explicit duration. No automatic switching.
         Pass the selected step's quote_id as expected_quote to the matching direct MCP generation,
         extension or edit call. Use the same inputs and max_credits. A missing quote_id means
         no confirmable price or access. Run preflight again after changing any option.

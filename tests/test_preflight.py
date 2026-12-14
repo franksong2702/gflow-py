@@ -157,6 +157,8 @@ def test_cli_dry_run_offline_submits_nothing(tmp_path: Path, monkeypatch) -> Non
     report = json.loads(res.output)
     assert report["submits_nothing"] is True
     assert [s["ok"] for s in report["steps"]] == [True, True, True, False, True]
+    assert report["steps"][2]["options"]
+    assert all(o["price_rank"] is None for o in report["steps"][2]["options"])
 
 
 def test_cli_offline_requires_dry_run(tmp_path: Path, monkeypatch) -> None:

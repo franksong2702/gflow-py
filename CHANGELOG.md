@@ -9,6 +9,14 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Added
+
+- #130: Compare documented modes, per-output and total estimates, confirmed price ranks and single-step budget alternatives in focused capabilities, preflight and CLI JSON dry runs.
+
+### Changed
+
+- #130: A fallback or conflicting tier price can still inform estimates but no longer produces a quote ID. Refresh the chosen model and verify its tier price. For ambiguous video image inputs, specify `start_frame` or `refs`. File batches check this before spending and preserve reusable results.
+
 ## [0.9.0] - 2026-12-14
 
 ### Added
