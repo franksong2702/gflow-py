@@ -5,6 +5,10 @@ from __future__ import annotations
 from .._polling import DEFAULT_POLL_INTERVAL
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from ..exceptions import GFlowError
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,6 +36,20 @@ ALLOWED_VIDEO_MIMES = frozenset(
 )
 from .._validate import MAX_EDIT_VIDEO_SECONDS, MIN_EDIT_VIDEO_SECONDS  # noqa: F401  (re-exported)
 
+
+
+@contextmanager
+def submitted_wait(ids: list[str], *, workflow: bool = False) -> Iterator[None]:
+    """A rejected poll cannot establish the cost of the preceding submission."""
+    try:
+        yield
+    except GFlowError as exc:
+        exc.details["workflow_ids" if workflow else "media_ids"] = list(ids)
+        if exc.charged != "yes":
+            exc.charged = "maybe"
+        exc.retriable = False
+        exc.next_action = "reconcile"
+        raise
 
 
 class ClientBase:

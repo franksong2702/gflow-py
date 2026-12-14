@@ -17,6 +17,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Changed
 
+- If a direct generation was submitted and polling fails, keep its media or workflow IDs. Treat billing as uncertain unless confirmed charged. Reconcile after clearance before any resubmission.
+- Browser token acquisition propagates structured Flow errors immediately without reopening the browser.
 - During a risk pause, login, online reads, polling and remote downloads must wait for operator clearance. Already dispatched requests may finish. Quota-only pauses still allow reads.
 
 ## [0.11.0] - 2026-12-14

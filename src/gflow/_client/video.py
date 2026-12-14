@@ -40,7 +40,7 @@ from ..types import (
 )
 
 
-from ._base import MIN_EDIT_VIDEO_SECONDS, ClientBase
+from ._base import MIN_EDIT_VIDEO_SECONDS, ClientBase, submitted_wait
 
 
 class _VideoMixin(ClientBase):
@@ -123,12 +123,8 @@ class _VideoMixin(ClientBase):
         if not wait:
             return items if items else [MediaItem(id=mid, project_id=pid, media_type="pending", status="running") for mid in media_ids]
 
-        return await self.poll_media(
-            media_ids,
-            wait=True,
-            poll_interval=poll_interval,
-            timeout=timeout,
-        )
+        with submitted_wait(media_ids):
+            return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
 
     @observe
     async def extend_video(
@@ -200,7 +196,8 @@ class _VideoMixin(ClientBase):
         media_ids = [it.id for it in items] if items else expected_uuids
         if not wait:
             return items if items else [MediaItem(id=mid, project_id=pid, media_type="pending", status="running") for mid in media_ids]
-        return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
+        with submitted_wait(media_ids):
+            return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
 
     @observe
     async def edit_video(
@@ -353,7 +350,8 @@ class _VideoMixin(ClientBase):
         media_ids = [it.id for it in items] if items else expected_uuids
         if not wait:
             return items if items else [MediaItem(id=mid, project_id=pid, media_type="pending", status="running") for mid in media_ids]
-        return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
+        with submitted_wait(media_ids):
+            return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
 
     @observe
     async def upsample_video(
@@ -422,7 +420,8 @@ class _VideoMixin(ClientBase):
         media_ids = [it.id for it in items] if items else expected_uuids
         if not wait:
             return items if items else [MediaItem(id=mid, project_id=pid, media_type="pending", status="running") for mid in media_ids]
-        return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
+        with submitted_wait(media_ids):
+            return await self.poll_media(media_ids, wait=True, poll_interval=poll_interval, timeout=timeout)
 
     async def _poll_detail(self, mid: str, current: MediaItem | None) -> MediaItem:
         """One detail fetch for a not-yet-ready item during a poll round.

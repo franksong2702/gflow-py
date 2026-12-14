@@ -140,3 +140,40 @@ async def test_storage_failure_stops_warm_client_in_memory(monkeypatch):
     client.get_media.assert_awaited_once()
     status = await (await server.get_tool("flow_scheduler_status")).fn()
     assert status["pause_storage_error"] and status["paused_reason"] == "RISK_CHALLENGED"
+
+
+@pytest.mark.parametrize("mode", ["image", "video", "workflow"])
+async def test_risk_during_wait_keeps_submitted_ids(tmp_path, mode):
+    from gflow.types import MediaItem
+
+    rpc = FlowHttpRpc(httpx.Cookies())
+    client = FlowClient(rpc, profile="work", storage_state_path=tmp_path / "unused")
+    client._get_valid_model_keys = AsyncMock(return_value=None)
+    client._enforce_credit_budget = AsyncMock()
+    client.resolve_project_id = AsyncMock(return_value="p")
+    items = [MediaItem("a", "p", workflow_id="wa"), MediaItem("b", "p", workflow_id="wb")]
+
+    async def submitted(*args):
+        PauseStore("work").record("risk")
+        return []
+
+    client._call_guarded = AsyncMock(side_effect=submitted)
+    parse = "video.parse_generation_response" if mode == "video" else (
+        "image.parse_poll_image_status_resp" if mode == "workflow" else "image.parse_generation_response")
+    try:
+        with patch("gflow._client." + parse, return_value=items):
+            with pytest.raises(RiskChallengedError) as stop:
+                if mode == "video":
+                    await client.generate_video("p", "x", count=2)
+                else:
+                    await client.generate_image("p", "x", count=2, async_mode=mode == "workflow")
+        error = stop.value.to_error_payload()["error"]
+        assert error["charged"] == "maybe" and error["next_action"] == "reconcile"
+        assert not error["retriable"] and error["details"]["paused_reason"] == "RISK_CHALLENGED"
+        if mode == "workflow":
+            assert error["details"]["workflow_ids"] == ["wa", "wb"]
+        else:
+            assert error["details"]["media_ids"] == ["a", "b"]
+        client._call_guarded.assert_awaited_once()
+    finally:
+        await client.close()

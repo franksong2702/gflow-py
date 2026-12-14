@@ -70,6 +70,7 @@ def cmd_login(
     prof = get_active_profile(state.profile)
     if state.headed is False:
         raise click.UsageError("Login requires a visible browser. Remove --headless.")
+
     async def _login() -> Path:
         state.check_write(render=False)
         if from_notebooklm or import_storage:
