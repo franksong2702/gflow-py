@@ -23,7 +23,7 @@ blocks rendering but permits this non-rendering estimate.
    Select the requested model family and portrait framing. Keep the source
    thumbnails visible with unique names. Click the extension on that project.
 4. Check the badge and run `gflow -p NAME extension doctor`. Both
-   `installed` and `connected` should be true. **PAUSE** means the local bridge
+   `installed` and `connected` should be true. The amber **Ⅱ** badge means the local bridge
    is connected but quotes are blocked. The host checks the local pause marker
    once a second while idle and before every page action during a quote.
    These checks stay local. A pause cancels the pending quote. It cannot undo

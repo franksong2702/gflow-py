@@ -8,6 +8,8 @@ let session;
 const running = new Set();
 
 function badge(text, title) {
+  const color = text === "Ⅱ" ? "#A65B0B" : text === "ON" ? "#16745C" : "#475569";
+  chrome.action.setBadgeBackgroundColor({color});
   chrome.action.setBadgeText({text});
   chrome.action.setTitle({title});
 }
@@ -79,7 +81,7 @@ async function handle(current, msg) {
   if (msg.ready && msg.version === version) {
     current.paused = msg.paused_reason !== null;
     if (current.paused) cancel(current);
-    if (current.paused) badge("PAUSE", "已连接 · 暂停报价 · " + (msg.paused_reason || "状态未知"));
+    if (current.paused) badge("Ⅱ", "已连接 · 暂停报价 · " + (msg.paused_reason || "状态未知"));
     else badge("ON", "已连接 · 可报价 · 点击断开");
     return;
   }

@@ -81,12 +81,12 @@ for (const options of [{duplicate:true},{draft:"writing"},{alert:"RISK_CHALLENGE
 
 test("only a clicked project document receives quotes, navigation disconnects",async()=>{
   const event=()=>({addListener(f){this.fire=f;}});
-  const sent=[],targeted=[],badges=[],titles=[];
+  const sent=[],targeted=[],badges=[],titles=[],colors=[];
   const tab={id:7,url:origin+"/u/2"+pathname,active:true};
   const port={onDisconnect:event(),onMessage:event(),postMessage:m=>sent.push(m),
     disconnect(){this.closed=true;}};
   const chrome={
-    action:{onClicked:event(),setBadgeText({text}){badges.push(text);},setTitle({title}){titles.push(title);}},
+    action:{onClicked:event(),setBadgeBackgroundColor({color}){colors.push(color);},setBadgeText({text}){badges.push(text);},setTitle({title}){titles.push(title);}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
     runtime:{onMessage:event(),getManifest:()=>({version:"0.1.2"}),connectNative:()=>port},
     scripting:{executeScript({target,args}){
@@ -101,12 +101,15 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   const msg={op:"quote",project,id:"abc"};
   const state = {ready:true,version:"0.1.2",paused_reason:"RISK_CHALLENGED"};
   await port.onMessage.fire(state);
-  assert.equal(badges.at(-1),"PAUSE");
+  assert.equal(badges.at(-1),"Ⅱ");
+  assert.match(titles.at(-1),/暂停报价.*RISK_CHALLENGED/);
+  const pauseColor=colors.at(-1);
   await port.onMessage.fire(msg);
   assert.equal(targeted.length,1);
   assert.equal(sent.at(-1).error,"blocked");
   await port.onMessage.fire({...state,paused_reason:null});
   assert.equal(badges.at(-1),"ON");
+  assert.notEqual(colors.at(-1),pauseColor);
   await port.onMessage.fire(msg);
   assert.equal(targeted[1].documentIds[0],"doc");
   assert.equal(sent.at(-1).credits,42);
@@ -152,7 +155,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   let finish,started;
   const running=new Promise(resolve=>{started=resolve;});
   const chrome={
-    action:{onClicked:event(),setBadgeText(){},setTitle(){}},
+    action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
     runtime:{onMessage:event(),getManifest:()=>({version:"0.1.2"}),connectNative:()=>port},
     scripting:{executeScript({args}){

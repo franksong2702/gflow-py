@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- The Chrome extension shows a compact amber Ⅱ badge while quotes are paused. Hover for the reason.
+
 - Chrome quote bridge 0.1.2 checks the local risk pause before each page action and cancels interrupted quotes without closing the project connection. Reload the unpacked extension after upgrading.
 
 - Chrome quote bridge 0.1.1 keeps local diagnostics available during a profile pause. The badge and doctor distinguish a blocked quote from a disconnected host. Reload the unpacked extension after upgrading.
