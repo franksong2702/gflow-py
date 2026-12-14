@@ -249,3 +249,45 @@ def test_final_snapshot_waits_for_delayed_commit(monkeypatch):
     finally:
         release.set()
     assert settled_report("shared")["outcomes"] == {"completed": 1}
+
+
+def test_initial_wal_probe_busy_then_single_write(monkeypatch):
+    path = get_profile_dir("shared") / "stats.sqlite3"
+    connect = sqlite3.connect
+    probes = []
+    writes = []
+    with closing(connect(path)) as holder:
+        holder.execute("BEGIN EXCLUSIVE")
+
+        class Probe(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql == "PRAGMA journal_mode":
+                    probes.append(sql)
+                try:
+                    return super().execute(sql, *args)
+                except sqlite3.OperationalError as exc:
+                    assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                    holder.rollback()
+                    raise
+
+        monkeypatch.setattr(sqlite3, "connect", lambda path, timeout: connect(path, timeout=0, factory=Probe))
+        stats._Writer(path)._commit(lambda db: writes.append(1))
+    assert len(probes) == 2 and writes == [1]
+
+
+def test_busy_in_callback_never_replays_or_commits():
+    path = get_profile_dir("shared") / "stats.sqlite3"
+    writes = []
+
+    def bad_write(db):
+        writes.append(1)
+        db.execute("INSERT INTO events VALUES(1,'job_reused',NULL)")
+        exc = sqlite3.OperationalError("busy")
+        exc.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise exc
+
+    with pytest.raises(sqlite3.OperationalError):
+        stats._Writer(path)._commit(bad_write)
+    assert writes == [1]
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM events").fetchone() == (0,)

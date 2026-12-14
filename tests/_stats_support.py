@@ -11,5 +11,5 @@ def settled_report(profile, *, dropped=0):
         assert done.wait(15), "timed out waiting for the local stats writer"
     report = _stats.report(profile)
     assert report["pending_writes"] == 0
-    assert report["dropped_writes"] == dropped
+    assert report["dropped_writes"] == dropped, dict(writer.failures)
     return report

@@ -61,22 +61,35 @@ def _check_path(path: Path) -> None:
             raise OSError("Unsafe stats path")
 
 
-def _enable_wal(db: sqlite3.Connection) -> None:
-    # Two processes may both be opening the legacy database. SQLite can
-    # return BUSY immediately when upgrading a read lock to change modes.
+def _begin_write(db: sqlite3.Connection) -> None:
+    # WAL discovery itself can return BUSY, even before switching modes.
+    # Retry setup only. A callback or COMMIT must never be replayed.
     deadline = time.monotonic() + 2
     while True:
         try:
-            if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
-                raise sqlite3.OperationalError("WAL unavailable")
+            _prepare(db)
+            db.execute("BEGIN IMMEDIATE")
             return
         except sqlite3.OperationalError as exc:
-            if (
-                getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY
-                or time.monotonic() >= deadline
-            ):
+            db.rollback()
+            code = getattr(exc, "sqlite_errorcode", 0)
+            remaining = deadline - time.monotonic()
+            if code & 0xff != sqlite3.SQLITE_BUSY or remaining <= 0:
                 raise
-            time.sleep(0.01)
+            time.sleep(min(remaining, 0.01))
+            # Bound SQLite's own wait on subsequent attempts to the remaining budget.
+            ms = max(0, int((deadline - time.monotonic()) * 1000))
+            db.execute(f"PRAGMA busy_timeout={ms}")
+
+
+def _prepare(db: sqlite3.Connection) -> None:
+    if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+        if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+            raise sqlite3.OperationalError("WAL unavailable")
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.execute("PRAGMA foreign_keys=ON")
+    if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+        db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + "PRAGMA user_version=2; COMMIT;")
 
 
 class _Writer:
@@ -86,7 +99,7 @@ class _Writer:
         self.path = path
         self.lock = threading.Lock()
         self.queue: deque[tuple[Write, threading.Event]] = deque()
-        self.dropped = 0
+        self.failures: Counter[str] = Counter()
         self.next_purge = 0.0
         self.initialized = False
 
@@ -94,7 +107,7 @@ class _Writer:
         done = threading.Event()
         with self.lock:
             if len(self.queue) >= 256:
-                self.dropped += 1
+                self.failures["queue_full"] += 1
                 return
             self.queue.append((write, done))
             if len(self.queue) == 1:
@@ -104,7 +117,7 @@ class _Writer:
                     ).start()
                 except Exception:
                     self.queue.pop()
-                    self.dropped += 1
+                    self.failures["thread_start"] += 1
                     return
         # Normally durable before return. Don't wait for a busy database.
         done.wait(wait)
@@ -113,15 +126,18 @@ class _Writer:
         while True:
             with self.lock:
                 write, done = self.queue[0]
-            failed = False
+            failure = None
             try:
                 self._commit(write)
+            except sqlite3.Error as exc:
+                failure = getattr(exc, "sqlite_errorname", None) or "sqlite"
             except Exception:
-                failed = True
+                failure = "other"
             with self.lock:
-                if not failed:
+                if failure:
+                    self.failures[failure] += 1
+                else:
                     self.initialized = True
-                self.dropped += int(failed)
                 self.queue.popleft()
                 done.set()
                 if not self.queue:
@@ -134,18 +150,9 @@ class _Writer:
         with suppress(FileExistsError):
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         with closing(sqlite3.connect(path, timeout=2)) as db:
-            if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
-                _enable_wal(db)
-            db.execute("PRAGMA synchronous=NORMAL")
-            db.execute("PRAGMA foreign_keys=ON")
-            if db.execute("PRAGMA user_version").fetchone()[0] < 2:
-                db.executescript(
-                    "BEGIN IMMEDIATE;" + _SCHEMA + "PRAGMA user_version=2; COMMIT;"
-                )
+            _begin_write(db)
             purge = time.monotonic() >= self.next_purge
             with db:
-                # Acquire the writer slot before settle reads its snapshot.
-                db.execute("BEGIN IMMEDIATE")
                 if purge:
                     cutoff = time.time() - 90 * 86400
                     db.execute("DELETE FROM attempts WHERE started < ?", (cutoff,))
@@ -164,7 +171,7 @@ class _Writer:
         if last:
             last.wait(wait)
         with self.lock:
-            return len(self.queue), self.dropped
+            return len(self.queue), sum(self.failures.values())
 
 
 _writers: dict[tuple[int, Path], _Writer] = {}
