@@ -18,10 +18,10 @@ from .types import ModelVariant
 
 ALIASES = {"image": ("3", "2.1", "lite", "pro"), "video": ("omni", "lite", "fast", "quality")}
 _MODES = ("TEXT", "START_FRAME", "START_END_FRAMES", "REFERENCES", "EXTEND_VIDEO", "EDIT_VIDEO")
-_SOURCE = "https://support.google.com/flow/answer/16352836?hl=en"
+DOCUMENTATION = {"source": "https://support.google.com/flow/answer/16352836?hl=en", "checked_on": "2026-12-12"}
 
 
-def _documented(model: str, mode: str) -> dict[str, Any]:
+def documented_mode(model: str, mode: str) -> dict[str, Any]:
     """A dated snapshot of product support, independent of the client and account."""
     if mode == "IMAGE":
         if model == "3":
@@ -158,11 +158,11 @@ def capabilities(
                     implemented["max_seconds_by_plan"] = {"free": 10, "paid": 15, "unknown": 10}
                 rows.append({
                     "kind": family, "model": alias, "mode": mode,
-                    "documented": _documented(alias, mode), "implemented": implemented,
+                    "documented": documented_mode(alias, mode), "implemented": implemented,
                     "account": _account(variants, flags), "live_verified": None,
                 })
     return {
-        "documentation": {"source": _SOURCE, "checked_on": "2026-12-12"},
+        "documentation": dict(DOCUMENTATION),
         "catalog_loaded": models is not None,
         "scope": "Generation aliases at 16:9, video at 720p. Account status is the catalog family flag only.",
         "max_generation_count": MAX_COUNT, "max_video_references": MAX_REFERENCES,

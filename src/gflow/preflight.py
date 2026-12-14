@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,8 @@ from ._validate import (
 )
 from .exceptions import GFlowError, ValidationError
 from .exceptions import AuthError, QuotaExceededError, RateLimitedError, RiskChallengedError
-from .capabilities import ALIASES, catalog_status
+from .capabilities import ALIASES, DOCUMENTATION, catalog_status
+from ._creation_options import compare, describe
 from ._creation_quote import quote_id
 from .types import ModelVariant
 
@@ -206,6 +208,8 @@ def _validate_generation(
                 "Verify availability before using it."
             )
     elif op == "generate_video":
+        if any(step.get(k) for k in ("image", "images", "reference_image", "image_media_id")):
+            raise ValidationError("Specify the image role: use start_frame for a frame or refs for ingredients.")
         rep.count = _generation_count(step)
         plan = check_video_request(
             str(step.get("model") or defaults.VIDEO),
@@ -298,6 +302,13 @@ def _check_step(
     return rep
 
 
+def _tier_price(matches: Sequence[ModelVariant] | None, tier: int | None) -> bool:
+    if not matches or tier is None:
+        return False
+    prices = {m.credits_by_tier.get(tier) for m in matches}
+    return None not in prices and len(prices) == 1
+
+
 def _assess(rep: StepReport, step: Mapping[str, Any], models: Sequence[ModelVariant] | None,
             tier: int | None, paid: bool, conditional: bool) -> None:
     if not rep.ok or not rep.model_key or not rep.mode:
@@ -317,7 +328,10 @@ def _assess(rep: StepReport, step: Mapping[str, Any], models: Sequence[ModelVari
     if not rep.ok:
         return
     _price(rep, matches, tier)
-    if rep.catalog_status == "enabled" and rep.estimated_credits is not None and tier is not None:
+    if rep.catalog_status == "enabled" and rep.estimated_credits is not None:
+        if not _tier_price(matches, tier):
+            rep.warnings.append("Estimate uses a fallback or conflicting price. Verify the account tier price.")
+            return
         rep.quote_id = quote_id(step, mode=rep.mode, key=rep.model_key, count=rep.count,
                                 cost=rep.estimated_credits, seconds=rep.duration_seconds)
 
@@ -326,6 +340,8 @@ def _options(rep: StepReport, step: Mapping[str, Any], keys: Mapping[str, Collec
              models: Sequence[ModelVariant] | None, tier: int | None, paid: bool,
              conditional: bool) -> list[dict[str, Any]]:
     """Compare model substitutions only. Preserve the original effective duration."""
+    if any(e.get("field") in (*_REF_FIELDS, "step_id") for e in rep.errors):
+        return []  # A different alias cannot repair a missing dependency.
     fixed = dict(step)
     if rep.op in ("generate_video", "extend", "extend_video"):
         try:
@@ -341,11 +357,7 @@ def _options(rep: StepReport, step: Mapping[str, Any], keys: Mapping[str, Collec
             _assess(row, candidate, models, tier, paid, conditional)
         except GFlowError as exc:
             row.fail(str(exc))
-        options.append(dict(model=alias, model_key=row.model_key, mode=row.mode,
-                            duration_seconds=row.duration_seconds, catalog_status=row.catalog_status,
-                            estimated_credits=row.estimated_credits, requires_paid_plan=row.requires_paid_plan,
-                            compatible=row.ok, quotable=row.quote_id is not None,
-                            errors=row.errors, warnings=row.warnings))
+        options.append(describe(alias, row, candidate))
     return options
 
 
@@ -390,7 +402,12 @@ def preflight_steps(
             seen_ids.add(rep.step_id)
         has_prev = has_prev or (rep.op in _PRODUCING_OPS)
         reports.append(rep)
-    return _summarize(reports, models_loaded=models is not None, max_credits=max_credits)
+    if compare_models:
+        compare(reports, models is not None, max_credits)
+    result = _summarize(reports, models_loaded=models is not None, max_credits=max_credits)
+    if compare_models:
+        result["documentation"] = dict(DOCUMENTATION)
+    return result
 
 
 def _summarize(reports: list[StepReport], *, models_loaded: bool, max_credits: int | None) -> dict[str, Any]:
@@ -442,9 +459,11 @@ async def preflight_with_client(
     keys: dict[str, set[str]] | None = None
     tier: int | None = None
     paygate: int | None = None
+    read_at: str | None = None
     catalog_error: dict[str, Any] | None = None
     try:
         loaded: list[ModelVariant] = list(await client.list_models())
+        read_at = datetime.now(timezone.utc).isoformat()
         models = loaded
         keys = {}
         for m in loaded:
@@ -467,6 +486,8 @@ async def preflight_with_client(
         base_dir=base_dir,
         check_local_files=check_local_files, require_plan=True, compare_models=compare_models,
     )
+    if compare_models and models is not None:
+        report["catalog_read_at"] = read_at
     report["service_tier"] = tier
     if catalog_error is not None:
         report["catalog_error"] = catalog_error

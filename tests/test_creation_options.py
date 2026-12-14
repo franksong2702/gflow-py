@@ -197,3 +197,110 @@ async def test_quote_observation_is_scoped_to_mcp_submission(endpoint, checked):
     await call("generate_video", project_id="proj", prompt="private",
                expected_quote=quote if checked else None)
     assert observed == [checked] and quote_checked.get() is None
+
+
+@pytest.mark.parametrize("field,value,mode,seconds", [
+    ("start_frame", "frame", "START_FRAME", [4, 6, 8]),
+    ("refs", ["ingredient"], "REFERENCES", [8]),
+])
+def test_documented_lite_duration_is_separate_from_client_support(field, value, mode, seconds):
+    report = preflight_steps([step(duration=6, **{field: value})], compare_models=True)
+    lite = options(report["steps"][0])["lite"]
+    assert report["documentation"] == capabilities()["documentation"]
+    assert lite["mode"] == mode and lite["duration_seconds"] == 6
+    assert lite["documented"]["seconds"] == seconds
+    assert not lite["compatible"] and lite["next_action"] == "review_exclusion"
+    assert lite["price_rank"] is lite["credits_per_output"] is None
+    assert "catalog_read_at" not in report
+
+
+async def test_rank_one_replacement_with_count_and_budget(endpoint):
+    client, call = endpoint
+    client.list_models.return_value = [
+        model("macaron_cookie_r2v_8s", 5), model("veo_3_1_r2v_lite", 2),
+        model("veo_3_1_r2v_fast_landscape_ultra", 0, enabled=False),
+        model("BELUGA_THINKING_MED", 3),
+    ]
+    shot = step(duration=8, refs=["private-id"], count=2)
+    plan = [step(op="generate_image"), shot]
+    r = await call("preflight", steps=plan, max_credits=7)
+    assert not r["ok"] and r["total_known_credits"] == 13 and r["catalog_read_at"]
+    row = r["steps"][1]
+    assert row["model_key"] == "macaron_cookie_r2v_8s"
+    opts = options(row)
+    lite = opts["lite"]
+    assert lite["price_rank"] == 1 and lite["reference_count"] == 1
+    assert lite["credits_per_output"] == 2 and lite["estimated_credits"] == 4
+    assert lite["plan_estimated_credits"] == 7 and lite["plan_budget_status"] == "within_budget"
+    assert lite["next_action"] == "preflight_choice"
+    assert opts["omni"]["price_rank"] == 2 and opts["omni"]["next_action"] == "reduce_cost"
+    assert opts["fast"]["price_rank"] is None and not opts["fast"]["compatible"]
+    assert "private" not in json.dumps(r)
+    assert client.list_models.await_count == client.get_credits.await_count == 1
+    client.generate_video.assert_not_called()
+    client.generate_image.assert_not_called()
+
+
+@pytest.mark.parametrize("prices", [[{}], [{2: 5}], [{1: 2}, {1: 3}]])
+async def test_no_confirmed_price_for_missing_tier_or_conflicting_rows(endpoint, prices):
+    client, call = endpoint
+    key = "macaron_cookie_t2v_4s"
+    client.list_models.return_value = [ModelVariant(key, "fake", "Fake", "video", enabled=True,
+                                                  credits_by_tier=p) for p in prices]
+    row = (await call("preflight", steps=[step()]))["steps"][0]
+    o = options(row)["omni"]
+    assert row["quote_id"] is None and o["price_rank"] is None and not o["quotable"]
+    assert o["next_action"] == "verify_access_or_price"
+    if prices == [{}]:
+        assert o["estimated_credits"] is None
+    else:
+        assert o["estimated_credits"] > 0  # conservative cap estimate remains available
+
+
+async def test_unknown_other_step_blocks_plan_total_without_hiding_comparable_prices(endpoint):
+    client, call = endpoint
+    client.list_models.return_value = [model("macaron_cookie_t2v_4s", 0), model("BELUGA_THINKING_MED", None)]
+    r = await call("preflight", steps=[step(), step(op="generate_image")], max_credits=0)
+    o = options(r["steps"][0])["omni"]
+    assert o["price_rank"] == 1 and o["credits_per_output"] == 0
+    assert o["plan_estimated_credits"] is None and o["next_action"] == "check_plan"
+
+
+@pytest.mark.parametrize("aspect,suffix", [("16:9", ""), ("9:16", "_portrait")])
+async def test_requote_selected_alternative_matches_dispatch(endpoint, aspect, suffix):
+    client, call = endpoint
+    key = "macaron_cookie_i2v_6s" + suffix
+    client.list_models.return_value = [model(key, 4)]
+    shot = step(model="lite", start_frame="frame", aspect=aspect, duration=6)
+    failed = await call("preflight", steps=[shot])
+    assert not failed["ok"]
+    o = options(failed["steps"][0])["omni"]
+    assert o["aspect_ratio"] == aspect and o["model_key"] == key and o["price_rank"] == 1
+    selection = dict(shot, model=o["model"])
+    r = await call("preflight", steps=[selection], max_credits=4)
+    await call("generate_video", prompt="private", model=o["model"], start_frame_media_id="frame",
+               aspect_ratio=o["aspect_ratio"], resolution=o["resolution"], duration_seconds=o["duration_seconds"],
+               expected_quote=r["steps"][0]["quote_id"], max_credits=4, wait=False)
+    args = client.generate_video.await_args.kwargs
+    assert args["duration_seconds"] == 6 and args["aspect_ratio"] == aspect and args["model"] == "omni"
+    assert args["start_frame"] == "frame"
+
+
+@pytest.mark.parametrize("tier,paygate,duration,valid", [(1, 2, 15, True), (1, 1, 11, False),
+                                                         (None, None, 11, False), (1, 1, 10, True)])
+def test_options_respect_omni_entitlement(tier, paygate, duration, valid):
+    row = preflight_steps([step(duration=duration)], service_tier=tier, paygate_tier=paygate,
+                          require_plan=True, compare_models=True)["steps"][0]
+    assert options(row)["omni"]["compatible"] == row["ok"] == valid
+
+
+async def test_discovery_budget_and_ambiguous_input(endpoint):
+    client, call = endpoint
+    r = await call("capabilities", step=step(), max_credits=2, offline=False)
+    assert not r["ok"] and options(r["steps"][0])["omni"]["plan_budget_status"] == "over_budget"
+    unclear = await call("capabilities", step=step(image="private"))
+    assert not unclear["ok"] and "start_frame" in unclear["steps"][0]["errors"][0]["message"]
+    assert not any(o["compatible"] for o in unclear["steps"][0]["options"])
+    broken = await call("preflight", steps=[step(start_frame="$unknown")])
+    assert not broken["ok"] and not broken["steps"][0]["options"]
+    client.generate_video.assert_not_called()
