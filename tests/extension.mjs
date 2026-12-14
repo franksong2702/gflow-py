@@ -22,9 +22,11 @@ function composer(duration, price, options={}) {
   const tiles = assets.map((n,i)=>el(n,undefined,{querySelectorAll:()=>[gallery[i]]}));
   if(options.duplicate) tiles.push(tiles[0]);
   const radios = ["视频","帧","720p","9:16","x1","图片","2K","中"].map(n=>
-    el(n,function(){}, {checked:true}));
+    options.icons ? el(null,undefined,{checked:true, innerText:"icon_name\n"+n,
+      querySelector:()=>({innerText:"icon_name"})}) : el(n,function(){}, {checked:true}));
+  let duringAnimation=0;
   const list = el("资源列表",undefined,{querySelectorAll:()=>assets.map((n,i)=>
-    el(duration?n:n+" 图片",()=>{selected.push(gallery[i]);list.isConnected=false;}))});
+    el(duration?n:n+" 图片",()=>{selected.push(gallery[i]);duringAnimation=options.animation||0;list.isConnected=false;}))});
   const buttons = [
     el("开始生成"),el("Flow 智能体",undefined,{innerText:"spark_off"}),
     el("选择模型系列",undefined,{innerText:options.model || (duration?"Omni 1.2 Flash":"Nano Banana 3")}),
@@ -36,6 +38,7 @@ function composer(duration, price, options={}) {
   const document = {visibilityState:"visible",querySelectorAll(sel){
     const cost = options.unstable && reads>0 ? price+1 : price;
     if(sel==="a,[role=link]") reads++;
+    if(sel==='img[alt="素材图片"]' && duringAnimation-->0) return [...selected,...gallery];
     const controls = {
       '[role="alert"]':options.alert?[el("",undefined,{innerText:options.alert})]:[],
       'button,[role="button"]':selected.length?[...buttons,clear]:buttons,
@@ -52,7 +55,7 @@ function composer(duration, price, options={}) {
   }};
   return {clicks,selected,run:n=>vm.runInNewContext(code,{
     chrome:{runtime:{sendMessage:()=>clicks.length!==(options.disconnectAt??-1)}},
-    job:{project,duration,assets:assets.slice(0,n),expectedURL:origin+(options.bound||"")+pathname},
+    job:{op:options.op,project,duration,assets:assets.slice(0,n),expectedURL:origin+(options.bound||"")+pathname},
     location:{origin,pathname:(options.prefix||"")+pathname,href:origin+(options.prefix||"")+pathname},document,
     KeyboardEvent:class {constructor(_,init){this.key=init.key;}},HTMLInputElement:class {},getComputedStyle:()=>({visibility:"visible"}),setTimeout:f=>f()
   })};
@@ -88,7 +91,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor({color}){colors.push(color);},setBadgeText({text}){badges.push(text);},setTitle({title}){titles.push(title);}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.2"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.3"}),connectNative:()=>port},
     scripting:{executeScript({target,args}){
       targeted.push(target);
       return [{documentId:"doc",result:args?{credits:42}:tab.url}];
@@ -99,7 +102,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   assert.equal(targeted.length,0);
   await chrome.action.onClicked.fire(tab);
   const msg={op:"quote",project,id:"abc"};
-  const state = {ready:true,version:"0.1.2",paused_reason:"本地保护已开启，未查询 Google 状态"};
+  const state = {ready:true,version:"0.1.3",paused_reason:"本地保护已开启，未查询 Google 状态"};
   await port.onMessage.fire(state);
   assert.equal(badges.at(-1),"Ⅱ");
   assert.match(titles.at(-1),/暂停报价.*本地保护.*未查询 Google 状态/);
@@ -157,7 +160,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.2"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.3"}),connectNative:()=>port},
     scripting:{executeScript({args}){
       if(!args) return [{documentId:"doc",result:tab.url}];
       started();
@@ -166,7 +169,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   };
   vm.runInNewContext(worker,{chrome,quote(){}});
   await chrome.action.onClicked.fire(tab);
-  const state={ready:true,version:"0.1.2",paused_reason:null};
+  const state={ready:true,version:"0.1.3",paused_reason:null};
   await port.onMessage.fire(state);
   const result=port.onMessage.fire({op:"quote",project,id:"q"});
   await running;
@@ -192,4 +195,27 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   chrome.scripting.executeScript=()=>[{documentId:"doc",result:{credits:18}}];
   await port.onMessage.fire({op:"quote",project,id:"fresh"});
   assert.equal(sent.at(-1).credits,18);
+});
+
+test("inspect the clicked project without changing a draft or including duplicate names",async()=>{
+  const page=composer(null,0,{op:"inspect",duplicate:true,draft:"untouched"});
+  const result=await page.run(2);
+  assert.deepEqual(Array.from(result.names),["b"]);
+  assert.deepEqual(page.clicks,[]);
+  assert.deepEqual(Object.keys(result),["names"]);
+});
+
+test("read icon-prefixed radio labels and wait for transient preview images",async()=>{
+  for(const [duration,count,price] of [[null,2,0],[13,1,48],[10,2,30]]){
+    const page=composer(duration,price,{icons:true,animation:4});
+    assert.equal((await page.run(count)).credits,price);
+    assert(!page.clicks.includes("开始生成"));
+    assert.equal(page.clicks.filter(n=>n==="清除提示").length,1);
+  }
+});
+
+test("persistent duplicate thumbnails never clear the composer or return a price",async()=>{
+  const page=composer(10,30,{animation:99});
+  assert.equal((await page.run(2)).stage,"selection");
+  assert(!page.clicks.includes("清除提示"));
 });

@@ -114,6 +114,9 @@ def extension() -> None:
 
 async def _execute(state: CliState, action: str) -> dict:
     try:
+        if action == "inspect":
+            state.check_write(render=False)
+            return request(get_active_profile(state.profile), inspect=True)
         return setup(get_active_profile(state.profile), action)
     except (OSError, ValueError):
         raise ValidationError("Cannot verify extension files. Check installation and permissions.") from None
@@ -137,3 +140,5 @@ def _command(action: str, help_text: str) -> None:
 _command("install", "Copy the bundled extension and register the native host for this profile.")
 _command("upgrade", "Refresh the registered host and bundled files, then reload in Chrome.")
 _command("doctor", "Check installation and the live connection. Does not launch Chrome.")
+
+_command("inspect", "List the clicked project ID and up to 16 unique visible image names without clicking.")

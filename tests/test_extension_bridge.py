@@ -292,3 +292,38 @@ def test_project_check_before_resume_is_local_and_private(home):
             result = CliRunner().invoke(cli, ["-p", "demo", *command])
             assert result.exit_code == 0
             assert "RISK_CHALLENGED" not in result.output and "Local" in result.output
+
+
+def test_inspect_current_project_then_quote_without_replacing_saved_context(home):
+    from gflow.paths import load_context, save_context
+
+    other = PROJECT.replace("1", "2")
+    save_context({"project_id": other}, "demo")
+    with connected() as proc, ThreadPoolExecutor(1) as pool:
+        assert call("extension", "doctor")["project_matches"] is False
+        result = pool.submit(call, "extension", "inspect")
+        msg = read(proc)
+        assert msg["op"] == "inspect" and msg["project"] == PROJECT
+        send(proc, dict(id=msg["id"], names=["a", "b"], secret="never return"))
+        inventory = result.result(timeout=4)
+        assert inventory["project"] == PROJECT and inventory["assets"] == ["a", "b"]
+        assert not inventory["submitted"] and "secret" not in inventory
+        result = pool.submit(bridge.request, "demo", inventory["project"], inventory["assets"])
+        msg = read(proc)
+        assert msg["op"] == "quote" and msg["assets"] == ["a", "b"]
+        send(proc, dict(id=msg["id"], error="unverified", stage="picker"))
+        with pytest.raises(ValidationError, match="picker"):
+            result.result(timeout=4)
+        assert load_context("demo")["project_id"] == other
+
+
+def test_paused_inspection_is_not_forwarded(home):
+    PauseStore("demo").record("risk")
+    with connected("RISK_CHALLENGED") as proc:
+        assert call("extension", "inspect", ok=False)["error_code"] == "RISK_CHALLENGED"
+        assert not select.select([proc.stdout], [], [], 0.1)[0]
+
+
+@pytest.mark.parametrize("names", [["same", "same"], ["bad\nname"], ["a"*101], [12], "wrong"])
+def test_invalid_inspection_is_refused(names):
+    assert bridge._inventory({"names": names}, PROJECT) == {"error": "unverified"}

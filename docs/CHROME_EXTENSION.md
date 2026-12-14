@@ -38,6 +38,16 @@ blocks rendering but permits this non-rendering estimate.
    Connecting never clears a pause. Keep the project tab active
    while the command runs. Do not edit the composer during a quote.
 
+## Inspect the connected project
+
+Run `gflow -p NAME --json extension inspect` on a connected, unpaused profile.
+It reads the clicked project's UUID and up to 16 visible image names, without
+clicking, uploading or changing the saved project. Duplicate names, ambiguous
+thumbnails and truncated names are excluded. Treat the output as private.
+A virtualized picker may show fewer items than the gallery. Pick names visible
+in both. Confirm the target before passing the returned project ID explicitly.
+A mismatch with the saved project never redirects an existing quote.
+
 ## Read a price
 
 Replace PROJECT with the UUID from the project URL and use exact existing names.
@@ -55,7 +65,7 @@ The result contains `source=flow_web_extension`, `estimated_credits` and
 The adapter checks ordered thumbnails, not media IDs. It reads visible seconds
 after each slider step. If the slider does not respond, set the duration manually.
 On success it clears its own temporary selections. Settings may remain changed.
-On failure inspect the draft for partial selections. A quote times out
+On failure check the reported stage and inspect the draft for partial selections. A quote times out
 after 22 seconds. A timeout or disconnected CLI cancels that quote without
 automatically starting another one. A new request requires a fresh action check. A visible risk challenge
 stops the operation and a reported risk pauses the configured profile.

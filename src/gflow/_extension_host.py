@@ -1,4 +1,4 @@
-"""Single-project, user-local Native Messaging host. Only ping and quote are allowed."""
+"""Single-project, user-local Native Messaging host. Only ping, inspect and quote are allowed."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -23,9 +23,10 @@ from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 QUOTE_TIMEOUT = 22
 LIMIT = 8192
+STAGES = ("project", "draft", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup")
 Row = dict[str, Any]
 
 
@@ -83,8 +84,14 @@ def _line(conn: socket.socket) -> Row:
 
 
 def request(profile: str, project: str | None = None, assets: list[str] | None = None,
-            duration: int | None = None, *, expected_project: str | None = None) -> Row:
+            duration: int | None = None, *, expected_project: str | None = None,
+            inspect: bool = False) -> Row:
     task: Row = dict(profile=profile, op="ping")
+    if inspect:
+        if project is not None or expected_project is not None or assets or duration is not None:
+            raise ValidationError("Inspection takes no generation parameters.")
+        check_profile(profile)
+        task["op"] = "inspect"
     if expected_project is not None:
         if project is not None or not _valid_id(expected_project):
             raise ValidationError("Specify a valid project for the local connection check.")
@@ -103,9 +110,15 @@ def request(profile: str, project: str | None = None, assets: list[str] | None =
         raise ValidationError("Local quote timed out. Check the Flow draft before continuing.") from None
     except (OSError, ValueError, AttributeError):
         raise ValidationError("No extension connection. Click the extension on the target Flow project.") from None
+    return _checked_response(result)
+
+
+def _checked_response(result: Row) -> Row:
     if result.get("error") == "risk":
         raise RiskChallengedError("Flow reported unusual activity. Check profile status.")
     if result.get("error"):
+        if result.get("stage") in STAGES:
+            raise ValidationError(f"Page verification stopped at {result['stage']}. No generation requested.")
         messages = {
             "timeout": "Flow page timed out. Inspect the draft before requesting another quote.",
             "profile": "Wrong extension profile. Use the profile registered at installation.",
@@ -170,6 +183,15 @@ def _wait_reply(conn: socket.socket, profile: str, token: str, notify: Callable[
             _send(dict(op="cancel", id=token))
 
 
+def _inventory(reply: Row, project: str) -> Row:
+    names = reply.get("names")
+    if (reply.get("error") or not isinstance(names, list) or len(names) > 16
+            or any(not isinstance(n, str) or not n.strip() or len(n) > 100 or not n.isprintable() for n in names)
+            or len(names) != len(set(names))):
+        return {"error": "unverified"}
+    return dict(version=VERSION, project=project, assets=names, submitted=False, source="flow_web_extension")
+
+
 def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: Callable[[], None]) -> Row:
     if task.get("profile") != profile:
         return {"error": "profile"}
@@ -177,6 +199,11 @@ def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: 
         expected = task.get("expected_project")
         return dict(version=VERSION, connected=True, paused_reason=paused_reason(profile),
                     project_matches=None if expected is None else expected == project)
+    if task.get("op") == "inspect":
+        with risk_scope(profile):
+            token = secrets.token_hex(16)
+            _send(dict(id=token, op="inspect", project=project))
+            return _inventory(_wait_reply(conn, profile, token, notify), project)
     if task.get("op") != "quote" or task.get("project") != project:
         return {"error": "project"}
     names, seconds = task.get("assets", []), task.get("duration")
@@ -187,6 +214,8 @@ def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: 
         reply = _wait_reply(conn, profile, token, notify)
         if reply.get("error") in ("timeout", "client_closed", "slider", "blocked", "finishing"):
             return {"error": reply["error"]}
+        if reply.get("error") and reply.get("stage") in STAGES:
+            return {"error": "unverified", "stage": reply["stage"]}
         price = reply.get("credits")
         if reply.get("error") or type(price) is not int or price < 0:
             return {"error": "unverified"}
@@ -211,7 +240,7 @@ def _client(conn: socket.socket, profile: str, project: str, notify: Callable[[]
     except GFlowError:
         response = {"error": "blocked"}
     with suppress(OSError):
-        conn.sendall(json.dumps(response).encode() + b"\n")
+        conn.sendall(json.dumps(response, ensure_ascii=False).encode() + b"\n")
 
 
 def _serve(server: socket.socket, profile: str, project: str) -> None:

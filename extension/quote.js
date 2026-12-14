@@ -1,5 +1,6 @@
 // Chrome serializes this function. Keep every operation packaged and self-contained.
-export async function quote({project, assets, duration, expectedURL, id}) {
+export async function quote({op="quote", project, assets, duration, expectedURL, id}) {
+  let stage = "project";
   const stop = () => { throw Error("unverified"); };
   const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
   const all = (sel, root=document) => [...root.querySelectorAll(sel)].filter(visible);
@@ -7,8 +8,17 @@ export async function quote({project, assets, duration, expectedURL, id}) {
   const text = el => (el.innerText || "").trim();
   const label = el => el.getAttribute("aria-label") || text(el);
   const button = name => only(all('button,[role="button"]').filter(el => label(el) === name));
-  const radio = name => only(all('[role="radio"],input[type=radio]').filter(el =>
-    label(el) === name || (el.labels?.length === 1 && text(el.labels[0]) === name)));
+  function radioLabel(el) {
+    const aria = el.getAttribute("aria-label");
+    if(aria) return aria;
+    if(el.labels?.length===1) return text(el.labels[0]);
+    // Flow renders Material icon names inside otherwise short option labels.
+    const icon = el.querySelector?.('mat-icon[aria-hidden="true"]');
+    const value=text(el);
+    return icon && value.startsWith(text(icon)+"\n") ? value.slice(text(icon).length).trim() : value;
+  }
+  const radios = name => all('[role="radio"],input[type=radio]').filter(el=>radioLabel(el)===name);
+  const radio = name => only(radios(name));
   const checked = el => el.checked === true || el.getAttribute("aria-checked") === "true";
   const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
   const deadline = Date.now()+18000;
@@ -19,6 +29,15 @@ export async function quote({project, assets, duration, expectedURL, id}) {
     const alerts = all('[role="alert"]');
     if (alerts.some(el=>/RISK_CHALLENGED|unusual activity|检测到异常活动/i.test(text(el)))) throw Error("risk");
     if (alerts.length) stop();
+  }
+  async function until(test) {
+    // Wait only for state changes. Never replay a click.
+    for(let i=0;i<18;i++){
+      guard();
+      if(test()) return;
+      await wait(100);
+    }
+    stop();
   }
   async function attached() {
     guard();
@@ -68,22 +87,47 @@ export async function quote({project, assets, duration, expectedURL, id}) {
     if(actual.length!==sources.length || actual.some((src,i)=>src!==sources[i])) stop();
     if(video && actual.length===1) button("结束");
   }
+  function inventory() {
+    const tiles=all('[role=group]');
+    const selector='img[alt="显示用户图片的图块"]';
+    const images=all(selector);
+    const names=[];
+    for(const tile of tiles) {
+      const name=tile.getAttribute("aria-label");
+      if(!name || name.length>100 || name.includes("…") || /[\x00-\x1f]/.test(name) ||
+         tiles.filter(t=>label(t)===name).length!==1) continue;
+      const candidates=all(selector,tile);
+      if(candidates.length!==1) continue;
+      const src=candidates[0].currentSrc || candidates[0].src;
+      if(src && images.filter(e=>(e.currentSrc||e.src)===src).length===1) names.push(name);
+      if(names.length===16) break;
+    }
+    return {names};
+  }
   async function pick(name) {
+    stage="tile";
     const tile = only(all('[role=group]').filter(el=>label(el)===name));
     const selector = 'img[alt="显示用户图片的图块"]';
     const img = only(all(selector,tile));
     const src = img.currentSrc || img.src;
     if(!src || sources.includes(src) || all(selector).filter(el=>(el.currentSrc||el.src)===src).length!==1) stop();
+    stage="picker";
     await click(button(video ? (sources.length ? "结束":"开始") : "在提示框中添加素材"));
-    const list = only(all('[role=listbox]').filter(el=>label(el)==="资源列表"));
-    const option = only(all('[role=option]',list).filter(el=>label(el).replace(/\s+/g," ")===
-      (video ? name : name+" 图片")));
-    await click(option);
+    const lists=()=>all('[role=listbox]').filter(el=>label(el)==="资源列表");
+    await until(()=>lists().length===1);
+    const list=only(lists());
+    const options=()=>all('[role=option]',list).filter(el=>label(el).replace(/\s+/g," ")===
+      (video ? name : name+" 图片"));
+    await until(()=>options().length===1);
+    await click(only(options()));
     if(list.isConnected && visible(list)) {
-      only(all("img").filter(el=>el.alt==="“"+name+"”的预览"));
+      stage="preview";
+      await until(()=>all("img").filter(el=>el.alt==="“"+name+"”的预览").length===1);
       await click(button("添加到提示"));
     }
+    stage="selection";
     sources.push(src);
+    await until(()=>selected().length===sources.length);
     checkAssets();
   }
   function read() {
@@ -95,13 +139,24 @@ export async function quote({project, assets, duration, expectedURL, id}) {
   }
   try {
     guard();
+    if(op==="inspect") return inventory();
+    if(op!=="quote") stop();
+    stage="draft";
     if(!Array.isArray(assets) || ![1,2].includes(assets.length) || assets.some(n=>typeof n!=="string"||!n.trim()) ||
        (video && (!Number.isInteger(duration)||duration<3||duration>(assets.length===2?10:15)))) stop();
     if(!text(button("Flow 智能体")).includes("spark_off") || !empty() || selected().length ||
       all('button,[role=button]').some(el=>label(el)==="清除提示")) stop();
+    stage="settings";
     await click(button("设置触发器"));
-    for(const name of settings) if(!checked(radio(name))) await click(radio(name));
+    for(const name of settings) {
+      await until(()=>radios(name).length===1);
+      if(!checked(radio(name))) {
+        await click(radio(name));
+        await until(()=>radios(name).length===1 && checked(radio(name)));
+      }
+    }
     if(video) {
+      stage="duration";
       // Flow displays seconds beside a slider whose numeric value may be a tick index.
       for(let i=0;i<12;i++) {
         await attached();
@@ -121,20 +176,24 @@ export async function quote({project, assets, duration, expectedURL, id}) {
         if(seconds()[0]!==now+delta) return {error:"slider"};
       }
     }
+    stage="settings";
     checkSettings();
     await click(button("设置触发器"));
     for(const name of assets) await pick(name);
     await click(button("设置触发器"));
+    stage="price";
+    await until(()=>radios(settings[0]).length===1);
     const credits=read();
     for(let i=0;i<3;i++){await wait(500);if(read()!==credits)stop();}
     await click(button("设置触发器"));
     checkAssets();
     if(!empty() || !text(button("Flow 智能体")).includes("spark_off"))stop();
+    stage="cleanup";
     const clear=button("清除提示");
     await click(clear,true);
-    if(selected().length)stop();
+    await until(()=>selected().length===0);
     return {credits};
   } catch(e) {
-    return {error:e.message==="risk"?"risk":"unverified"};
+    return {error:e.message==="risk"?"risk":"unverified",stage};
   }
 }

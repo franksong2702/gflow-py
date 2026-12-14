@@ -85,7 +85,7 @@ async function handle(current, msg) {
     else badge("ON", "已连接 · 可报价 · 点击断开");
     return;
   }
-  if (msg.op !== "quote" || msg.project !== current.project || current.busy) return stop(current);
+  if (!["inspect","quote"].includes(msg.op) || msg.project !== current.project || current.busy) return stop(current);
   if (current.paused !== false) {
     current.port.postMessage({id:msg.id,error:"blocked"});
     return;
