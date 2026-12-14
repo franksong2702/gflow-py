@@ -124,8 +124,6 @@ async def test_stale_quote_stops_before_submission(endpoint, price, enabled, par
     (step(start_frame="img", duration=15), "macaron_cookie_i2v_15s",
      {"start_frame_media_id": "img", "duration_seconds": 15}),
     (step(op="extend_video", video_media_id="v"), "macaron_cookie_extend_8s", {"video_media_id": "v"}),
-    (step(op="edit_video", video_media_id="v", end_time_seconds=9), "macaron_cookie_edit",
-     {"video_media_id": "v", "end_time_seconds": 9}),
 ])
 async def test_matching_quote_and_replay(endpoint, shot, key, args):
     client, call = endpoint
@@ -330,3 +328,26 @@ async def test_zero_cost_ties_and_replacement_of_unlisted_original(endpoint, rev
     assert opts["omni"]["plan_estimated_credits"] == 4
     assert opts["lite"]["plan_budget_status"] == "within_budget"
     assert opts["quality"]["plan_budget_status"] == "over_budget"
+
+
+@pytest.mark.parametrize("end", [None, 7, 12, 13, 17])
+@pytest.mark.parametrize("res", ["360p", "720p"])
+def test_edit_scalar_is_not_a_total(end, res):
+    key = "macaron_cookie_edit" + ("_360p" if res == "360p" else "")
+    shot = step(op="edit_video", video_media_id="v", start_time_seconds=2,
+                end_time_seconds=end, resolution=res, count=2)
+    result = preflight_steps([shot], models=[model(key)], service_tier=1, paygate_tier=2,
+                             max_credits=100, compare_models=True)
+    row = result["steps"][0]
+    assert row["ok"] and result["budget"]["status"] == "unverifiable"
+    assert row["quote_id"] is None and row["estimated_credits"] is None
+    assert all(o["price_rank"] is None for o in row["options"])
+
+
+async def test_stale_edit_quote_cannot_dispatch(endpoint):
+    client, call = endpoint
+    client.list_models.return_value = [model("macaron_cookie_edit", 0)]
+    with pytest.raises(ToolError, match="quote_changed"):
+        await call("edit_video", project_id="proj", prompt="edit", video_media_id="v",
+                   end_time_seconds=9, expected_quote="0" * 64)
+    client.edit_video.assert_not_called()

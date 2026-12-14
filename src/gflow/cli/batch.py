@@ -38,6 +38,14 @@ from ..types import Project
 # ── Single-Session Batch Pipeline Command ────────────────────────────────────
 
 
+def _unpriced_edits(steps: list[Any]) -> dict[int, ValidationError]:
+    return {
+        i: ValidationError("Cannot verify video edit costs under a credit budget.")
+        for i, step in enumerate(steps)
+        if isinstance(step, dict) and str(step.get("op")).strip().lower().replace("-", "_") in {"edit", "edit_video"}
+    }
+
+
 def _check_render_steps(steps: list[Any]) -> dict[int, ValidationError]:
     blocked: dict[int, ValidationError] = {}
     for index, step in enumerate(steps):
@@ -120,10 +128,22 @@ def _cached_id(step: dict, op: str, row: dict, variables: dict[str, str], prev: 
     return None
 
 
+def _cached_render_input(step: dict, op: str, key: str, allow: bool, state: dict, profile: str,
+                         project: str | None, variables: dict[str, str], prev: str | None) -> tuple[str | None, bool]:
+    try:
+        pid = _resolve_batch_var(step.get("project_id"), variables, prev) or project
+        row = state["scopes"].get(f"{profile}:{pid}", {}).get(key) if pid and allow else None
+        if row:
+            mid = _cached_id(step, op, row, variables, prev)
+            return mid, bool(mid and row.get("state") == "running")
+    except ValidationError:
+        pass
+    return None, False
+
 def _verify_blocked_steps(
     steps: list[Any], blocked: dict[int, ValidationError], state: dict, profile: str,
     project: str | None, root_title: str | None, resume: bool | None, reuse: bool,
-) -> None:
+) -> tuple[int, ValidationError] | None:
     """Replay only provable IDs locally. An unresolved dependency cannot justify reuse."""
     def project_id(key: str, title: str, allow: bool) -> str | None:
         row = state.get("projects", {}).get(profile, {}).get(key)
@@ -131,10 +151,11 @@ def _verify_blocked_steps(
             return row["id"]
         return None
 
-    if root_title:
-        project = project_id("root", root_title, reuse)
+    project = project_id("root", root_title, reuse) if root_title else project
     variables: dict[str, str] = {}
     prev = None
+    recovery: int | None = None
+    reusable = True
     for i, step in enumerate(steps[:max(blocked) + 1]):
         if not isinstance(step, dict):
             raise ValidationError(f"Invalid batch step #{i}.")
@@ -146,16 +167,18 @@ def _verify_blocked_steps(
             project = project_id("step:" + key, str(step.get("title") or "Untitled project"), allow)
             prev = project
         else:
-            try:
-                pid = _resolve_batch_var(step.get("project_id"), variables, prev) or project
-                row = state["scopes"].get(f"{profile}:{pid}", {}).get(key) if pid and allow else None
-                prev = _cached_id(step, op, row, variables, prev) if row else None
-            except ValidationError:
-                prev = None
+            prev, running = _cached_render_input(step, op, key, allow, state, profile, project, variables, prev)
+            if reusable and running:
+                recovery = i
+        reusable = reusable and bool(prev)
         if i in blocked and not prev:
-            raise ValidationError(f"Step #{i}: {blocked[i]}") from blocked[i]
+            error = ValidationError(f"Step #{i}: {blocked[i]}")
+            if recovery is not None:
+                return recovery, error
+            raise error from blocked[i]
         if name and prev:
             variables[name] = prev
+    return None
 
 
 def _load_manifest(manifest_path: str) -> dict[str, Any]:
@@ -303,8 +326,11 @@ def cmd_batch(
         file_budget(state_doc, manifest.get("max_credits"), sidecar_path is not None)
 
         blocked = _check_render_steps(steps)
+        if "budget" in state_doc or resolve_max_credits() is not None:
+            blocked.update(_unpriced_edits(steps))
+        recovery_stop = None
         if blocked:
-            _verify_blocked_steps(steps, blocked, state_doc, prof, current_pid or active_ctx_pid or "_active_",
+            recovery_stop = _verify_blocked_steps(steps, blocked, state_doc, prof, current_pid or active_ctx_pid or "_active_",
                                   manifest.get("create_project"), resume, reuse_steps)
 
         def _scope_key_for(pid_val: str | None) -> str:
@@ -511,6 +537,8 @@ def cmd_batch(
                     if step_id:
                         step_vars[step_id] = produced_id
                 step_results.append(entry)
+                if recovery_stop and idx == recovery_stop[0]:
+                    raise recovery_stop[1]
 
         return {
             "ok": True,

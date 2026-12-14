@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _model_policy as defaults
-from ._budget import estimate_credits_from_catalog
+from ._budget import duration_priced, estimate_credits_from_catalog
 from ._validate import (
     RetiredImageModel, check_count, check_edit_request, check_image_options,
     check_image_request, check_long_omni, check_video_inputs, check_video_request, omni_paid,
@@ -171,6 +171,10 @@ def _price(
         dates = {m.retirement_date for m in models if m.kind == "image" and m.key == rep.model_key and m.retirement_date}
         for date in sorted(dates):
             rep.warnings.append(f"Flow catalog lists retirement on {date} for {rep.model_key}. Verify availability.")
+    if duration_priced(rep.model_key, rep.mode):
+        rep.cost_basis = "price_unknown"
+        rep.warnings.append("Cannot verify the billing unit and effective video span from the catalog.")
+        return
     estimate = estimate_credits_from_catalog(models, rep.model_key, service_tier=service_tier, count=rep.count)
     if estimate is None:
         rep.cost_basis = "price_unknown"
