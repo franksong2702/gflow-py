@@ -70,24 +70,25 @@ def cmd_login(
     prof = get_active_profile(state.profile)
     if state.headed is False:
         raise click.UsageError("Login requires a visible browser. Remove --headless.")
-    if from_notebooklm or import_storage:
-        src = Path(import_storage) if import_storage else find_notebooklm_storage_state()
-        saved = import_storage_state(src, profile=prof)
-    else:
+
+    async def _login() -> Path:
+        state.check_write(render=False)
+        if from_notebooklm or import_storage:
+            src = Path(import_storage) if import_storage else find_notebooklm_storage_state()
+            return import_storage_state(src, profile=prof)
         console.print(f"[cyan]Profile:[/cyan] {prof}")
         browser_desc = "Chrome (fallback: Chromium)" if browser_channel == "auto" else browser_channel
         console.print(f"Opening {browser_desc} for Google Flow login (up to {browser_timeout}s)...")
-        saved = _run(
-            login_via_browser(
-                profile=prof,
-                browser_channel=browser_channel,
-                timeout_seconds=browser_timeout,
-                fresh=fresh,
-                storage_override=Path(state.storage) if state.storage else None,
-            )
+        return await login_via_browser(
+            profile=prof,
+            browser_channel=browser_channel,
+            timeout_seconds=browser_timeout,
+            fresh=fresh,
+            storage_override=Path(state.storage) if state.storage else None,
         )
 
     async def _verify() -> dict[str, Any]:
+        saved = await _login()
         async with FlowClient.from_storage(profile=prof, storage_path=saved) as client:
             acct = await client.whoami()
             credits = await client.get_credits()
@@ -100,7 +101,7 @@ def cmd_login(
     email = info["account"].get("email") or info["account"].get("user_id") or "authenticated"
     total_c = info["credits"]["total_credits"]
     console.print(f"[bold green]Authenticated![/bold green] Account: [bold]{email}[/bold] | Credits: [bold]{total_c}[/bold]")
-    console.print(f"Saved credentials to: {saved}")
+    console.print(f"Saved credentials to: {info['storage_path']}")
 
 
 def _doctor_report(state: CliState, hosts: dict[str, Any]) -> dict[str, Any]:

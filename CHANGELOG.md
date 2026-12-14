@@ -9,6 +9,18 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-14
+
+### Fixed
+
+- #119: Check risk pauses before CLI and MCP session startup and before subsequent requests. Persist risk signals from reads and signed downloads as well as writes. A paused profile can still inspect local status, offline plans and saved exports.
+
+### Changed
+
+- If a direct generation was submitted and polling fails, keep its media or workflow IDs. Treat billing as uncertain unless confirmed charged. Reconcile after clearance before any resubmission.
+- Browser token acquisition propagates structured Flow errors immediately without reopening the browser.
+- During a risk pause, login, online reads, polling and remote downloads must wait for operator clearance. Already dispatched requests may finish. Quota-only pauses still allow reads.
+
 ## [0.11.0] - 2026-12-14
 
 ### Fixed
@@ -381,7 +393,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/franksong2702/gflow-py/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/franksong2702/gflow-py/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/franksong2702/gflow-py/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/franksong2702/gflow-py/compare/v0.8.5...v0.9.0

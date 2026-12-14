@@ -23,7 +23,7 @@ from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 
 from .._creation_quote import verify_quote
-from .._mcp_pause import check_profile, persist_risk
+from .._mcp_pause import check_profile, persist_risk, risk_scope
 from .._session_policy import auto_recover_enabled, keepalive_enabled
 from .._stats import event
 from ..auth import (
@@ -296,6 +296,7 @@ class _ClientManager:
         self._storage_path = storage_path
         self._version: tuple[int, int, int, int] | None = None
         self._profile = profile
+        self.scheduler: GenerationScheduler | None = None
         self._factory = factory
         self._keepalive_interval = keepalive_interval if keepalive_enabled() else 0.0
         self._client: FlowClient | None = None
@@ -310,22 +311,29 @@ class _ClientManager:
 
     async def get(self) -> FlowClient:
         async with self._lock:
-            # Only observe the operator's file on demand. Never replay a failed call.
-            version = None
-            if self._storage_path is not None and not auto_recover_enabled():
-                version = _session_version(self._storage_path)
-                if self._client is not None and version != self._version:
-                    stale, self._client = self._client, None
-                    await stale.close()
-            if self._client is None:
-                client = self._factory()
-                await client.__aenter__()
-                provider = getattr(client, "_recaptcha", None)
-                if provider is not None:
-                    provider.mcp_keepalive_scheduled = self.keepalive_scheduled
-                self._client = client
-                self._version = version
-            return self._client
+            guard = self.scheduler.session() if self.scheduler else (
+                risk_scope(self._profile) if self._profile else nullcontext()
+            )
+            with guard:
+                return await self._get_locked()
+
+    async def _get_locked(self) -> FlowClient:
+        # Only observe the operator's file on demand. Never replay a failed call.
+        version = None
+        if self._storage_path is not None and not auto_recover_enabled():
+            version = _session_version(self._storage_path)
+            if self._client is not None and version != self._version:
+                stale, self._client = self._client, None
+                await stale.close()
+        if self._client is None:
+            client = self._factory()
+            await client.__aenter__()
+            provider = getattr(client, "_recaptcha", None)
+            if provider is not None:
+                provider.mcp_keepalive_scheduled = self.keepalive_scheduled
+            self._client = client
+            self._version = version
+        return self._client
 
     async def _run_single_rotation(self) -> None:
         if not keepalive_enabled():
@@ -521,6 +529,7 @@ def create_server(
     )
     rate_limiter = GenerationRateLimiter.from_env()
     scheduler = GenerationScheduler(rate_limiter, jobs=jobs, profile=resolved_profile)
+    manager.scheduler = scheduler
     mcp._gflow_rate_limiter = rate_limiter  # type: ignore[attr-defined]
 
     if file_transfer is not None:

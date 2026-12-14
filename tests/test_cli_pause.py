@@ -63,8 +63,8 @@ def test_quota_blocks_only_renders_and_resume_reenables_cli(profile, monkeypatch
     assert run("scene", "export", "scene").exit_code == 4
     client.generate_video.assert_not_called()
     assert run("create", "test", "--no-use").exit_code == 0
-    profile.record("risk")
     assert run("list").exit_code == 0
+    profile.record("risk")
     for reason in ("risk", "quota"):
         assert run("mcp", "resume", "--reason", reason, "--confirm").exit_code == 0
     result = run("generate", "video", "test")

@@ -170,6 +170,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
     ) -> FlowClient:
         _resolve_headless(headless_recaptcha)
         resolved_profile = get_active_profile(profile)
+        check_profile(resolved_profile)
         path = get_storage_state_path(resolved_profile, explicit_storage=storage_path)
         try:
             cookies = load_cookies_from_storage(path)
@@ -189,6 +190,7 @@ class FlowClient(_AccountMixin, _ProjectsMixin, _MediaMixin, _ImageMixin, _Video
 
     async def __aenter__(self) -> FlowClient:
         try:
+            check_profile(self._profile)
             await self._rpc.bootstrap()
         except BaseException:
             await self.close()

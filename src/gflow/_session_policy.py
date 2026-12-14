@@ -4,6 +4,7 @@ import os
 import httpx
 
 from ._stats import event
+from ._mcp_pause import check_profile
 
 
 def keepalive_enabled() -> bool:
@@ -17,6 +18,8 @@ def auto_recover_enabled() -> bool:
 
 def request_hook(profile: str | None, operation: str):
     async def record(_request: httpx.Request) -> None:
+        if profile:
+            check_profile(profile)
         event(profile, f"request_httpx_{operation}")
 
     return record

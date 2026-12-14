@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from ._stats import event
 from ._observe import guarded_write
-from ._mcp_pause import check_profile
+from ._mcp_pause import capture_risk, check_profile
 from ._lease import ProfileLease
 from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc
 from .exceptions import (
@@ -606,12 +606,13 @@ class RecaptchaTokenProvider:
             for attempt in range(2):
                 try:
                     await self._pace_unlocked()
+                    self._check_risk_stop()
                     page = await self._ensure_page(project_id=project_id)
                     tok = await self._mint_unlocked(page, action)
                     self._last_mutation_ts = time.monotonic()
                     self._schedule_idle_close()
                     return tok
-                except (AuthError, ValidationError):
+                except GFlowError:
                     raise
                 except Exception as exc:
                     await self._close_unlocked()
@@ -649,6 +650,7 @@ class RecaptchaTokenProvider:
                 sent_rpc_id: str | None = None
                 try:
                     await self._pace_unlocked()
+                    self._check_risk_stop()
                     page = await self._ensure_page(project_id=project_id)
                     token = await self._mint_unlocked(page, action)
                     self._last_mutation_ts = time.monotonic()
@@ -702,7 +704,8 @@ class RecaptchaTokenProvider:
                         {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
                     )
                     self._schedule_idle_close()
-                    return _parse_mutation_response(rpc_id, resp)
+                    with capture_risk(self._profile):
+                        return _parse_mutation_response(rpc_id, resp)
                 except GFlowError as exc:
                     if dispatched:
                         if exc.charged == "maybe" and exc.next_action == "retry":

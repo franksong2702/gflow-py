@@ -33,7 +33,7 @@ from ..types import (
 )
 
 
-from ._base import ClientBase
+from ._base import ClientBase, submitted_wait
 
 
 class _ImageMixin(ClientBase):
@@ -95,22 +95,13 @@ class _ImageMixin(ClientBase):
         if not wait:
             return items
 
-        if async_mode:
-            wf_ids = [it.workflow_id or it.id for it in items]
-            return await self.poll_image_status(
-                wf_ids,
-                project_id=pid,
-                wait=True,
-                poll_interval=poll_interval,
-                timeout=timeout,
-            )
-
-        return await self.poll_media(
-            [it.id for it in items],
-            wait=True,
-            poll_interval=poll_interval,
-            timeout=timeout,
-        )
+        ids = [(it.workflow_id or it.id) if async_mode else it.id for it in items]
+        with submitted_wait(ids, workflow=async_mode):
+            if async_mode:
+                return await self.poll_image_status(
+                    ids, project_id=pid, wait=True, poll_interval=poll_interval, timeout=timeout,
+                )
+            return await self.poll_media(ids, wait=True, poll_interval=poll_interval, timeout=timeout)
 
     @observe
     async def poll_image_status(

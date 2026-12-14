@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from ._mcp_pause import capture_risk, check_profile
 from ._session_policy import auto_recover_enabled
 from ._stats import event
 from .exceptions import (
@@ -420,6 +421,8 @@ class FlowHttpRpc:
         self._req_counter = random.randint(10000, 90000)
 
     async def _record_request(self, request: httpx.Request) -> None:
+        if self._profile:
+            check_profile(self._profile)
         event(self._profile, "request_httpx_read" if request.method == "GET" else "request_httpx_post")
 
     def _build_http_client(self, cookies: httpx.Cookies) -> httpx.AsyncClient:
@@ -573,7 +576,8 @@ class FlowHttpRpc:
                 retriable=resp.status_code >= 500,
             )
         try:
-            return self._parse_batchexecute(rpc_id, resp.text)
+            with capture_risk(self._profile):
+                return self._parse_batchexecute(rpc_id, resp.text)
         except AuthError:
             if retry_on_xsrf and auto_recover_enabled() and self._on_auth_expired is not None:
                 recovered_jar = await self._on_auth_expired()
