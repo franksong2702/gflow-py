@@ -211,6 +211,9 @@ def register(ctx: ToolContext) -> None:
     ) -> dict[str, Any]:
         """Extend an existing Flow video clip (`video_media_id`) with `duration_seconds` (`3..10` for Omni 1.2 Flash, default `8`), `job_id`, & `idempotency_key` safety.
 
+        Omni requires a verified subscription even for short extensions.
+        Check extension_eligibility in flow_preflight before a new submission.
+
         Pass expected_quote from flow_preflight (quote_id) to stop on changes.
         """
         if not prompt.strip():

@@ -48,6 +48,16 @@ def omni_paid(service_tier: int | None, paygate_tier: int | None) -> bool:
             and (service_tier, paygate_tier) == (1, 2))
 
 
+def extension_eligibility(paid: bool, status: str) -> str:
+    """An enabled key alone cannot prove a subscription. Unmapped tiers stay unknown."""
+    if status in {"disabled", "not_listed"}:
+        return "ineligible"
+    return "confirmed" if paid and status == "enabled" else "unknown"
+
+
+EXTENSION_REQUIREMENT = "Omni Extend requires a verified subscription and an enabled extension key."
+
+
 def omni_limit(paid: bool, model_key: str) -> int:
     """Only the recognized subscription tier can authorize a longer clip."""
     if "edit_entry" in model_key.lower() or not paid:
@@ -119,7 +129,7 @@ def _requires_paid(model_key: str, duration: int, mode: str) -> bool:
     limit = 10 if mode in {"START_END_FRAMES", "EXTEND_VIDEO"} else 15
     if duration > limit:
         raise ValidationError(f"Omni {mode} supports at most {limit}s.")
-    return duration > 10
+    return mode == "EXTEND_VIDEO" or duration > 10
 
 
 def check_count(count: object, *, what: str = "Video generation") -> int:

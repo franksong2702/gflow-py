@@ -387,7 +387,7 @@ def cmd_extend(
     download: bool,
     output: str | None,
 ) -> None:
-    """Extend an existing Flow video clip seamlessly with Veo 3.1 or Omni 1.2 Flash (3..10s)."""
+    """Extend with Veo Fast/Quality or subscription-only Omni (3..10s)."""
     async def _do() -> list[dict[str, Any]]:
         state.check_write(render=True)
         async with state.make_client() as client:

@@ -22,6 +22,7 @@ from typing import Any
 from . import _model_policy as defaults
 from ._budget import duration_priced, estimate_credits_from_catalog
 from ._validate import (
+    EXTENSION_REQUIREMENT, extension_eligibility,
     RetiredImageModel, VideoShapeError, check_count, check_edit_request, check_image_options,
     check_image_request, check_long_omni, check_video_inputs, check_video_request, omni_paid,
 )
@@ -64,6 +65,7 @@ class StepReport:
     errors: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     requires_paid_plan: bool = False
+    extension_eligibility: str | None = None
     duration_seconds: int | None = None
     quote_id: str | None = None
     options: list[dict[str, Any]] = field(default_factory=list)
@@ -315,13 +317,22 @@ def _tier_price(matches: Sequence[ModelVariant] | None, tier: int | None) -> boo
     return None not in prices and len(prices) == 1
 
 
+def _assess_extension(rep: StepReport, paid: bool, conditional: bool) -> None:
+    if rep.mode == "EXTEND_VIDEO" and rep.requires_paid_plan:
+        rep.extension_eligibility = extension_eligibility(paid, rep.catalog_status)
+        if conditional:
+            rep.warnings.append(EXTENSION_REQUIREMENT)
+        elif rep.ok and rep.extension_eligibility != "confirmed":
+            rep.fail(EXTENSION_REQUIREMENT, field_name="model")
+
+
 def _assess(rep: StepReport, step: Mapping[str, Any], models: Sequence[ModelVariant] | None,
             tier: int | None, paid: bool, conditional: bool) -> None:
     if not rep.ok or not rep.model_key or not rep.mode:
         return
     if rep.mode not in ("IMAGE", "EDIT_VIDEO"):
         rep.duration_seconds = _video_duration(step)
-    if rep.requires_paid_plan:
+    if rep.requires_paid_plan and rep.mode != "EXTEND_VIDEO":
         if conditional and "edit_entry" not in rep.model_key:
             rep.warnings.append("Omni 11–15s requires a paid plan. Verify account access before submitting.")
         else:
@@ -331,6 +342,7 @@ def _assess(rep: StepReport, step: Mapping[str, Any], models: Sequence[ModelVari
                 rep.fail(str(exc), field_name="end_time_seconds" if rep.mode == "EDIT_VIDEO" else "duration")
                 return
     matches = _check_catalog(rep, models)
+    _assess_extension(rep, paid, conditional)
     if not rep.ok:
         return
     _price(rep, matches, tier)
@@ -428,7 +440,7 @@ def _summarize(reports: list[StepReport], *, models_loaded: bool, max_credits: i
     if max_credits is not None:
         if known > max_credits:
             budget["status"] = "over_budget"
-        elif unknown:
+        elif unknown or not ok:
             budget["status"] = "unverifiable"  # fail closed, like the SDK's budget guard
         else:
             budget["status"] = "within_budget"

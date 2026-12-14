@@ -32,6 +32,8 @@ from ..exceptions import (
     RpcError,
     ValidationError,
 )
+from ..capabilities import catalog_status
+from .._validate import EXTENSION_REQUIREMENT, extension_eligibility
 from .._validate import check_edit_request, check_long_omni, check_video_request, omni_limit, omni_paid
 from ..types import (
     MediaItem,
@@ -157,6 +159,15 @@ class _VideoMixin(ClientBase):
             n_references=len(references or []),
             valid_keys=valid_vid_keys,
         )
+        if plan.requires_paid:
+            status = catalog_status({m.enabled for m in self._cached_models or []
+                                     if m.kind == "video" and m.key == plan.model_key})
+            paid = status == "enabled" and omni_paid(await self._video_tier(), self._cached_paygate_tier)
+            eligibility = extension_eligibility(paid, status)
+            if eligibility != "confirmed":
+                raise ValidationError(EXTENSION_REQUIREMENT, details={
+                    "extension_eligibility": eligibility, "catalog_status": status, "model_key": plan.model_key,
+                })
         await self._enforce_credit_budget(plan.model_key, kind="video", count=1, max_credits=max_credits)
 
         pid = await self.resolve_project_id(project_id)
