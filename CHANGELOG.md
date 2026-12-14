@@ -9,10 +9,11 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-14
+
 ### Added
 
 - #119: Identify new guarded image uploads and count image and video upload attempts separately from generation in local stats and diagnostics. Older events keep their original classification.
-
 - #130: Compare documented modes, per-output and total estimates, confirmed price ranks and single-step budget alternatives in focused capabilities, preflight and CLI JSON dry runs.
 
 ### Changed
@@ -363,7 +364,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/franksong2702/gflow-py/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/franksong2702/gflow-py/compare/v0.8.5...v0.9.0
 [0.8.5]: https://github.com/franksong2702/gflow-py/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/franksong2702/gflow-py/compare/v0.8.3...v0.8.4
