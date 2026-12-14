@@ -72,3 +72,25 @@ def test_lite_layout_keeps_eight_seconds_only(inputs, key):
             build_generate_video_req("p", "x", model="lite", duration_seconds=seconds, **inputs)
     _, payload, _ = build_generate_video_req("p", "x", model="lite", duration_seconds=8, **inputs)
     assert key in payload[0][0]
+
+
+@pytest.mark.parametrize("other", [4, "6", None, True])
+def test_conflicting_duration_fields_never_quote_or_start_batch(tmp_path, monkeypatch, other):
+    step = dict(op="generate_video", model="lite", prompt="x", start_frame="frame",
+                duration=8, duration_seconds=other)
+    report = preflight_steps([step], models=[lite(8)], service_tier=1, max_credits=5, compare_models=True)
+    assert not report["ok"] and not report["steps"][0]["quote_id"]
+    assert not any(o["quotable"] for o in report["steps"][0]["options"])
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    factory = Mock(side_effect=AssertionError("client opened"))
+    monkeypatch.setattr(CliState, "make_client", factory)
+    result = CliRunner().invoke(cli, ["--json", "batch", "-"], input=json.dumps({
+        "steps": [dict(op="generate_image", prompt="x"), step]}))
+    assert result.exit_code == 2 and "duration" in result.output
+    factory.assert_not_called()
+
+
+def test_matching_duration_spellings_still_work():
+    step = dict(op="generate_video", model="lite", prompt="x", start_frame="frame",
+                duration=8, duration_seconds="8")
+    assert preflight_steps([step], models=[lite(8)], service_tier=1)["steps"][0]["quote_id"]

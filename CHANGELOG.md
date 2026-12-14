@@ -11,7 +11,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
-- #130: Catch unsupported short Lite clips before earlier CLI batch writes. Withhold quotes and refuse dispatch when catalog durations conflict with the 8-second Lite layout.
+- #130: Catch unsupported short Lite clips and conflicting duration fields before earlier CLI batch writes. Withhold quotes and refuse dispatch when catalog durations conflict with the 8-second Lite layout.
 
 ### Changed
 
