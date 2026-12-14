@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ._request_trace import RequestTrace
 from ._stats import event
 from ._observe import guarded_write
 from ._mcp_pause import capture_risk, check_profile
@@ -639,6 +640,7 @@ class RecaptchaTokenProvider:
         action: str,
         project_id: str,
         build_fn: Callable[[str | None], tuple[str, Any]],
+        *, trace: RequestTrace | None = None,
     ) -> Any:
         """Mint an Enterprise reCAPTCHA token AND execute the Boq mutation via same-page `fetch()`.
 
@@ -690,24 +692,27 @@ class RecaptchaTokenProvider:
                     # From here a lost reply can hide a successful, billable submission.
                     guarded_write(self._profile, self._guarded_event(), upload_image=action == "UPLOAD_IMAGE")
                     dispatched = True
-                    resp = await page.evaluate(
-                        """async ({ url, body }) => {
-                            const r = await fetch(url, {
-                                method: 'POST',
-                                headers: {
-                                    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-                                    'X-Same-Domain': '1',
-                                },
-                                body,
-                                credentials: 'include',
-                            });
-                            return { status: r.status, text: await r.text(), retry_after: r.headers.get("Retry-After") };
-                        }""",
-                        {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
-                    )
-                    self._schedule_idle_close()
-                    with capture_risk(self._profile):
-                        return _parse_mutation_response(rpc_id, resp)
+                    trace = trace or RequestTrace(self._profile, "browser")
+                    with trace.dispatch(rpc_id):
+                        resp = await page.evaluate(
+                            """async ({ url, body }) => {
+                                const r = await fetch(url, {
+                                    method: 'POST',
+                                    headers: {
+                                        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                                        'X-Same-Domain': '1',
+                                    },
+                                    body,
+                                    credentials: 'include',
+                                });
+                                return { status: r.status, text: await r.text(), retry_after: r.headers.get("Retry-After") };
+                            }""",
+                            {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
+                        )
+                        trace.status = resp.get("status")
+                        self._schedule_idle_close()
+                        with capture_risk(self._profile):
+                            return _parse_mutation_response(rpc_id, resp)
                 except GFlowError as exc:
                     if dispatched:
                         if exc.charged == "maybe" and exc.next_action == "retry":

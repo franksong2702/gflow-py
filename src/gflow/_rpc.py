@@ -16,6 +16,7 @@ import httpx
 from ._frames import frames
 from ._mcp_pause import capture_risk, check_profile
 from ._session_policy import auto_recover_enabled
+from ._request_trace import RequestTrace
 from ._stats import event
 from .exceptions import (
     ERR_INVALID_INPUT,
@@ -526,6 +527,7 @@ class FlowHttpRpc:
         *,
         source_path: str = "/",
         retry_on_xsrf: bool = True,
+        _trace: RequestTrace | None = None,
     ) -> Any:
         wiz = await self.bootstrap()
         self._req_counter += 100000
@@ -549,8 +551,30 @@ class FlowHttpRpc:
             "f.req": f_req,
             "at": wiz.xsrf_token,
         }
+        trace = _trace or RequestTrace(self._profile, "httpx")
         try:
-            resp = await self._client.post(
+            with trace.dispatch(rpc_id), capture_risk(self._profile):
+                resp = await self._post_batch(rpc_id, params, data)
+                trace.status = resp.status_code
+                return self._parse_http(rpc_id, resp)
+        except AuthError:
+            if trace.status is None or not retry_on_xsrf or not auto_recover_enabled():
+                raise
+            if trace.status in (401, 403):
+                trace.recovering()
+                await self.bootstrap(force=True)
+            elif self._on_auth_expired is not None:
+                trace.recovering()
+                recovered_jar = await self._on_auth_expired()
+                await self.replace_cookies(recovered_jar)
+                await self.bootstrap(force=True, _allow_recover=False)
+            else:
+                raise
+            return await self.call(rpc_id, payload, source_path=source_path, retry_on_xsrf=False, _trace=trace)
+
+    async def _post_batch(self, rpc_id: str, params: dict[str, str], data: dict[str, str]) -> httpx.Response:
+        try:
+            return await self._client.post(
                 f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}",
                 params=params,
                 data=data,
@@ -564,17 +588,9 @@ class FlowHttpRpc:
                 retriable=True,
             ) from exc
 
+    def _parse_http(self, rpc_id: str, resp: httpx.Response) -> Any:
         if resp.status_code >= 400:
-            with capture_risk(self._profile):
-                check_http_risk(rpc_id, resp.text)
-        if resp.status_code in (401, 403) and retry_on_xsrf and auto_recover_enabled():
-            await self.bootstrap(force=True)
-            return await self.call(
-                rpc_id,
-                payload,
-                source_path=source_path,
-                retry_on_xsrf=False,
-            )
+            check_http_risk(rpc_id, resp.text)
         if resp.status_code in (401, 403):
             raise AuthError(
                 f"AUTH_EXPIRED: Google Flow rejected session credentials (HTTP {resp.status_code}). Run 'gflow login'."
@@ -591,21 +607,7 @@ class FlowHttpRpc:
                 error_code=ERR_INVALID_INPUT if resp.status_code == 400 else ERR_UPSTREAM_ERROR,
                 retriable=resp.status_code >= 500,
             )
-        try:
-            with capture_risk(self._profile):
-                return self._parse_batchexecute(rpc_id, resp.text)
-        except AuthError:
-            if retry_on_xsrf and auto_recover_enabled() and self._on_auth_expired is not None:
-                recovered_jar = await self._on_auth_expired()
-                await self.replace_cookies(recovered_jar)
-                await self.bootstrap(force=True, _allow_recover=False)
-                return await self.call(
-                    rpc_id,
-                    payload,
-                    source_path=source_path,
-                    retry_on_xsrf=False,
-                )
-            raise
+        return self._parse_batchexecute(rpc_id, resp.text)
 
     async def upload_video_scotty(
         self,

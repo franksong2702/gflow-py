@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Added
+
+- Local seven-day RPC diagnostics distinguish browser submissions, HTTP reads and authentication retries without recording payloads or making extra requests. Disabled by `GFLOW_STATS=0` (#119).
+
 ### Fixed
 
 - Stop and persist the profile pause on explicit risk codes even when a browser or HTTP batch RPC returns an HTTP error, before authentication recovery (#119).

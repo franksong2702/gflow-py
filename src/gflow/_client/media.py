@@ -23,6 +23,7 @@ from .._proto import (
     parse_video_upload_response,
 )
 
+from .._request_trace import RequestTrace
 from .._stats import event
 from .._write_history import VIDEO_UPLOAD
 from .._session_policy import auto_recover_enabled
@@ -68,14 +69,16 @@ class _MediaMixin(ClientBase):
         """Execute a reCAPTCHA-protected mutation via same-page Chrome fetch, with 1-shot auth recovery."""
         check_profile(self._profile)
         if hasattr(self._recaptcha, "call_guarded_rpc"):
+            trace = RequestTrace(self._profile, "browser")
             try:
-                return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn)
+                return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn, trace=trace)
             except AuthError:
                 if not auto_recover_enabled():
                     raise
+                trace.recovering()
                 recovered_jar = await self._recover_session()
                 await self._rpc.replace_cookies(recovered_jar)
-                return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn)
+                return await self._recaptcha.call_guarded_rpc(action, project_id, build_fn, trace=trace)
 
         token = await self._recaptcha.get_token(action)
         rpc_id, req = build_fn(token)

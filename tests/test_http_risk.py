@@ -1,10 +1,14 @@
 import json
+import sqlite3
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+from gflow import _stats
+from gflow._proto import rpc_ids
 from gflow._mcp_pause import PauseStore
 from gflow._recaptcha import _parse_mutation_response
 from gflow._rpc import FlowHttpRpc
@@ -74,3 +78,90 @@ def test_http_fallback(text, status, error):
 def test_encoded_risk():
     with pytest.raises(RiskChallengedError):
         _parse_mutation_response("mock", {"status": 403, "text": frame("CDE=")})
+
+
+def read_rows():
+    path = _stats._path("local")
+    assert _stats._writer(path).counts() == (0, 0)
+    with sqlite3.connect(path) as db:
+        return db.execute("SELECT * FROM rpc_trace ORDER BY rowid").fetchall()
+
+
+async def test_read_sequence_and_browser_stop(local, monkeypatch):
+    client, page, rpc = local
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    for op in (rpc_ids.RPC_GET_MEDIA, rpc_ids.RPC_MODELS, rpc_ids.RPC_CREDITS):
+        rpc._client.post.return_value = httpx.Response(200, json=[["wrb.fr", op, "[]"]])
+        await rpc.call(op, ["private-media"])
+    op = rpc_ids.RPC_GENERATE_IMAGE
+    page.evaluate.return_value = {"status": 403, "text": frame([49], rpc=op)}
+    with pytest.raises(RiskChallengedError):
+        await client._call_guarded("IMAGE_GENERATION", "private-project", lambda _: (op, ["private-prompt"]))
+    rows = read_rows()
+    assert len(rows) == 8 and len({r[1] for r in rows}) == 4
+    assert [r[3] for r in rows[::2]] == ["get_media", "models", "credits", "generate_image"]
+    assert all(r[2] == "httpx" for r in rows[:-2])
+    assert rows[-1][2:] == ("browser", "generate_image", 1, "error", 403, "RISK_CHALLENGED", 49)
+    assert "private" not in str(rows) and "secret" not in str(rows)
+
+
+@pytest.mark.parametrize("browser", [True, False])
+async def test_recovery_linked_only_within_one_call(local, monkeypatch, browser):
+    client, page, rpc = local
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    op = "private-unrecognized-id"
+    success = json.dumps([["wrb.fr", op, "[]"]])
+    if browser:
+        page.evaluate.side_effect = [{"status": 401, "text": ""}, {"status": 200, "text": success}]
+        await client._call_guarded("IMAGE_GENERATION", "p", lambda _: (op, []))
+    else:
+        rpc._client.post.side_effect = [httpx.Response(401), httpx.Response(200, text=success)]
+        await rpc.call(op, [])
+    rows = read_rows()
+    assert len({r[1] for r in rows}) == 1 and op not in str(rows)
+    assert [r[4:7] for r in rows] == [
+        (1, "dispatch", None), (1, "error", 401), (1, "recover", 401),
+        (2, "dispatch", None), (2, "ok", 200),
+    ]
+
+
+async def test_disabled_does_not_create_db(local):
+    _, _, rpc = local
+    rpc._client.post.return_value = httpx.Response(403, text=frame([49]))
+    with pytest.raises(RiskChallengedError):
+        await rpc.call("mock", [])
+    assert not _stats._path("local").exists()
+    assert PauseStore("local").active() == "risk"
+
+
+def test_v2_upgrade_and_trace_expiry(tmp_path, monkeypatch):
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    path = _stats._path("local")
+    path.parent.mkdir(parents=True)
+    old = time.time() - 10 * 86400
+    with sqlite3.connect(path) as db:
+        db.executescript(_stats._SCHEMA + "DROP TABLE rpc_trace; PRAGMA user_version=2;")
+        db.execute("INSERT INTO events VALUES(?,?,?)", (old, "balance", 10))
+    _stats.event("local", "test")
+    assert read_rows() == []
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO rpc_trace(at) VALUES(?)", (old,))
+    _stats._writer(path).next_purge = 0
+    _stats.event("local", "test")
+    assert read_rows() == []
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT balance FROM events WHERE kind='balance'").fetchone() == (10,)
+
+
+async def test_transport_error_without_response_never_runs_auth_hook(local, monkeypatch):
+    _, _, rpc = local
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    rpc._on_auth_expired = AsyncMock()
+    rpc._client.post.side_effect = AuthError("private-message")
+    with pytest.raises(AuthError):
+        await rpc.call("mock", [])
+    rpc._on_auth_expired.assert_not_awaited()
+    rows = read_rows()
+    assert [r[5:7] for r in rows] == [("dispatch", None), ("error", None)]
+    assert "private-message" not in str(rows)

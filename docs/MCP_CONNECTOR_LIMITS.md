@@ -452,8 +452,17 @@ and the latest 20 attempt summaries and 20 non-balance events.
   the report. Difference subtracts estimates dispatched in that interval only.
   Missing samples or missing interval prices leave the difference null. Delayed
   charges, top-ups, account switches and other clients can all affect the result.
+- The local-only `rpc_trace` table covers browser and httpx batchexecute
+  calls. It uses a fresh random call ID per logical RPC, shared only with its
+  authentication retry. Rows record time, transport, a known operation name
+  (otherwise `other`), attempt number, phase, HTTP status and error codes.
+  A `dispatch` marks a client attempt, not confirmed server receipt. A
+  `recover` marks a recovery decision, not success. A second `dispatch`
+  with the same call ID identifies a retry. Missing responses and interrupted
+  writes can leave incomplete traces. Bootstrap, navigation and file transfers
+  are outside this trace. The table is excluded from MCP reports.
 - Storage is `profiles/<profile>/stats.sqlite3` under the gflow home. The first write and hourly maintenance on subsequent writes prune
-  entries older than 90 days. No prompts, filenames, signed links, raw media
+  RPC traces older than 7 days and other entries older than 90 days. No prompts, filenames, signed links, raw media
   IDs, exception text or credentials are recorded here. Set `GFLOW_STATS=0`
   in each process to disable collection and reporting without erasing history.
   Status is `empty` without a database, `disabled` when opted out, `unavailable`
