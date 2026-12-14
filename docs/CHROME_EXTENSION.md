@@ -21,8 +21,13 @@ verify which Google account is active. A paused profile stays blocked.
 3. Open the intended project, turn Flow Agent off and leave the composer empty.
    Select the requested model family and portrait framing. Keep the source
    thumbnails visible with unique names. Click the extension on that project.
-4. Check for **ON** and run `gflow -p NAME extension doctor`. Both
-   `installed` and `connected` should be true. Keep the project tab active
+4. Check the badge and run `gflow -p NAME extension doctor`. Both
+   `installed` and `connected` should be true. **PAUSE** means the local bridge
+   is connected but quotes are blocked. The host checks the local pause marker
+   once a second without contacting Flow. **ON** means the local check passed.
+   **OFF** means disconnected. Hover over the icon for the reason. Check the
+   reported `paused_reason` and `quote_enabled` before requesting a price.
+   Connecting never clears a pause. Keep the project tab active
    while the command runs. Do not edit the composer during a quote.
 
 ## Read a price

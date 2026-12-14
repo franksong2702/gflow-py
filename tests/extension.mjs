@@ -81,14 +81,14 @@ for (const options of [{duplicate:true},{draft:"writing"},{alert:"RISK_CHALLENGE
 
 test("only a clicked project document receives quotes, navigation disconnects",async()=>{
   const event=()=>({addListener(f){this.fire=f;}});
-  const sent=[],targeted=[];
+  const sent=[],targeted=[],badges=[],titles=[];
   const tab={id:7,url:origin+"/u/2"+pathname,active:true};
   const port={onDisconnect:event(),onMessage:event(),postMessage:m=>sent.push(m),
     disconnect(){this.closed=true;}};
   const chrome={
-    action:{onClicked:event(),setBadgeText(){},setTitle(){}},
+    action:{onClicked:event(),setBadgeText({text}){badges.push(text);},setTitle({title}){titles.push(title);}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.0"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.1"}),connectNative:()=>port},
     scripting:{executeScript({target,args}){
       targeted.push(target);
       return [{documentId:"doc",result:args?{credits:42}:tab.url}];
@@ -99,13 +99,26 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   assert.equal(targeted.length,0);
   await chrome.action.onClicked.fire(tab);
   const msg={op:"quote",project,id:"abc"};
+  const state = {ready:true,version:"0.1.1",paused_reason:"RISK_CHALLENGED"};
+  await port.onMessage.fire(state);
+  assert.equal(badges.at(-1),"PAUSE");
+  await port.onMessage.fire(msg);
+  assert.equal(targeted.length,1);
+  assert.equal(sent.at(-1).error,"blocked");
+  await port.onMessage.fire({...state,paused_reason:null});
+  assert.equal(badges.at(-1),"ON");
   await port.onMessage.fire(msg);
   assert.equal(targeted[1].documentIds[0],"doc");
-  assert.equal(sent[1].credits,42);
+  assert.equal(sent.at(-1).credits,42);
   chrome.tabs.onUpdated.fire(tab.id,{status:"loading"});
   assert(port.closed);
   await port.onMessage.fire(msg);
   assert.equal(targeted.length,2);
+  await chrome.action.onClicked.fire(tab);
+  chrome.runtime.lastError={message:"Specified native messaging host not found."};
+  port.onDisconnect.fire();
+  assert.equal(badges.at(-1),"OFF");
+  assert.match(titles.at(-1),/not found/);
 });
 
 test("custom duration reads back each displayed step in both directions",async()=>{

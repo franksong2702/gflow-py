@@ -55,14 +55,14 @@ def read(p):
 
 
 @contextmanager
-def connected():
+def connected(reason=None):
     installed = call("extension", "install")
     host = Path(installed["directory"]).parent / "host"
     with subprocess.Popen([host, bridge.ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as proc:
         try:
             send(proc, dict(project=PROJECT, version=bridge.VERSION))
-            assert read(proc)["ready"]
+            assert read(proc) == dict(ready=True, version=bridge.VERSION, paused_reason=reason)
             yield proc
         finally:
             proc.stdin.close()
@@ -166,5 +166,30 @@ def test_pause_after_connect_blocks_direct_socket_request(home):
             client.connect(str(bridge.address()))
             client.sendall(json.dumps(task).encode() + b"\n")
             assert json.loads(client.recv(1024)) == {"error": "risk"}
-        assert proc.wait(timeout=3) == 0
-        assert proc.stdout.read() == b""
+        assert read(proc)["paused_reason"] == "RISK_CHALLENGED"
+        assert proc.poll() is None
+        assert call("extension", "doctor")["connected"]
+        assert not select.select([proc.stdout], [], [], 0.1)[0]
+
+
+def test_paused_attach_resume_and_pause_on_same_connection(home):
+    store = PauseStore("demo")
+    store.record("risk")
+    with connected("RISK_CHALLENGED") as proc, ThreadPoolExecutor(1) as pool:
+        status = call("extension", "doctor")
+        assert status["connected"] and not status["quote_enabled"]
+        assert status["paused_reason"] == "RISK_CHALLENGED"
+        assert call("web-quote", "--extension", PROJECT, "--asset", "a", ok=False)["error_code"] == "RISK_CHALLENGED"
+        assert not select.select([proc.stdout], [], [], 0.1)[0]
+        store.clear("risk")
+        assert read(proc)["paused_reason"] is None
+        assert call("extension", "doctor")["quote_enabled"]
+        future = pool.submit(bridge.request, "demo", PROJECT, ["a"])
+        req = read(proc)
+        assert req["op"] == "quote"
+        send(proc, {"id": req["id"], "credits": 18})
+        assert future.result(timeout=4)["estimated_credits"] == 18
+        store.record("risk")
+        assert read(proc)["paused_reason"] == "RISK_CHALLENGED"
+        assert not call("extension", "doctor")["quote_enabled"]
+        assert store.active() == "risk"

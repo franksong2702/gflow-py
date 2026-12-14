@@ -11,7 +11,7 @@ from pathlib import Path
 import click
 
 from .._batch_lock import exclusive
-from .._extension_host import HOST, ORIGIN, VERSION, request
+from .._extension_host import HOST, ORIGIN, VERSION, paused_reason, request
 from ..exceptions import GFlowError, ValidationError
 from ..paths import _atomic_write_json, get_active_profile, get_home_dir
 from ._common import CliState, _emit_json, _run, cli
@@ -70,11 +70,17 @@ def setup(profile: str, action: str) -> dict:
                    and os.access(base / "host", os.X_OK)
                    and all((folder / f).is_file() and (folder / f).read_bytes() == (source / f).read_bytes()
                            for f in FILES))
-        try:
-            connected = bool(matches and request(profile).get("connected"))
-        except GFlowError:
-            connected = False
-        return dict(installed=matches, connected=connected, version=VERSION, directory=str(folder))
+        connected = False
+        diagnostic = "Check the registered profile, launcher and installed extension files."
+        if matches:
+            try:
+                connected = bool(request(profile).get("connected"))
+                diagnostic = "Connected"
+            except GFlowError as exc:
+                diagnostic = str(exc)
+        reason = paused_reason(profile)
+        return dict(installed=matches, connected=connected, version=VERSION, directory=str(folder),
+                    paused_reason=reason, quote_enabled=connected and reason is None, diagnostic=diagnostic)
     with exclusive(base):
         if registration.is_symlink() or base.is_symlink() or folder.is_symlink():
             raise ValidationError("Refusing a linked extension destination.")

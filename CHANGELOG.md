@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Chrome quote bridge 0.1.1 keeps local diagnostics available during a profile pause. The badge and doctor distinguish a blocked quote from a disconnected host. Reload the unpacked extension after upgrading.
+
 - Add an optional [unpacked Chrome extension](docs/CHROME_EXTENSION.md) for CLI `web-quote --extension`. It reads the connected project’s displayed estimate without launching a separate browser or submitting generation.
 
 - Experimental `gflow web-quote` reads the Chinese Flow composer’s displayed credit estimate for a portrait still or Omni frame clip. It never submits. Requires existing project images and a signed-in Chrome profile.

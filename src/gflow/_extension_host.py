@@ -20,7 +20,7 @@ from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 LIMIT = 8192
 Row = dict[str, Any]
 
@@ -89,11 +89,20 @@ def request(profile: str, project: str | None = None, assets: list[str] | None =
     return result
 
 
+def paused_reason(profile: str) -> str | None:
+    """Local state only. Connecting must never resume a profile or contact Flow."""
+    try:
+        check_profile(profile)
+    except GFlowError as exc:
+        return exc.error_code
+    return None
+
+
 def _handle(task: Row, profile: str, project: str) -> Row:
     if task.get("profile") != profile:
         return {"error": "profile"}
     if task.get("op") == "ping":
-        return dict(version=VERSION, connected=True)
+        return dict(version=VERSION, connected=True, paused_reason=paused_reason(profile))
     if task.get("op") != "quote" or task.get("project") != project:
         return {"error": "project"}
     names, seconds = task.get("assets", []), task.get("duration")
@@ -121,18 +130,30 @@ def _handle(task: Row, profile: str, project: str) -> Row:
 
 def _serve(server: socket.socket, profile: str, project: str) -> None:
     deadline = time.monotonic() + 900
-    _send(dict(ready=True, version=VERSION))
+    previous: object = object()
+
+    def notify() -> None:
+        nonlocal previous
+        reason = paused_reason(profile)
+        if reason != previous:
+            _send(dict(ready=True, version=VERSION, paused_reason=reason))
+            previous = reason
+
     while time.monotonic() < deadline:
-        ready = select.select([server, sys.stdin], [], [], max(0, deadline - time.monotonic()))[0]
-        if sys.stdin in ready or server not in ready:
+        notify()
+        ready = select.select([server, sys.stdin], [], [], 1)[0]
+        if sys.stdin in ready:
             return
+        if server not in ready or time.monotonic() >= deadline:
+            continue
         with server.accept()[0] as conn:
             conn.settimeout(2)
             try:
-                response = _handle(_line(conn), profile, project)
+                task = _line(conn)
+                notify()
+                response = _handle(task, profile, project)
             except RiskChallengedError:
-                conn.sendall(b'{"error":"risk"}\n')
-                return
+                response = {"error": "risk"}
             except GFlowError:
                 response = {"error": "blocked"}
             conn.sendall(json.dumps(response).encode() + b"\n")
@@ -145,10 +166,11 @@ def main() -> int:
     hello = _native_read()
     project = hello.get("project", "")
     if not _valid_id(project) or hello.get("version") != VERSION:
+        _send({"error": "version" if hello.get("version") != VERSION else "project"})
         return 1
-    check_profile(profile)
     path = address()
     if path.parent.stat().st_mode & 0o077 or path.parent.stat().st_uid != os.getuid():
+        _send({"error": "permissions"})
         return 1
     with exclusive(path), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         if path.is_socket():
@@ -166,5 +188,8 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, struct.error, GFlowError):
+    except GFlowError:
+        _send({"error": "busy"})
+        sys.exit(1)
+    except (OSError, ValueError, struct.error):
         sys.exit(1)
