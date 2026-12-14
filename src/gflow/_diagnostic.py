@@ -4,8 +4,6 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from ._write_history import history
-
 Row = dict[str, Any]
 _ENUMS = {
     "source": {"cli", "mcp", "sdk"},
@@ -24,7 +22,7 @@ _CONTEXT = (
 
 def sanitize(result: Row) -> Row:
     # Includes disabled, empty and unavailable paths. No dates or free-form advice.
-    return {k: result[k] for k in ("period", "status", "pending_writes", "dropped_writes")
+    return {k: result[k] for k in ("period", "status", "pending_writes", "dropped_writes", "upload_attempts")
             if k in result} | {"guarded_writes": result.get("samples", [])}
 
 
@@ -44,19 +42,18 @@ def _links(db: sqlite3.Connection, writes: list[Row]) -> dict[float, Row]:
     )}
 
 
-def samples(db: sqlite3.Connection, bounds: tuple[float, ...]) -> list[Row]:
-    events = [dict(r) for r in db.execute(
-        "SELECT at,kind FROM events WHERE at>=? AND at<? ORDER BY at,rowid", bounds
-    )]
-    writes = history(db, events)
+def samples(db: sqlite3.Connection, writes: list[Row]) -> list[Row]:
     links = _links(db, writes)
     result = []
     for write in writes:
-        attempt = links.get(write["at"], {})
+        upload = write.get("operation") == "upload_image"
+        attempt = {} if upload else links.get(write["at"], {})
         sample = {k: write[k] for k in _CONTEXT}
         for key, values in _ENUMS.items():
             value = attempt.get(key)
             sample[key] = value if value in values else None
+        if upload:
+            sample["operation"] = "upload_image"
         elapsed = attempt.get("elapsed_ms")
         sample["attempt_elapsed_ms"] = elapsed if isinstance(elapsed, int) and elapsed >= 0 else None
         checked = attempt.get("checked")

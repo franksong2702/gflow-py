@@ -23,6 +23,8 @@ from .._proto import (
     parse_video_upload_response,
 )
 
+from .._stats import event
+from .._write_history import VIDEO_UPLOAD
 from .._session_policy import auto_recover_enabled
 from ..exceptions import (
     AuthError,
@@ -214,6 +216,7 @@ class _MediaMixin(ClientBase):
         mtype = detected_mime
 
         pid = await self.resolve_project_id(project_id)
+        event(self._profile, VIDEO_UPLOAD)
         raw = await self._rpc.upload_video_scotty(
             pid,
             video_bytes,

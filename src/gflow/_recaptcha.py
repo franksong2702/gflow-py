@@ -684,7 +684,7 @@ class RecaptchaTokenProvider:
                     )
                     self._check_risk_stop()
                     # From here a lost reply can hide a successful, billable submission.
-                    guarded_write(self._profile, self._guarded_event())
+                    guarded_write(self._profile, self._guarded_event(), upload_image=action == "UPLOAD_IMAGE")
                     dispatched = True
                     resp = await page.evaluate(
                         """async ({ url, body }) => {

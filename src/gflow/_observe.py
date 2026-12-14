@@ -14,6 +14,7 @@ from types import CoroutineType
 from typing import Any, ParamSpec, TypeVar
 
 from . import _stats
+from ._write_history import IMAGE_UPLOADS
 from ._mcp_pause import check_profile, persist_risk
 from ._budget import estimate_credits_from_catalog
 from ._proto.models import IMAGE_MODEL_ALIASES, OMNI_VIDEO_ALIASES
@@ -35,7 +36,10 @@ _active: ContextVar[Row | None] = ContextVar("gflow_attempt", default=None)
 quote_checked: ContextVar[bool | None] = ContextVar("gflow_quote_checked", default=None)
 
 
-def guarded_write(profile: str | None, kind: str) -> None:
+def guarded_write(profile: str | None, kind: str, *, upload_image: bool = False) -> None:
+    if upload_image:
+        _stats.event(profile, IMAGE_UPLOADS[kind])
+        return  # An upload inside a generation never owns its outcome or quote.
     at = _stats.event(profile, kind)
     row = _active.get()
     # Ignore uploads before dispatch. Only the last dispatch owns the outcome.

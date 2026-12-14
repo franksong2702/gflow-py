@@ -5,7 +5,20 @@ import sqlite3
 from typing import Any
 
 GUARDED = "request_browser_guarded"
-SCHEDULED = {GUARDED: None, "guarded_mcp_scheduled": True, "guarded_mcp_idle": False}
+_BASE = {GUARDED: None, "guarded_mcp_scheduled": True, "guarded_mcp_idle": False}
+IMAGE_UPLOADS = {kind: kind + "_upload_image" for kind in _BASE}
+SCHEDULED = {**_BASE, **{upload: _BASE[kind] for kind, upload in IMAGE_UPLOADS.items()}}
+VIDEO_UPLOAD = "upload_video_started"
+
+
+def upload_attempts(events: list[dict[str, Any]]) -> dict[str, int]:
+    """Count dispatches across the full window before history normalizes event names."""
+    return {
+        "upload_image": sum(e["kind"] in IMAGE_UPLOADS.values() for e in events),
+        "upload_video": sum(e["kind"] == VIDEO_UPLOAD for e in events),
+    }
+
+
 UPDATES = {"session_login": "login", "session_import": "import", "session_rotate": "httpx_rotate",
            "recovery_sibling": "sibling", "recovery_browser": "browser"}
 RECOVERY = {"recovery_" + route: route for route in ("browser", "disk", "rotation", "sibling")}
@@ -30,7 +43,10 @@ def history(db: sqlite3.Connection, events: list[dict[str, Any]]) -> list[dict[s
     for e in events:
         kind, at = e["kind"], e["at"]
         if kind in SCHEDULED:
-            result.append(_snapshot(last, kind, at))
+            write = _snapshot(last, kind, at)
+            if kind in IMAGE_UPLOADS.values():
+                write["operation"] = "upload_image"
+            result.append(write)
             last["write"] = (kind, at)
             e["kind"] = GUARDED  # Keep the public request counters stable.
         if kind in UPDATES:

@@ -441,7 +441,11 @@ prompts, balances, model keys and URLs. Session ages and write spacing describe
 the profile, not necessarily one job. Scheduled keepalive does not prove a renewal.
 An exact match to the final guarded dispatch adds the attempt outcome, reason,
 SDK call duration (excluding later polls) and whether MCP checked an expected quote.
-Null means unknown, including older records, unlinked uploads and ambiguous matches.
+New guarded image uploads carry `operation=upload_image`. Video uploads use a
+separate transport. Both reports include period-wide `upload_attempts` counts
+for image dispatches and video upload starts, independent of the 20-write limit.
+These counts do not establish success or increase generation totals. Old events
+remain unclassified. Null means unknown, including ambiguous matches.
 Pending and dropped counts cover only this process. Missing history never justifies resubmission.
 
 For the full report the MCP call is `flow_stats(period="week", offset=0)`. No session or extra balance check is needed. The local profile database stores sanitized metadata by default. Set `GFLOW_STATS=0` in each process to disable it. See [report semantics and privacy](docs/MCP_CONNECTOR_LIMITS.md#local-usage-reports) before interpreting credits.

@@ -276,3 +276,34 @@ async def test_write_reports_actual_task_not_environment(tmp_path, monkeypatch):
     finally:
         await manager.close()
     assert provider._guarded_event() == "guarded_mcp_idle"
+
+
+@pytest.mark.parametrize("scheduled", [None, False, True])
+async def test_image_upload_classified_at_dispatch_even_on_lost_result(tmp_path, monkeypatch, scheduled):
+    from _stats_support import settled_report
+
+    monkeypatch.setenv("GFLOW_STATS", "1")
+    client = FlowClient(FlowHttpRpc(httpx.Cookies()), storage_state_path=tmp_path/"fake", profile="test")
+    client.resolve_project_id = AsyncMock(return_value="private-project")
+    page = SimpleNamespace(evaluate=AsyncMock(return_value={"status": 401, "text": "private"}))
+    provider = client._recaptcha
+    if scheduled is not None:
+        provider.mcp_keepalive_scheduled = lambda: scheduled
+    monkeypatch.setattr(provider, "_ensure_page", AsyncMock(return_value=page))
+    monkeypatch.setattr(provider, "_mint_unlocked", AsyncMock(return_value="private"))
+    monkeypatch.setenv("GFLOW_AUTO_RECOVER", "0")
+    try:
+        with pytest.raises(AuthError):
+            await client.upload_image(None, b"private", file_name="private.png")
+        page.evaluate.assert_awaited_once()
+        report = settled_report("test")
+        assert report["attempts"] == 0 and report["events"] == {"request_browser_guarded": 1}
+        assert report["guarded_writes"][0]["operation"] == "upload_image"
+        data = _stats.report("test", diagnostic=True)
+        assert data["upload_attempts"] == {"upload_image": 1, "upload_video": 0}
+        write, = data["guarded_writes"]
+        assert write["operation"] == "upload_image" and write["mcp_keepalive_scheduled"] is scheduled
+        assert write["outcome"] is write["expected_quote_checked"] is None
+        assert "private" not in json.dumps([data, report])
+    finally:
+        await client.close()

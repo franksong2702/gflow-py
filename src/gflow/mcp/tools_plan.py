@@ -45,7 +45,8 @@ def register(ctx: ToolContext) -> None:
     @structured_tool
     async def flow_stats(period: Literal["day", "week"] = "day", offset: int = 0, diagnostic: bool = False) -> dict[str, Any]:
         """Local profile report. Offset 0 is this day or Monday-based week, 1 is previous (max 11).
-        Set diagnostic=True for redacted recent writes only. Null means unknown.
+        Set diagnostic=True for redacted recent writes and period upload_attempts.
+        Upload attempts do not establish success. Null means unknown.
         No network. Balance movement is not a per-job charge. Check status before interpreting totals.
         """
         if not 0 <= offset <= 11:

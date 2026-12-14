@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from ._write_history import history
+from ._write_history import history, upload_attempts
 from .paths import get_home_dir, validate_profile_name
 
 Row = dict[str, Any]
@@ -449,14 +449,25 @@ def _read(profile: str, period: str, offset: int, diagnostic: bool) -> Row:
         result.update(pending_writes=pending, dropped_writes=dropped)
         _check_path(path)
         if not path.exists():
+            result["upload_attempts"] = upload_attempts([])
             return _report_rows(result, "empty", [], [])
         db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
         try:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
+            fields = "at,kind" if diagnostic else "at,kind,balance"
+            events = [
+                dict(e)
+                for e in db.execute(
+                    f"SELECT {fields} FROM events WHERE at>=? AND at<? ORDER BY at,rowid",
+                    bounds,
+                )
+            ]
+            result["upload_attempts"] = upload_attempts(events)
+            writes = history(db, events)
             if diagnostic:
                 from ._diagnostic import samples
-                return dict(result, status="ok", samples=samples(db, bounds))
+                return dict(result, status="ok", samples=samples(db, writes))
             rows = [
                 dict(r)
                 for r in db.execute(
@@ -466,14 +477,7 @@ def _read(profile: str, period: str, offset: int, diagnostic: bool) -> Row:
                     bounds,
                 )
             ]
-            events = [
-                dict(e)
-                for e in db.execute(
-                    "SELECT at,kind,balance FROM events WHERE at>=? AND at<? ORDER BY at,rowid",
-                    bounds,
-                )
-            ]
-            result["guarded_writes"] = history(db, events)
+            result["guarded_writes"] = writes
             if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
                 result["workflows"] = _workflows([
                     dict(r) for r in db.execute(
