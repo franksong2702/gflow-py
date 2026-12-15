@@ -1,4 +1,4 @@
-"""Single-project, user-local Native Messaging host. Only ping, inspect and quote are allowed."""
+"""Single-project, user-local Native Messaging host. Generation requires an opt-in launcher."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ._batch_lock import exclusive
+from ._extension_generation import Shot, uncertain, validate_shot
 from ._mcp_pause import check_profile, persist_risk, risk_scope
 from ._web_batch import _valid_id
 from .exceptions import GFlowError, RiskChallengedError, ValidationError
@@ -23,10 +24,10 @@ from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 QUOTE_TIMEOUT = 22
 LIMIT = 8192
-STAGES = ("project", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup")
+STAGES = ("project", "prompt", "approval", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup")
 Row = dict[str, Any]
 
 
@@ -100,16 +101,50 @@ def request(profile: str, project: str | None = None, assets: list[str] | None =
         validate(project, assets or [], duration)
         check_profile(profile)
         task.update(op="quote", project=project, assets=assets, duration=duration)
+    return _request(task)
+
+
+def generate(profile: str, project: str, **kwargs: Any) -> Row:
+    task: Row = dict(profile=profile, project=project, op="generate", **kwargs)
+    check_profile(profile, render=True)
+    validate(project, task["assets"], task.get("duration"))
+    validate_shot(task)
+    return _request(task)
+
+
+def _request(task: Row) -> Row:
+    render = task["op"] == "generate"
+    data = json.dumps(task, ensure_ascii=False).encode() + b"\n"
+    if len(data) > LIMIT:
+        raise ValidationError("Extension request too large.")
+    sent = False
     try:
         with exclusive(address().with_name("quote-request")), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(26)
             conn.connect(str(address()))
-            conn.sendall(json.dumps(task, ensure_ascii=False).encode() + b"\n")
+            sent = True
+            conn.sendall(data)
             result = _line(conn)
-    except TimeoutError:
-        raise ValidationError("Local quote timed out. Check the Flow draft before continuing.") from None
     except (OSError, ValueError, AttributeError):
+        if render and sent:
+            raise uncertain() from None
         raise ValidationError("No extension connection. Click the extension on the target Flow project.") from None
+    return _generation_response(result) if render else _checked_response(result)
+
+
+def _generation_response(result: Row) -> Row:
+    if result.get("error") == "risk":
+        raise RiskChallengedError("Generation paused. Check the saved shot.", charged="maybe", next_action="reconcile")
+    if result.get("error") == "not_submitted":
+        stage = result.get("step")
+        raise ValidationError("No permit granted. Check the draft and " +
+                              (stage if stage in STAGES else "generation settings") + ".")
+    if result.get("error") == "disabled":
+        raise ValidationError("This host has not opted into generation.")
+    if result.get("error") == "rejected":
+        raise ValidationError("Generation refused. Check the key, project guard, budget and pause state.")
+    if (result.get("error") or result.get("version") != VERSION):
+        raise uncertain()
     return _checked_response(result)
 
 
@@ -143,36 +178,54 @@ def paused_reason(profile: str) -> str | None:
     return None
 
 
-def _read_reply(profile: str, token: str) -> Row:
+def _observe_reply(reply: Row, token: str, shot: Shot | None) -> None:
+    try:
+        if shot and reply.get("id") == token and reply.get("clicked") is True:
+            shot.note_click()
+    finally:
+        # Even a stale challenge or a failed checkpoint must stop the profile.
+        if reply.get("error") == "risk":
+            raise RiskChallengedError("Flow reported unusual activity.")
+
+
+def _read_reply(profile: str, token: str, shot: Shot | None = None, *, alive: Callable[[], bool] = lambda: False) -> Row:
     reply = _native_read()
-    if reply.get("error") == "risk":
-        # A late risk signal must still stop the profile.
-        raise RiskChallengedError("Flow reported unusual activity.")
+    _observe_reply(reply, token, shot)
     reply_id = reply.get("id")
     if not isinstance(reply_id, str) or not re.fullmatch(r"[0-9a-f]{32}", reply_id):
         return {"error": "unverified"}
     if reply_id != token:
         # Discard stale checks and results without extending the current deadline.
         return {}
-    check_profile(profile)
+    check_profile(profile, render=shot is not None)
+    if reply.get("op") == "commit":
+        if not shot:
+            return {"error": "unverified"}
+        shot.reserve(reply.get("credits"))
+        if not alive():
+            raise uncertain()
+        shot.granted = True
+        _send(dict(op="commit_permit", id=token))
+        return {}
     if reply.get("op") == "check":
         _send(dict(op="permit", id=token))
         return {}
     return reply
 
 
-def _wait_reply(conn: socket.socket, profile: str, token: str, notify: Callable[[], None]) -> Row:
+def _wait_reply(conn: socket.socket, profile: str, token: str, notify: Callable[[], None],
+                shot: Shot | None = None) -> Row:
     deadline = time.monotonic() + QUOTE_TIMEOUT
     finished = False
     try:
         while (remaining := deadline - time.monotonic()) > 0:
             ready = select.select([sys.stdin, conn], [], [], min(remaining, 0.2))[0]
             notify()
-            check_profile(profile)
+            check_profile(profile, render=shot is not None)
             if conn in ready:
                 return {"error": "client_closed"}
             if sys.stdin in ready:
-                reply = _read_reply(profile, token)
+                reply = _read_reply(profile, token, shot, alive=lambda: time.monotonic() < deadline and not select.select([conn], [], [], 0)[0])
                 if reply:
                     finished = reply.get("id") == token
                     return reply
@@ -180,7 +233,9 @@ def _wait_reply(conn: socket.socket, profile: str, token: str, notify: Callable[
     finally:
         # Revoke the document's next action even when the caller disappears.
         if not finished:
-            _send(dict(op="cancel", id=token))
+            # A broken Chrome pipe must not mask an incoming risk challenge.
+            with suppress(OSError):
+                _send(dict(op="cancel", id=token))
 
 
 def _inventory(reply: Row, project: str) -> Row:
@@ -192,9 +247,35 @@ def _inventory(reply: Row, project: str) -> Row:
     return dict(version=VERSION, project=project, assets=names, submitted=False, source="flow_web_extension")
 
 
+def _generate(task: Row, profile: str, project: str, conn: socket.socket, notify: Callable[[], None]) -> Row:
+    if os.getenv("GFLOW_EXTENSION_GENERATE") != "1":
+        return {"error": "disabled"}
+    if task.get("project") != project:
+        return {"error": "rejected"}
+    validate(project, task.get("assets", []), task.get("duration"))
+    shot = Shot(profile, task)
+
+    def exchange() -> Row:
+        token = secrets.token_hex(16)
+        message: Row = dict(id=token, op="generate", project=project, assets=task["assets"],
+                            kind="video" if shot.video else "image", prompt=task["prompt"], credits=shot.cost)
+        if shot.video:
+            message["duration"] = task["duration"]
+        _send(message)
+        return _wait_reply(conn, profile, token, notify, shot)
+    try:
+        return dict(shot.run(exchange), version=VERSION)
+    except RiskChallengedError:
+        raise
+    except (GFlowError, OSError, ValueError):
+        return {"error": "uncertain" if shot.reserved else "rejected"}
+
+
 def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: Callable[[], None]) -> Row:
     if task.get("profile") != profile:
         return {"error": "profile"}
+    if task.get("op") == "generate":
+        return _generate(task, profile, project, conn, notify)
     if task.get("op") == "ping":
         expected = task.get("expected_project")
         return dict(version=VERSION, connected=True, paused_reason=paused_reason(profile),
@@ -242,7 +323,7 @@ def _client(conn: socket.socket, profile: str, project: str, notify: Callable[[]
     except RiskChallengedError:
         response = {"error": "risk"}
     except GFlowError:
-        response = {"error": "blocked"}
+        response = {"error": "rejected" if task.get("op") == "generate" else "blocked"}
     with suppress(OSError):
         conn.sendall(json.dumps(response, ensure_ascii=False).encode() + b"\n")
 
@@ -261,7 +342,7 @@ def _serve(server: socket.socket, profile: str, project: str) -> None:
             if reason:
                 label = ("本地保护已开启，未查询 Google 状态" if reason == RiskChallengedError.error_code
                          else "无法核实本地暂停状态")
-            _send(dict(ready=True, version=VERSION, paused_reason=label))
+            _send(dict(ready=True, version=VERSION, paused_reason=label, **({"generation": True} if os.getenv("GFLOW_EXTENSION_GENERATE") == "1" else {})))
             previous = reason
 
     while time.monotonic() < deadline:

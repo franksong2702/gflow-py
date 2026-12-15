@@ -2,9 +2,9 @@
 
 The private driver exercises one named portrait shot with one output, existing
 project inputs and an explicit credit cap. It supports a Nano Banana 3 still,
-an Omni 1.2 Flash start frame or an Omni start/end pair. The installed extension
-still exposes only inspection and quotes. There is no public generation switch,
-account access or change to CLI and MCP routing.
+an Omni 1.2 Flash start frame or an Omni start/end pair. The separate opt-in [Chrome single shot](CHROME_EXTENSION.md) never treats
+the synthetic receipt protocol as proof of a real result. Default CLI and MCP
+routing are unchanged.
 
 ## Run the isolated extension test
 

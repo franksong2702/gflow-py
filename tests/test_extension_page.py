@@ -244,3 +244,54 @@ async def test_rich_text_editor_and_existing_gallery_id(scene):
     assert not store.load()["steps"][0]["media_ids"]
     assert (await advance(scene, resume=True))["status"] == "uncertain"
     assert await tab.evaluate("requests.length") == 1
+
+
+@pytest.mark.parametrize("duration,count,price,mode", [
+    (None, 2, 0, "rich"), (13, 1, 48, "ok"), (10, 2, 30, "ok"),
+    (None, 1, 1, "price"), (None, 1, 0, "deny"), (None, 1, 0, "risk"),
+    (None, 1, 0, "changed"), (None, 1, 0, "alert"), (None, 1, 0, "animation"),
+])
+async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
+    tab, _ = scene
+    source = (Path(__file__).parents[1] / "extension/quote.js").read_text().replace("export ", "", 1)
+    job = dict(op="generate", project="project", expectedURL="https://flow.google.com/project/project",
+               assets=[x + ".png" for x in (START, END)[:count]], credits=price, prompt="offline only",
+               kind="video" if duration else "image", id="stub")
+    if duration:
+        job["duration"] = duration
+    result = await tab.evaluate("""async ([job,mode])=>{
+      const location=new URL(job.expectedURL), commits=[], clicks=[];
+      if(mode==="rich") document.querySelector("textarea").outerHTML=
+        '<div contenteditable="true" aria-label="您希望创作什么？"></div>';
+      const editor=document.querySelector('textarea,[contenteditable]');
+      if(mode==="animation"){
+        const panel=document.querySelector("#panel");
+        document.querySelector("#settings").onclick=()=>{
+          if(panel.hidden) panel.hidden=false;
+          else setTimeout(()=>panel.hidden=true,40);
+        };
+      }
+      document.querySelector("#send").onclick=()=>{
+        clicks.push(editor.value??editor.innerText);
+        if(mode==="alert")document.body.insertAdjacentHTML("beforeend",'<div role="alert">notice</div>');
+      };
+      const chrome={runtime:{sendMessage:async m=>{
+        if(m.op==="attached")return true;
+        commits.push(m.credits);
+        if(mode==="risk")document.body.insertAdjacentHTML("beforeend",'<div role="alertdialog">unusual activity</div>');
+        if(mode==="changed")editor.value="edited";
+        return mode!=="deny";
+      }}};
+    """ + source + """
+      return {reply:await quote(job), commits, clicks};
+    }""", [job, mode])
+    assert result["commits"] == ([] if mode in ("price", "animation") else [price]), result
+    if mode == "alert":
+        assert result["clicks"] == [job["prompt"]]
+        assert result["reply"]["clicked"] and result["reply"]["error"] == "unverified"
+    elif mode in ("ok", "rich"):
+        assert result["clicks"] == [job["prompt"]]
+        assert result["reply"] == {"clicked": True}
+    else:
+        assert result["clicks"] == []
+        assert result["reply"]["error"] == ("risk" if mode == "risk" else "price" if mode == "price" else "unverified")

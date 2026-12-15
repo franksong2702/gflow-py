@@ -1,6 +1,6 @@
 // Chrome serializes this function. Keep every operation packaged and self-contained.
-export async function quote({op="quote", project, assets, kind, duration, expectedURL, id}, fixture) {
-  let stage = "project";
+export async function quote({op="quote", project, assets, kind, duration, expectedURL, id, prompt, credits:approved}, fixture) {
+  let stage = "project", clicked = false;
   const stop = () => { throw Error("unverified"); };
   const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
   const all = (sel, root=document) => [...root.querySelectorAll(sel)].filter(visible);
@@ -29,7 +29,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     } else if (location.origin !== "https://flow.google.com" || location.href !== expectedURL ||
         location.pathname.replace(/^\/u\/\d+\//, "/") !== "/project/"+project) stop();
     if (document.visibilityState !== "visible" || Date.now()>deadline) stop();
-    const alerts = all('[role="alert"]');
+    const alerts = all('[role="alert"],[role="alertdialog"]');
     if (alerts.some(el=>/RISK_CHALLENGED|unusual activity|检测到异常活动/i.test(text(el)))) throw Error("risk");
     if (alerts.length) stop();
   }
@@ -47,7 +47,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     if(await (fixture ? fixture.permit() : chrome.runtime.sendMessage({op:"attached",id}))!==true) stop();
     guard();
   }
-  async function click(el, clearing=false) {
+  const priceVisible=()=>all('a,[role=link]').some(e=>/个点数$/.test(text(e)));
+  async function click(el, clearing=false, requireSyncClose=false) {
     await attached();
     if (!el.isConnected || el.disabled || el.getAttribute("aria-disabled")==="true" ||
         el.closest("form") || label(el).includes("开始生成")) stop();
@@ -56,6 +57,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       if(!empty() || button("清除提示")!==el) stop();
     }
     el.click();
+    // Probe the same transition before requesting any paid permit.
+    if(requireSyncClose && priceVisible()) stop();
     await wait(160);
     guard();
   }
@@ -143,7 +146,10 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   try {
     guard();
     if(op==="inspect") return inventory();
-    if(op!=="quote") stop();
+    const render=op==="generate";
+    if(render && (fixture || typeof prompt!=="string" || !prompt.trim() ||
+        !Number.isSafeInteger(approved) || approved<0)) stop();
+    if(!render && op!=="quote") stop();
     stage="parameters";
     if(!video && (kind!=="image" || duration!==undefined)) stop();
     if(!Array.isArray(assets) || ![1,2].includes(assets.length) || assets.some(n=>typeof n!=="string"||!n.trim()) ||
@@ -194,11 +200,55 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     await until(()=>radios(settings[0]).length===1);
     const credits=read();
     for(let i=0;i<3;i++){await wait(500);if(read()!==credits)stop();}
-    await click(button("设置触发器"));
+    await click(button("设置触发器"),false,render && credits===approved);
     checkAssets();
     if(!empty() || !text(button("Flow 智能体")).includes("spark_off"))stop();
-    // Only a function supplied by the isolated test driver can retain this draft.
-    // Chrome's worker passes one JSON argument and always clears its quote.
+    if(render && credits===approved) {
+      stage="prompt";
+      const editor=()=>only(all('textarea[aria-label="您希望创作什么？"],[contenteditable=true][aria-label="您希望创作什么？"]'));
+      const field=editor();
+      function verifyPrompt() {
+        guard();
+        checkAssets();
+        if(editor()!==field || (field.value ?? field.innerText)!==prompt ||
+           !text(button("Flow 智能体")).includes("spark_off")) stop();
+      }
+      await attached();
+      checkAssets();
+      if(!empty() || editor()!==field || field.closest("form") || field.disabled || field.readOnly) stop();
+      if(field instanceof HTMLTextAreaElement) {
+        field.value=prompt;
+        field.dispatchEvent(new Event("input",{bubbles:true}));
+      } else {
+        field.focus();
+        if(!document.execCommand("insertText",false,prompt)) stop();
+        field.blur();
+      }
+      verifyPrompt();
+      await click(button("设置触发器"));
+      await until(()=>radios(settings[0]).length===1);
+      stage="approval";
+      verifyPrompt();
+      if(read()!==credits) stop();
+      const toggle=button("设置触发器");
+      if(toggle.disabled || toggle.getAttribute("aria-disabled")==="true" || toggle.closest("form")) stop();
+      if(await chrome.runtime.sendMessage({op:"commit",id,credits})!==true) stop();
+      // No asynchronous gap between final readback, closing settings and dispatch.
+      verifyPrompt();
+      if(read()!==credits || button("设置触发器")!==toggle) stop();
+      toggle.click();
+      verifyPrompt();
+      if(priceVisible()) stop();
+      const submit=button("开始生成");
+      if(submit.tagName!=="BUTTON" || submit.disabled || submit.getAttribute("aria-disabled")==="true" ||
+         submit.closest("form,[inert]")) stop();
+      submit.click();
+      clicked=true;
+      await wait(600);
+      guard();
+      return {clicked:true};
+    }
+    // Only the isolated driver can supply a function-valued fixture.
     if(fixture) return await fixture.prepare({
       credits, attached, guard, checkAssets, read, button, click, only, all, text, empty, stop
     });
@@ -206,8 +256,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     const clear=button("清除提示");
     await click(clear,true);
     await until(()=>selected().length===0);
-    return {credits};
+    return render ? {error:"price",stage:"price"} : {credits};
   } catch(e) {
-    return {error:e.message==="risk"?"risk":"unverified",stage};
+    return {error:e.message==="risk"?"risk":"unverified",stage,...(clicked?{clicked:true}:{})};
   }
 }

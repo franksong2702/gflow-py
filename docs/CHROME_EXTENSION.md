@@ -1,8 +1,8 @@
-# Chrome project quotes (experimental)
+# Chrome project bridge (experimental)
 
 For desktop Google Chrome on macOS and Linux. This opt-in CLI path uses an existing
 Chinese Flow project tab. It changes composer settings and selects project images
-to read the displayed price. The native bridge has no generation, upload or download command.
+to read the displayed price. The native bridge defaults to inspection and quotes. Uploads and downloads are not native commands.
 It does not change the default CLI or MCP execution path. Offline fixtures cover
 the protocol and page logic. Live Chrome compatibility and risk outcomes are unverified.
 
@@ -87,6 +87,51 @@ A request is not a file receipt. Check Chrome downloads before doing anything
 else. The extension does not read download history, infer a file from the newest
 entry, or use an editor UUID as proof of a generation. It cannot determine
 whether the editor contains unsaved edits. Use only an unchanged original.
+
+## Experimental single shot (0.1.6, disabled by default)
+
+Live submission is unverified. Use only after independent approval to spend credits.
+Disconnect, run `gflow -p NAME extension upgrade --allow-generation`, reload in Chrome
+and reconnect to the intended project. Check `generation_opt_in` in doctor.
+**G** indicates that the launcher allows generation. A local risk or quota pause
+still blocks generation. Any process running as this OS user can request a paid
+click while connected. The CLI confirmation flag is not authentication.
+Disconnect and repeat the upgrade **without** the flag, then reload to disable it.
+The opt-in persists across reconnects until removed.
+
+First obtain a web quote for the same project and assets. Review the active
+account, exact source thumbnails and their order, prompt, duration and price.
+Only then use this syntax with a UTF-8 prompt on stdin (up to 4096 bytes):
+
+```text
+gflow -p NAME extension generate PROJECT --key SHOT --asset FIRST [--asset SECOND] [--duration SECONDS] --expected-credits PRICE --max-credits CAP --confirm < prompt.txt
+```
+
+No duration selects a Nano Banana 3 reference image. A duration selects Omni
+1.2 Flash with a start frame (3–15 seconds) or start/end frames (3–10 seconds).
+Actual available durations depend on the page. Use the exact price even for zero.
+The cap is per shot. It does not cap other clients or different shot keys.
+The page must display the approved price. If the price stays visible while
+the settings panel closes, the bridge stops before requesting a permit.
+Inputs are checked by name and
+thumbnail, not by immutable content ID. The prompt goes to the page and may
+be autosaved by Flow. A stop can leave a draft. Inspect it before editing.
+
+**A zero exit code reports local state only.** Before granting a single click,
+the host saves an uncertain attempt, budget reservation and project guard.
+A positive `click_reported` only means the script reported dispatch. It proves
+neither acceptance nor billing. A missing acknowledgement does not rule out a
+charge. A disconnect cannot recall a permit already delivered to the document.
+Never retry automatically, change keys or fall back to another executor.
+Read `gflow -p NAME extension status PROJECT --key SHOT` locally even when paused.
+Check Flow manually. No result is automatically attributed or downloaded.
+After manual review, archive with the local reconciliation command below using
+the same explicit GFLOW_HOME. This keeps the estimate, releases the web project
+guard and never reopens the key. Another key could incur another charge.
+
+```text
+python -m gflow._web_reconcile --profile NAME --project PROJECT --batch-key SHOT --revision REV --click-id ID --confirm-reviewed-keep-budget
+```
 
 ## Permissions, upgrades and removal
 

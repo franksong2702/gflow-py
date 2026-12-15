@@ -23,6 +23,7 @@ function settle(current, allowed) {
 
 function cancel(current) {
   current.busy = false;
+  current.render = false;
   settle(current, false);
 }
 
@@ -46,7 +47,7 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 // A disconnected port cannot cancel an injected script already running.
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const current = session;
-  if (!current?.busy || current.paused || current.pending || message?.op!=="attached" ||
+  if (!current?.busy || current.paused || current.pending || !(message?.op==="attached" || (message?.op==="commit" && current.render && !current.spent)) ||
       message.id!==current.busy || sender.tab?.id!==current.id ||
       sender.documentId!==current.documentId || sender.url!==current.url) {
     respond(false);
@@ -55,7 +56,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Check the local pause marker before every click or slider adjustment.
   current.pending = respond;
   try {
-    current.port.postMessage({op:"check", id:current.busy});
+    current.committing=message.op==="commit";
+    if(current.committing) current.spent=true;
+    current.port.postMessage(current.committing ? {op:"commit",id:current.busy,credits:message.credits} :
+      {op:"check", id:current.busy});
     return true;
   } catch {
     stop(current, "本地连接已断开");
@@ -64,10 +68,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
 async function handle(current, msg) {
   if (session !== current) return;
-  if (msg.op==="permit" || msg.op==="cancel") {
+  if (msg.op==="permit" || msg.op==="commit_permit" || msg.op==="cancel") {
     if (current.busy && msg.id===current.busy) {
       if (msg.op==="cancel") cancel(current);
-      else settle(current, !current.paused);
+      else settle(current, !current.paused && (msg.op==="commit_permit")===!!current.committing);
     }
     return;
   }
@@ -82,13 +86,15 @@ async function handle(current, msg) {
     return stop(current, reasons[msg.error] || "本地程序拒绝连接");
   }
   if (msg.ready && msg.version === version) {
+    current.enabled = msg.generation===true;
     current.paused = msg.paused_reason !== null;
     if (current.paused) cancel(current);
     if (current.paused) badge("Ⅱ", "已连接 · 暂停报价 · " + (msg.paused_reason || "状态未知"));
+    else if(current.enabled) badge("G", "已连接 · 已允许生成 · 点击断开");
     else badge("ON", "已连接 · 可报价 · 点击断开");
     return;
   }
-  if (!["inspect","quote"].includes(msg.op) || msg.project !== current.project || current.busy) return stop(current);
+  if (!(["inspect","quote"].includes(msg.op) || (current.enabled && msg.op==="generate")) || msg.project !== current.project || current.busy) return stop(current);
   if (current.paused !== false) {
     current.port.postMessage({id:msg.id,error:"blocked"});
     return;
@@ -99,6 +105,8 @@ async function handle(current, msg) {
   }
   running.add(current.documentId);
   current.busy = msg.id;
+  current.render=msg.op==="generate";
+  current.spent=false;
   try {
     const tab = await chrome.tabs.get(current.id);
     if (current.busy!==msg.id) return;

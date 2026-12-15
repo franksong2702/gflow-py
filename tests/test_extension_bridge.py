@@ -55,15 +55,17 @@ def read(p):
 
 
 @contextmanager
-def connected(reason=None):
+def connected(reason=None, render=False):
     installed = call("extension", "install")
+    if render:
+        call("extension", "upgrade", "--allow-generation")
     host = Path(installed["directory"]).parent / "host"
     with subprocess.Popen([host, bridge.ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, bufsize=0) as proc:
         try:
             send(proc, dict(project=PROJECT, version=bridge.VERSION))
             label = "本地保护已开启，未查询 Google 状态" if reason == "RISK_CHALLENGED" else reason
-            assert read(proc) == dict(ready=True, version=bridge.VERSION, paused_reason=label)
+            assert read(proc) == dict(ready=True, version=bridge.VERSION, paused_reason=label, **({"generation": True} if render else {}))
             yield proc
         finally:
             proc.stdin.close()
@@ -330,3 +332,157 @@ def test_paused_inspection_is_not_forwarded(home):
 @pytest.mark.parametrize("names", [["same", "same"], ["bad\nname"], ["a"*101], [12], "wrong"])
 def test_invalid_inspection_is_refused(names):
     assert bridge._inventory({"names": names}, PROJECT) == {"error": "unverified"}
+
+
+SHOT = dict(assets=["a.png"], key="shot", prompt="private fixture", confirm=True, credits=30, cap=30, duration=10)
+
+
+def test_disabled_even_with_ambient_env(home, monkeypatch):
+    monkeypatch.setenv("GFLOW_EXTENSION_GENERATE", "1")
+    with connected():
+        with pytest.raises(ValidationError, match="opted"):
+            bridge.generate("demo", PROJECT, **SHOT)
+    call("extension", "upgrade", "--allow-generation")
+    assert call("extension", "doctor")["generation_opt_in"]
+    call("extension", "upgrade")
+    assert not call("extension", "doctor")["generation_opt_in"]
+
+
+@pytest.mark.parametrize("outcome", ["clicked", "lost", "price", "pause", "risk", "notice", "killed", "late_pause"])
+def test_generate_once(home, outcome):
+    from gflow._batch import BatchStore
+    from gflow.exceptions import GFlowError
+    store = BatchStore("demo", PROJECT, "shot")
+    with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        for override in [dict(cap=29), dict(confirm=False)]:
+            with pytest.raises(ValidationError):
+                bridge.generate("demo", PROJECT, **{**SHOT, **override})
+        future = pool.submit(bridge.generate, "demo", PROJECT, **SHOT)
+        job = read(proc)
+        assert job["op"] == "generate"
+        token = job["id"]
+        if outcome == "pause":
+            PauseStore("demo").record("risk")
+        send(proc, dict(op="commit", id=token, credits=31 if outcome == "price" else 30))
+        if outcome in ("price", "pause"):
+            with pytest.raises(GFlowError):
+                future.result(5)
+            assert not store.load()
+            assert read(proc).get("op") != "commit_permit"
+            return
+        assert read(proc) == dict(op="commit_permit", id=token)
+        assert store.status()["status"] == "uncertain"
+        assert store.status()["budget"]["estimated_committed"] == 30
+        assert SHOT["prompt"] not in store.path.read_text()
+        if outcome in ("killed", "late_pause"):
+            if outcome == "killed":
+                proc.kill()
+                proc.wait(timeout=5)
+            else:
+                PauseStore("demo").record("quota")
+                assert read(proc)["op"] == "cancel"
+            with pytest.raises(GFlowError) as err:
+                future.result(5)
+            assert err.value.charged == "maybe"
+            assert store.status()["status"] == "uncertain"
+            assert store.status()["budget"]["estimated_committed"] == 30
+            return
+        send(proc, dict(id=token, clicked=True) if outcome == "clicked" else
+             dict(id=token, clicked=outcome != "lost", error="risk" if outcome == "risk" else "unverified"))
+        if outcome == "risk":
+            with pytest.raises(GFlowError) as err:
+                future.result(5)
+            assert err.value.charged == "maybe"
+            assert store.status()["steps"][0]["click_reported"]
+            assert PauseStore("demo").active() == "risk"
+            return
+        result = future.result(5)
+        assert result["click_reported"] == (outcome in ("clicked", "notice"))
+        assert result["charged"] == "maybe" and not result["retriable"]
+        assert bridge.generate("demo", PROJECT, **SHOT)["reused"]
+        for override in [dict(key="other"), dict(prompt="changed")]:
+            with pytest.raises(ValidationError):
+                bridge.generate("demo", PROJECT, **{**SHOT, **override})
+        assert not select.select([proc.stdout], [], [], 0)[0]
+
+
+def test_generate_cli(home):
+    args = ["-p", "demo", "--json", "extension", "generate", PROJECT, "--asset", "x.png",
+            "--key", "shot", "--expected-credits", "0", "--max-credits", "0", "--confirm"]
+    with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        future = pool.submit(CliRunner().invoke, cli, args, input="fixture\n")
+        job = read(proc)
+        assert job["prompt"] == "fixture"
+        send(proc, dict(op="commit", id=job["id"], credits=0))
+        assert read(proc)["op"] == "commit_permit"
+        send(proc, dict(id=job["id"], clicked=True))
+        result = future.result(5)
+        assert result.exit_code == 0 and "fixture" not in result.output
+    PauseStore("demo").record("risk")
+    assert call("extension", "status", PROJECT, "--key", "shot")["click_reported"]
+
+
+@pytest.mark.parametrize("permitted", [False, True])
+def test_client_disconnect_during_generation(home, permitted):
+    import socket
+    from gflow._batch import BatchStore
+    from gflow._web_batch import reconcile_web
+    with connected(render=True) as proc:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(str(bridge.address()))
+            task = dict(SHOT, profile="demo", project=PROJECT, op="generate")
+            client.sendall(json.dumps(task).encode() + b"\n")
+            job = read(proc)
+            if permitted:
+                send(proc, dict(op="commit", id=job["id"], credits=30))
+                assert read(proc)["op"] == "commit_permit"
+        assert read(proc) == dict(op="cancel", id=job["id"])
+        store = BatchStore("demo", PROJECT, "shot")
+        if not permitted:
+            assert store.load() is None
+            return
+        result = bridge.generate("demo", PROJECT, **SHOT)
+        assert result["reused"] and not result["click_reported"]
+        closed = reconcile_web(store, result["revision"], result["click_id"], confirm=True)
+        assert closed["budget"]["estimated_committed"] == 30
+        assert bridge.generate("demo", PROJECT, **SHOT)["phase"] == "closed_by_operator"
+        assert not select.select([proc.stdout], [], [], 0)[0]
+
+
+@pytest.mark.parametrize("reason", ["risk", "quota"])
+def test_host_rechecks_pause_even_for_direct_generation(home, reason):
+    from gflow.exceptions import GFlowError
+
+    PauseStore("demo").record(reason)
+    with connected("RISK_CHALLENGED" if reason == "risk" else None, render=True) as proc:
+        with pytest.raises(GFlowError):
+            bridge._request(dict(SHOT, profile="demo", project=PROJECT, op="generate"))
+        assert not select.select([proc.stdout], [], [], 0)[0]
+
+
+def test_failed_initial_checkpoint_never_authorizes(home, monkeypatch):
+    from gflow._extension_generation import Shot
+
+    shot = Shot("demo", dict(SHOT, project=PROJECT))
+
+    def fail(*args, **kwargs):
+        raise OSError("fixture disk full")
+
+    monkeypatch.setattr(shot.store, "save", fail)
+    with pytest.raises(OSError):
+        shot.run(lambda: shot.reserve(30))
+    assert not shot.reserved and not shot.granted and not shot.store.load()
+
+
+def test_broken_cancel_pipe_does_not_mask_challenge(home, monkeypatch):
+    from gflow.exceptions import RiskChallengedError
+
+    def broken(message):
+        assert message["op"] == "cancel"
+        raise BrokenPipeError
+
+    monkeypatch.setattr(bridge.select, "select", lambda *args: ([sys.stdin], [], []))
+    monkeypatch.setattr(bridge, "_native_read", lambda: {"error": "risk"})
+    monkeypatch.setattr(bridge, "_send", broken)
+    with pytest.raises(RiskChallengedError):
+        bridge._wait_reply(object(), "demo", "token", lambda: None)

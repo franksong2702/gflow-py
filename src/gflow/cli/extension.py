@@ -11,9 +11,9 @@ from pathlib import Path
 import click
 
 from .._batch_lock import exclusive
-from .._extension_host import HOST, ORIGIN, VERSION, paused_reason, request
+from .._extension_host import HOST, ORIGIN, VERSION, address, generate, paused_reason, request
 from ..exceptions import GFlowError, ValidationError
-from ..paths import _atomic_write_json, get_active_profile, get_home_dir, load_context
+from ..paths import STORAGE_ENV, _atomic_write_json, get_active_profile, get_home_dir, load_context
 from ._common import CliState, _emit_json, _run, cli
 
 FILES = ("manifest.json", "worker.js", "quote.js", "original.js")
@@ -34,7 +34,7 @@ def _registration() -> Path:
     return root / "NativeMessagingHosts" / (HOST + ".json")
 
 
-def _layout(profile: str) -> tuple[Path, dict, str]:
+def _layout(profile: str) -> tuple[Path, dict, str, str]:
     home = get_home_dir().resolve()
     if len(os.fsencode(home / "quote.sock")) >= 104:
         raise ValidationError("GFLOW_HOME is too long for the local extension socket.")
@@ -42,10 +42,13 @@ def _layout(profile: str) -> tuple[Path, dict, str]:
     host = base / "host"
     spec = dict(name=HOST, path=str(host), type="stdio", description="gflow-py quotes",
                 allowed_origins=[ORIGIN])
-    script = ("#!/bin/sh\n# gflow-py quote host\nexport GFLOW_HOME=" + shlex.quote(str(home))
-              + "\nexec " + shlex.join([sys.executable, "-I", "-m", "gflow._extension_host", profile])
-              + ' "$@"\n')
-    return base, spec, script
+
+    def launcher(enabled: bool) -> str:
+        command = shlex.join([sys.executable, "-I", "-m", "gflow._extension_host", profile])
+        return ("#!/bin/sh\n# gflow-py quote host\nexport GFLOW_HOME=" + shlex.quote(str(home))
+                + f'\nexport GFLOW_EXTENSION_GENERATE={int(enabled)}\nexec {command} "$@"\n')
+
+    return base, spec, launcher(False), launcher(True)
 
 
 def _write(path: Path, body: bytes, mode: int) -> None:
@@ -59,36 +62,45 @@ def _write(path: Path, body: bytes, mode: int) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def setup(profile: str, action: str) -> dict:
+def _doctor(profile: str, registration: Path, spec: dict, base: Path, script: str, enabled: str) -> dict:
+    source = _source()
+    folder = base / "extension"
+    matches = (registration.is_file() and json.loads(registration.read_text()) == spec
+               and (base / "host").is_file() and (base / "host").read_text() in (script, enabled)
+               and os.access(base / "host", os.X_OK)
+               and all((folder / f).is_file() and (folder / f).read_bytes() == (source / f).read_bytes()
+                       for f in FILES))
+    connected = False
+    project_matches = None
+    diagnostic = "Check the registered profile, launcher and installed extension files."
+    if matches:
+        try:
+            expected = load_context(profile).get("project_id")
+            status = request(profile, expected_project=expected)
+            connected = bool(status.get("connected"))
+            project_matches = status.get("project_matches")
+            diagnostic = "Connected"
+            if project_matches is False:
+                diagnostic = "Connected to another project. Open the target project before resuming."
+        except GFlowError as exc:
+            diagnostic = str(exc)
+    reason = paused_reason(profile)
+    return dict(generation_opt_in=matches and (base / "host").read_text() == enabled, installed=matches,
+                connected=connected, version=VERSION, directory=str(folder),
+                project_matches=project_matches, paused_reason=reason, provider_status="unknown",
+                quote_enabled=connected and reason is None and project_matches is not False, diagnostic=diagnostic)
+
+
+def setup(profile: str, action: str, *, allow_generation: bool = False) -> dict:
     registration = _registration()
-    base, spec, script = _layout(profile)
+    base, spec, script, enabled = _layout(profile)
     folder = base / "extension"
     source = _source()
     if action == "doctor":
-        matches = (registration.is_file() and json.loads(registration.read_text()) == spec
-                   and (base / "host").is_file() and (base / "host").read_text() == script
-                   and os.access(base / "host", os.X_OK)
-                   and all((folder / f).is_file() and (folder / f).read_bytes() == (source / f).read_bytes()
-                           for f in FILES))
-        connected = False
-        project_matches = None
-        diagnostic = "Check the registered profile, launcher and installed extension files."
-        if matches:
-            try:
-                expected = load_context(profile).get("project_id")
-                status = request(profile, expected_project=expected)
-                connected = bool(status.get("connected"))
-                project_matches = status.get("project_matches")
-                diagnostic = "Connected"
-                if project_matches is False:
-                    diagnostic = "Connected to another project. Open the target project before resuming."
-            except GFlowError as exc:
-                diagnostic = str(exc)
-        reason = paused_reason(profile)
-        return dict(installed=matches, connected=connected, version=VERSION, directory=str(folder),
-                    project_matches=project_matches, paused_reason=reason, provider_status="unknown",
-                    quote_enabled=connected and reason is None and project_matches is not False, diagnostic=diagnostic)
-    with exclusive(base):
+        return _doctor(profile, registration, spec, base, script, enabled)
+    if allow_generation and action != "upgrade":
+        raise ValidationError("Opt in with upgrade only.")
+    with exclusive(base), exclusive(address()):
         if registration.is_symlink() or base.is_symlink() or folder.is_symlink():
             raise ValidationError("Refusing a linked extension destination.")
         if action == "install" and (registration.exists() or base.exists()):
@@ -98,12 +110,14 @@ def setup(profile: str, action: str) -> dict:
                     or not (base / "host").is_file() or not (base / "host").read_text().endswith(
                         f' gflow._extension_host {profile} "$@"\n')):
                 raise ValidationError("Use the original profile and installation directory.")
+        if allow_generation:
+            script = enabled
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         for name in FILES:
             _write(folder / name, (source / name).read_bytes(), 0o600)
         _write(base / "host", script.encode(), 0o700)
         _atomic_write_json(registration, spec)
-    return dict(installed=True, directory=str(folder), version=VERSION,
+    return dict(generation_opt_in=script == enabled, installed=True, directory=str(folder), version=VERSION,
                 next="Load unpacked in chrome://extensions" if action == "install" else "Reload in chrome://extensions")
 
 
@@ -112,12 +126,12 @@ def extension() -> None:
     """Manage the optional local Chrome quote bridge."""
 
 
-async def _execute(state: CliState, action: str) -> dict:
+async def _execute(state: CliState, action: str, *, allow_generation: bool = False) -> dict:
     try:
         if action == "inspect":
             state.check_write(render=False)
             return request(get_active_profile(state.profile), inspect=True)
-        return setup(get_active_profile(state.profile), action)
+        return setup(get_active_profile(state.profile), action, allow_generation=allow_generation)
     except (OSError, ValueError):
         raise ValidationError("Cannot verify extension files. Check installation and permissions.") from None
 
@@ -138,7 +152,55 @@ def _command(action: str, help_text: str) -> None:
 
 
 _command("install", "Copy the bundled extension and register the native host for this profile.")
-_command("upgrade", "Refresh the registered host and bundled files, then reload in Chrome.")
+
 _command("doctor", "Check installation and the live connection. Does not launch Chrome.")
 
 _command("inspect", "List the clicked project ID and up to 16 unique visible image names without clicking.")
+
+
+@extension.command("upgrade")
+@click.option("--allow-generation", is_flag=True, help="Trust local processes to request paid clicks until next upgrade.")
+@click.pass_obj
+def upgrade(state: CliState, allow_generation: bool) -> None:
+    """Disconnect first. Plain upgrade disables generation. Reload the extension afterwards."""
+    _emit_json(_run(_execute(state, "upgrade", allow_generation=allow_generation)))
+
+
+@extension.command("generate")
+@click.argument("project")
+@click.option("--key", required=True)
+@click.option("--asset", multiple=True, required=True)
+@click.option("--duration", type=int)
+@click.option("--expected-credits", "credits", type=int, required=True)
+@click.option("--max-credits", "cap", type=int, required=True)
+@click.option("--confirm", is_flag=True, required=True)
+@click.pass_obj
+def generate_once(state: CliState, project: str, asset: tuple[str, ...], **options) -> None:
+    """Request one paid click. Read the prompt from stdin. Never retry an uncertain shot."""
+    async def execute() -> dict:
+        state.check_write(render=True)
+        stream = sys.stdin
+        if state.storage or os.environ.get(STORAGE_ENV) or state.headed is False or sys.stdin.isatty():
+            raise ValidationError("Use normal Chrome, the registered profile and piped stdin.")
+        return generate(get_active_profile(state.profile), project, assets=list(asset),
+                        prompt=stream.read(4097).removesuffix("\n"), **options)
+    _emit_json(_run(execute()))
+
+
+@extension.command("status")
+@click.argument("project")
+@click.option("--key", required=True)
+@click.pass_obj
+def shot_status(state: CliState, project: str, key: str) -> None:
+    """Inspect a local generation attempt even when paused or disconnected."""
+    from .._batch import BatchStore
+
+    async def execute() -> dict:
+        record = BatchStore(get_active_profile(state.profile), project, key).status()
+        row = record["steps"][0]
+        if row.get("transport") != "extension":
+            raise ValidationError("Not an extension shot.")
+        return dict(status=record["status"], phase=row["phase"], revision=record["revision"],
+                    click_id=row["click_id"], click_reported=row.get("click_reported", False),
+                    estimated_committed=record["budget"]["estimated_committed"], retriable=False)
+    _emit_json(_run(execute()))

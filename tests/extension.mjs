@@ -40,7 +40,7 @@ function composer(duration, price, options={}) {
     if(sel==="a,[role=link]") reads++;
     if(sel==='img[alt="素材图片"]' && duringAnimation-->0) return [...selected,...gallery];
     const controls = {
-      '[role="alert"]':options.alert?[el("",undefined,{innerText:options.alert})]:[],
+      '[role="alert"],[role="alertdialog"]':options.alert?[el("",undefined,{innerText:options.alert})]:[],
       'button,[role="button"]':selected.length?[...buttons,clear]:buttons,
       '[role="radio"],input[type=radio]':radios,
       'textarea,[contenteditable=true]':[el("您希望创作什么？",undefined,{value:options.draft||""})],
@@ -92,7 +92,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor({color}){colors.push(color);},setBadgeText({text}){badges.push(text);},setTitle({title}){titles.push(title);}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.5"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.6"}),connectNative:()=>port},
     scripting:{executeScript({target,args}){
       targeted.push(target);
       return [{documentId:"doc",result:args?{credits:42}:tab.url}];
@@ -103,7 +103,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   assert.equal(targeted.length,0);
   await chrome.action.onClicked.fire(tab);
   const msg={op:"quote",project,id:"abc"};
-  const state = {ready:true,version:"0.1.5",paused_reason:"本地保护已开启，未查询 Google 状态"};
+  const state = {ready:true,version:"0.1.6",paused_reason:"本地保护已开启，未查询 Google 状态"};
   await port.onMessage.fire(state);
   assert.equal(badges.at(-1),"Ⅱ");
   assert.match(titles.at(-1),/暂停报价.*本地保护.*未查询 Google 状态/);
@@ -161,7 +161,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.5"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.6"}),connectNative:()=>port},
     scripting:{executeScript({args}){
       if(!args) return [{documentId:"doc",result:tab.url}];
       started();
@@ -170,7 +170,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   };
   vm.runInNewContext(worker,{chrome,quote(){}});
   await chrome.action.onClicked.fire(tab);
-  const state={ready:true,version:"0.1.5",paused_reason:null};
+  const state={ready:true,version:"0.1.6",paused_reason:null};
   await port.onMessage.fire(state);
   const result=port.onMessage.fire({op:"quote",project,id:"q"});
   await running;
@@ -230,4 +230,42 @@ test("image quotes need no duration and malformed video jobs never become stills
   const draft=composer(null,0,{draft:"existing"});
   assert.equal((await draft.run(2)).stage,"draft");
   assert.equal(draft.clicks.length,0);
+});
+
+test("commit permit is document scoped and single use",async()=>{
+  const event=()=>({addListener(f){this.fire=f;}});
+  const sent=[],decisions=[];
+  const tab={id:7,url:origin+pathname,active:true};
+  const sender={tab,documentId:"doc",url:tab.url};
+  const port={onDisconnect:event(),onMessage:event(),postMessage:m=>sent.push(m),disconnect(){}};
+  let finish,started;
+  const running=new Promise(resolve=>{started=resolve;});
+  const chrome={
+    action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
+    tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.6"}),connectNative:()=>port},
+    scripting:{executeScript({args}){
+      if(!args) return [{documentId:"doc",result:tab.url}];
+      started();
+      return new Promise(resolve=>{finish=resolve;});
+    }}
+  };
+  vm.runInNewContext(worker,{chrome,quote(){}});
+  await chrome.action.onClicked.fire(tab);
+  const state={ready:true,version:"0.1.6",paused_reason:null,generation:true};
+  await port.onMessage.fire(state);
+  const result=port.onMessage.fire({op:"generate",project,id:"q"});
+  await running;
+  const commit=who=>chrome.runtime.onMessage.fire({op:"commit",id:"q",credits:30},who,v=>decisions.push(v));
+  commit({...sender,documentId:"other"});
+  assert.equal(commit(sender),true);
+  await port.onMessage.fire({op:"commit_permit",id:"q"});
+  commit(sender);
+  assert.deepEqual(decisions,[false,true,false]);
+  assert.equal(sent.filter(m=>m.op==="commit").length,1);
+  await port.onMessage.fire({op:"cancel",id:"q"});
+  commit(sender);
+  assert.deepEqual(decisions,[false,true,false,false]);
+  finish([{documentId:"doc",result:{clicked:true}}]);
+  await result;
 });
