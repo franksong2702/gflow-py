@@ -2,7 +2,7 @@
 
 For desktop Google Chrome on macOS and Linux. This opt-in CLI path uses an existing
 Chinese Flow project tab. It changes composer settings and selects project images
-to read the displayed price. It has no generation, upload or download command.
+to read the displayed price. The native bridge has no generation, upload or download command.
 It does not change the default CLI or MCP execution path. Offline fixtures cover
 the protocol and page logic. Live Chrome compatibility and risk outcomes are unverified.
 
@@ -70,6 +70,23 @@ after 22 seconds. A timeout or disconnected CLI cancels that quote without
 automatically starting another one. A new request requires a fresh action check. A visible risk challenge
 stops the operation and a reported risk pauses the configured profile.
 Do not retry or change accounts after a challenge.
+
+## Existing originals in Chrome (0.1.5)
+
+Open an existing Chinese Flow editor and leave it unchanged. Click the toolbar
+icon once to identify the current item. The down arrow means the selection is
+armed. Wait at least 600 ms and click the icon again within 20 seconds to request
+the original. A changed document, editor address, title or media type invalidates
+the original selection. An expired selection requires fresh confirmation.
+
+Only the download button's own menu and exactly one enabled **2K 原始大小 (2K)**
+or **720p 原始尺寸** entry are accepted. GIF, remaster and upscale options are
+excluded. This local toolbar gesture does not invoke the native host, clear
+a pause, or enable any CLI or MCP operation. If a challenge appears, stop.
+A request is not a file receipt. Check Chrome downloads before doing anything
+else. The extension does not read download history, infer a file from the newest
+entry, or use an editor UUID as proof of a generation. It cannot determine
+whether the editor contains unsaved edits. Use only an unchanged original.
 
 ## Permissions, upgrades and removal
 

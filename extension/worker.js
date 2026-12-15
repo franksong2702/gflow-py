@@ -1,3 +1,4 @@
+import { original } from "./original.js";
 import { quote } from "./quote.js";
 
 const version = chrome.runtime.getManifest().version;
@@ -34,9 +35,11 @@ function stop(current, reason) {
 }
 
 chrome.tabs.onRemoved.addListener(id => {
+  forgetOriginal(id);
   if (session?.id === id) stop(session);
 });
 chrome.tabs.onUpdated.addListener((id, change) => {
+  if (change.status === "loading" || change.url) forgetOriginal(id);
   if (session?.id === id && (change.status === "loading" || change.url)) stop(session);
 });
 
@@ -117,7 +120,11 @@ async function handle(current, msg) {
 }
 
 chrome.action.onClicked.addListener(async tab => {
+  if (reading) return;
   if (session) return stop(session);
+  if (selection && selection.tabId!==tab.id) forgetOriginal(selection.tabId);
+  if (/^https:\/\/flow\.google\.com\/(?:u\/\d+\/)?project\/[a-f0-9-]{36}\/edit\/[a-f0-9-]{36}$/.test(tab.url||"")) return existing(tab);
+  selection=undefined;
   const project = projectURL.exec(tab.url || "")?.[1];
   if (!project) return badge("?", "Open a Flow project first");
   try {
@@ -142,3 +149,53 @@ chrome.action.onClicked.addListener(async tab => {
     badge("OFF", "无法访问当前页面，请在 Flow 项目页授权");
   }
 });
+
+// Two explicit toolbar gestures on the same existing editor. No native RPC can
+// enter this path. Keep selection in memory only, scoped to one tab and document.
+let selection, reading=false;
+chrome.tabs.onActivated?.addListener(({tabId})=>{
+  if (selection && selection.tabId!==tabId) forgetOriginal(selection.tabId);
+});
+function forgetOriginal(tabId) {
+  if (selection?.tabId===tabId) {
+    selection=undefined;
+    badge("", "Connect this Flow project for quotes");
+  }
+}
+
+async function existing(tab) {
+  if (reading || running.size) return;
+  reading=true;
+  const prior=selection;
+  selection=undefined;
+  try {
+    const now=Date.now();
+    const approved=prior && prior.tabId===tab.id && prior.url===tab.url && now<prior.until;
+    if (approved && now<prior.after) {selection=prior; return;}
+    if (prior) badge("", "Connect this Flow project for quotes");
+    const target={tabId:tab.id};
+    if (approved) target.documentIds=[prior.documentId];
+    const [reply]=await chrome.scripting.executeScript({
+      target, func:original, args:approved?[tab.url,prior.item]:[tab.url]
+    });
+    const active=await chrome.tabs.get(tab.id);
+    if (!active.active || active.url!==tab.url || !reply.documentId || !reply.result) throw Error();
+    const item=reply.result;
+    if (item.error==="risk") return badge("!", "页面提示异常活动，已停止");
+    if (item.error) throw Error();
+    if (approved) {
+      if (reply.documentId!==prior.documentId || item.requested!==true || item.kind!==prior.item.kind) throw Error();
+      return badge("", "已请求原件，请在浏览器中核实下载结果");
+    }
+    if (!item.title || !["image","video"].includes(item.kind)) throw Error();
+    selection={item,url:tab.url,tabId:tab.id,documentId:reply.documentId,after:Date.now()+600,until:Date.now()+20000};
+    const label=item.kind==="video"?"720p 视频":"2K 图片";
+    const armed=selection;
+    badge("↓", "已识别"+label+" · 20 秒内再点一次下载原件");
+    setTimeout(()=>{if(selection===armed) forgetOriginal(tab.id);},20000);
+  } catch {
+    badge("!", "无法核实原件，请检查页面和下载记录，未自动重试");
+  } finally {
+    reading=false;
+  }
+}

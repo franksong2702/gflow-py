@@ -23,7 +23,7 @@ from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 QUOTE_TIMEOUT = 22
 LIMIT = 8192
 STAGES = ("project", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup")

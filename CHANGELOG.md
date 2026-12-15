@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Chrome extension 0.1.5 adds two-click original download requests for existing 2K image and 720p video editors. No new permissions or native commands. Reload the extension after upgrading.
+
 - Exercise three portrait shots in isolated Chrome with the extension controls. Recover a journaled click receipt or interrupted download without resubmitting. The installed extension remains quote-only.
 
 - Chrome quote extension 0.1.4 sends an explicit image or video type instead of relying on a null duration. Parameter, agent, draft and attachment failures now have separate diagnostics. Reload the extension after upgrading.

@@ -16,7 +16,7 @@ from ..exceptions import GFlowError, ValidationError
 from ..paths import _atomic_write_json, get_active_profile, get_home_dir, load_context
 from ._common import CliState, _emit_json, _run, cli
 
-FILES = ("manifest.json", "worker.js", "quote.js")
+FILES = ("manifest.json", "worker.js", "quote.js", "original.js")
 
 
 def _source() -> Path:
