@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -47,8 +48,11 @@ class Shot:
                                    task.get("duration"), self.cost, self.cap])
         self.reserved = False
         self.granted = False
+        self.quote_deadline = float("inf")
 
     def reserve(self, observed: Any) -> None:
+        if time.monotonic() >= self.quote_deadline:
+            raise ValidationError("Quote expired. Review a new web quote.")
         if self.reserved or type(observed) is not int or observed != self.cost:
             raise ValidationError("Invalid or repeated generation authorization.")
         check_profile(self.store.profile, render=True)
@@ -57,20 +61,28 @@ class Shot:
         row = dict(step_id="shot", count=1, fingerprint=self.fingerprint, media_ids=[],
                    op="generate_video" if self.video else "generate_image",
                    status="uncertain", phase="reconcile", transport="extension",
-                   click_id=attempt, quoted_credits=self.cost)
+                   click_id=attempt, quoted_credits=self.cost, before_permit=True)
         record: Row = dict(executor=EXECUTOR, revision=1, steps=[row])
         configure(record, self.cap, new=True)
         reserve_estimate(record, row, "omni" if self.video else "3", self.cost)
         self.store.save(record, start=True)
-        self.reserved = True
         _atomic_write_json(_pending(self.store), [self.store.identity, attempt], durable=True)
+        # Only the earlier, durable state proves a permit could not have left.
+        del row["before_permit"]
+        self.store.save(record)
+        self.reserved = True
         check_profile(self.store.profile, render=True)
 
-    def note_click(self) -> None:
+    def note_click(self, *, stopped: bool = False) -> None:
         if self.granted:
             record = self.store.load()
-            if record:
-                record["steps"][0]["click_reported"] = True
+            if record and not record["steps"][0].get("click_reported"):
+                row = record["steps"][0]
+                if stopped:
+                    row["stopped_before_click"] = True
+                else:
+                    row.pop("stopped_before_click", None)
+                    row["click_reported"] = True
                 self.store.save(record)
 
     def status(self, replay: bool) -> Row:
@@ -81,6 +93,7 @@ class Shot:
             raise ValidationError("The shot key already belongs to another request.")
         return dict(status=state["status"], phase=row["phase"], click_id=row["click_id"],
                     revision=state["revision"], click_reported=row.get("click_reported", False),
+                    stopped_before_click=row.get("stopped_before_click", False),
                     reused=replay, charged="maybe", retriable=False, next_action="stop" if row["phase"] == "closed_by_operator" else "reconcile",
                     estimated_committed=state["budget"]["estimated_committed"])
 

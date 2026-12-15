@@ -55,8 +55,8 @@ def read(p):
 
 
 @contextmanager
-def connected(reason=None, render=False):
-    installed = call("extension", "install")
+def connected(reason=None, render=False, reconnect=False):
+    installed = call("extension", "upgrade" if reconnect else "install")
     if render:
         call("extension", "upgrade", "--allow-generation")
     host = Path(installed["directory"]).parent / "host"
@@ -337,6 +337,17 @@ def test_invalid_inspection_is_refused(names):
 SHOT = dict(assets=["a.png"], key="shot", prompt="private fixture", confirm=True, credits=30, cap=30, duration=10)
 
 
+def issue_quote(proc, assets=None, duration=10, credits=30):
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(bridge.request, "demo", PROJECT, assets or SHOT["assets"], duration)
+        msg = read(proc)
+        assert msg["op"] == "quote"
+        send(proc, dict(id=msg["id"], credits=credits, mediaIds=[PROJECT]))
+        result = future.result(5)
+        assert result["asset_identity"] == "gallery_id" and PROJECT not in json.dumps(result)
+        return result["quote_id"]
+
+
 def test_disabled_even_with_ambient_env(home, monkeypatch):
     monkeypatch.setenv("GFLOW_EXTENSION_GENERATE", "1")
     with connected():
@@ -348,7 +359,7 @@ def test_disabled_even_with_ambient_env(home, monkeypatch):
     assert not call("extension", "doctor")["generation_opt_in"]
 
 
-@pytest.mark.parametrize("outcome", ["clicked", "lost", "price", "pause", "risk", "notice", "killed", "late_pause"])
+@pytest.mark.parametrize("outcome", ["clicked", "lost", "price", "pause", "risk", "notice", "stopped", "killed", "late_pause"])
 def test_generate_once(home, outcome):
     from gflow._batch import BatchStore
     from gflow.exceptions import GFlowError
@@ -357,9 +368,9 @@ def test_generate_once(home, outcome):
         for override in [dict(cap=29), dict(confirm=False)]:
             with pytest.raises(ValidationError):
                 bridge.generate("demo", PROJECT, **{**SHOT, **override})
-        future = pool.submit(bridge.generate, "demo", PROJECT, **SHOT)
+        future = pool.submit(bridge.generate, "demo", PROJECT, quote_id=issue_quote(proc), **SHOT)
         job = read(proc)
-        assert job["op"] == "generate"
+        assert job["op"] == "generate" and job["expectedIds"] == [PROJECT]
         token = job["id"]
         if outcome == "pause":
             PauseStore("demo").record("risk")
@@ -387,8 +398,14 @@ def test_generate_once(home, outcome):
             assert store.status()["status"] == "uncertain"
             assert store.status()["budget"]["estimated_committed"] == 30
             return
+        if outcome in ("clicked", "risk"):
+            send(proc, dict(id=token, op="dispatched", clicked=True))
+            send(proc, dict(id=token, op="check"))
+            assert read(proc)["op"] == "permit"
+            assert store.status()["steps"][0]["click_reported"]
         send(proc, dict(id=token, clicked=True) if outcome == "clicked" else
-             dict(id=token, clicked=outcome != "lost", error="risk" if outcome == "risk" else "unverified"))
+             dict(id=token, clicked=outcome not in ("lost", "stopped"), stopped_before_click=outcome == "stopped",
+                  error="risk" if outcome == "risk" else "unverified"))
         if outcome == "risk":
             with pytest.raises(GFlowError) as err:
                 future.result(5)
@@ -398,6 +415,7 @@ def test_generate_once(home, outcome):
             return
         result = future.result(5)
         assert result["click_reported"] == (outcome in ("clicked", "notice"))
+        assert result["stopped_before_click"] == (outcome == "stopped")
         assert result["charged"] == "maybe" and not result["retriable"]
         assert bridge.generate("demo", PROJECT, **SHOT)["reused"]
         for override in [dict(key="other"), dict(prompt="changed")]:
@@ -410,6 +428,7 @@ def test_generate_cli(home):
     args = ["-p", "demo", "--json", "extension", "generate", PROJECT, "--asset", "x.png",
             "--key", "shot", "--expected-credits", "0", "--max-credits", "0", "--confirm"]
     with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        args.extend(["--quote-id", issue_quote(proc, ["x.png"], None, 0)])
         future = pool.submit(CliRunner().invoke, cli, args, input="fixture\n")
         job = read(proc)
         assert job["prompt"] == "fixture"
@@ -428,9 +447,10 @@ def test_client_disconnect_during_generation(home, permitted):
     from gflow._batch import BatchStore
     from gflow._web_batch import reconcile_web
     with connected(render=True) as proc:
+        quote_id = issue_quote(proc)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.connect(str(bridge.address()))
-            task = dict(SHOT, profile="demo", project=PROJECT, op="generate")
+            task = dict(SHOT, profile="demo", project=PROJECT, op="generate", quote_id=quote_id)
             client.sendall(json.dumps(task).encode() + b"\n")
             job = read(proc)
             if permitted:
@@ -486,3 +506,76 @@ def test_broken_cancel_pipe_does_not_mask_challenge(home, monkeypatch):
     monkeypatch.setattr(bridge, "_send", broken)
     with pytest.raises(RiskChallengedError):
         bridge._wait_reply(object(), "demo", "token", lambda: None)
+
+
+def test_quote_scope_expiry_and_single_use(home, monkeypatch):
+    with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        old = issue_quote(proc)
+        current = issue_quote(proc)
+        for change in [dict(quote_id=old), dict(duration=9), dict(assets=["b.png"]), dict(credits=29)]:
+            with pytest.raises(ValidationError, match="quote_id"):
+                bridge.generate("demo", PROJECT, **{**SHOT, "quote_id": current, **change})
+        future = pool.submit(bridge.generate, "demo", PROJECT, quote_id=current, **SHOT)
+        msg = read(proc)
+        send(proc, dict(id=msg["id"], error="unverified", stage="tile"))
+        with pytest.raises(ValidationError, match="tile"):
+            future.result(5)
+        with pytest.raises(ValidationError, match="quote_id"):
+            bridge.generate("demo", PROJECT, quote_id=current, **SHOT)
+        expired = issue_quote(proc)
+    with connected(render=True, reconnect=True) as proc:
+        with pytest.raises(ValidationError, match="quote_id"):
+            bridge.generate("demo", PROJECT, quote_id=expired, **SHOT)
+    monkeypatch.setattr(bridge, "_QUOTE", dict(id=expired, expires=0))
+    monkeypatch.setenv("GFLOW_EXTENSION_GENERATE", "1")
+    assert bridge._generate(dict(SHOT, project=PROJECT, quote_id=expired), "demo", PROJECT, None,
+                            lambda: None)["step"] == "quote_id"
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_guard_missing_only_before_permit(home, monkeypatch, interrupted):
+    from gflow import _extension_generation as mod
+    from gflow._web_batch import reconcile_web, _pending
+    from gflow.exceptions import GFlowError
+
+    shot = mod.Shot("demo", dict(SHOT, project=PROJECT))
+    if interrupted:
+        def fail(*args, **kwargs):
+            raise OSError("fixture disk full")
+        monkeypatch.setattr(mod, "_atomic_write_json", fail)
+        with pytest.raises(OSError):
+            shot.run(lambda: shot.reserve(30))
+        assert not shot.granted
+    else:
+        shot.reserve(30)
+        _pending(shot.store).unlink()
+    state = shot.status(True)
+    args = (shot.store, state["revision"], state["click_id"])
+    if interrupted:
+        assert reconcile_web(*args, confirm=True)["steps"][0]["phase"] == "closed_by_operator"
+        assert shot.run(lambda: pytest.fail("replay"))["next_action"] == "stop"
+    else:
+        with pytest.raises(GFlowError, match="Missing or different"):
+            reconcile_web(*args, confirm=True)
+
+
+@pytest.mark.parametrize("ids", [None, [], ["bad"], [PROJECT, PROJECT]])
+def test_unbound_quote_never_authorizes(home, ids):
+    with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        future = pool.submit(bridge.request, "demo", PROJECT, ["a.png", "b.png"], 10)
+        msg = read(proc)
+        send(proc, dict(id=msg["id"], credits=30, mediaIds=ids))
+        info = future.result(5)
+        assert info["asset_identity"] == "thumbnail_only" and "quote_id" not in info
+        with pytest.raises(ValidationError, match="quote_id"):
+            bridge.generate("demo", PROJECT, **{**SHOT, "assets": ["a.png", "b.png"]})
+
+
+def test_quote_expired_before_reservation(home):
+    from gflow._extension_generation import Shot
+
+    shot = Shot("demo", dict(SHOT, project=PROJECT))
+    shot.quote_deadline = 0
+    with pytest.raises(ValidationError, match="expired"):
+        shot.run(lambda: shot.reserve(30))
+    assert not shot.store.load() and not shot.granted

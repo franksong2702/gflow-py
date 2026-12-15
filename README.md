@@ -8,7 +8,7 @@ Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano 
 
 ## Features
 
-[Experimental Chrome extension](docs/CHROME_EXTENSION.md) — check portrait shot prices in an existing Flow project tab. Manual setup, quotes only.
+[Experimental Chrome extension](docs/CHROME_EXTENSION.md) — check portrait shot prices in an existing Flow project tab. Manual setup. Generation is disabled by default. A single approved shot requires a fresh extension quote and explicit opt-in.
 
 See [automation options and reliability targets](docs/AUTOMATION.md) for project continuity, billing and verification limits.
 

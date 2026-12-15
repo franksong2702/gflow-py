@@ -17,7 +17,7 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 - Read rich prompts by paragraph and add a standalone, non-submitting Chrome composer diagnostic under `extension/diagnostic`.
 
-- Chrome extension 0.1.6 adds an opt-in single shot with a checked page price, durable reservation and local status. Manual reconciliation is required. Disconnect before upgrading. Plain upgrade disables generation.
+- Chrome extension 0.1.7 requires a single-use `--quote-id` from the same connection, checks ordered gallery IDs, watches for delayed risk warnings for five seconds and supports manual closure of interrupted pre-permit records. It adds an opt-in single shot with a checked page price, durable reservation and local status. Manual reconciliation is required. Disconnect before upgrading. Plain upgrade disables generation.
 
 - Verify portrait JPEG and PNG originals and preserve their detected format on download recovery.
 

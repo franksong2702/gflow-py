@@ -15,7 +15,7 @@ def probe() -> str:
     start = prefix.index("  async function attached()")
     end = prefix.index("  const priceVisible", start)
     prefix = prefix[:start] + "  async function attached() { guard(); }\n" + prefix[end:]
-    prefix = prefix.replace('op==="generate"', 'op==="diagnose"').replace(
+    prefix = prefix.replace('const render=op==="generate"', 'const render=op==="diagnose"').replace(
         "if(render && credits===approved)", "if(render)")
     # The diagnostic has no commit protocol. Only allow the known preparation clicks.
     prefix = prefix.replace("    el.click();", """    if(!["设置触发器","在提示框中添加素材","开始","结束","添加到提示"].includes(label(el)) &&

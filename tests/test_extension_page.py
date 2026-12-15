@@ -247,6 +247,7 @@ async def test_rich_text_editor_and_existing_gallery_id(scene):
 
 
 @pytest.mark.parametrize("duration,count,price,mode", [
+    (None, 1, 0, "slow-ready"), (10, 2, 30, "rename"), (None, 1, 0, "dialog"), (None, 1, 0, "late"),
     (None, 2, 0, "rich"), (13, 1, 48, "ok"), (10, 2, 30, "ok"),
     (None, 1, 1, "price"), (None, 1, 0, "deny"), (None, 1, 0, "risk"),
     (None, 1, 0, "stuck"), (10, 2, 30, "summary"), (13, 1, 48, "animation"),
@@ -258,11 +259,14 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
     source = (Path(__file__).parents[1] / "extension/quote.js").read_text().replace("export ", "", 1)
     job = dict(op="generate", project="project", expectedURL="https://flow.google.com/project/project",
                assets=[x + ".png" for x in (START, END)[:count]], credits=price, prompt="offline only",
-               kind="video" if duration else "image", id="stub")
+               kind="video" if duration else "image", id="stub", expectedIds=[START, END][:count])
     if duration:
         job["duration"] = duration
     result = await tab.evaluate("""async ([job,mode])=>{
       const location=new URL(job.expectedURL), commits=[], clicks=[];
+      const now=Date.now;
+      let elapsed=0;
+      Date.now=()=>now()+elapsed;
       if(mode==="rich") document.querySelector("textarea").outerHTML=
         '<div contenteditable="true" aria-label="您希望创作什么？"></div>';
       const editor=document.querySelector('textarea,[contenteditable]');
@@ -280,11 +284,15 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
         };
       }
       document.querySelector("#send").onclick=()=>{
+        if(mode==="slow-ready") elapsed=18001;
         clicks.push(editor.tagName==="TEXTAREA"?editor.value:editor.innerText);
+        if(mode==="late")setTimeout(()=>document.body.insertAdjacentHTML("beforeend",
+          '<div role="alert">检测到异常活动</div>'),1000);
         if(mode==="alert")document.body.insertAdjacentHTML("beforeend",'<div role="alert">notice</div>');
       };
       const chrome={runtime:{sendMessage:async m=>{
-        if(m.op==="attached")return true;
+        if(m.op==="attached" || m.op==="dispatched")return true;
+        if(mode==="dialog")document.body.insertAdjacentHTML("beforeend",'<div role="dialog">检测到异常活动</div>');
         commits.push(document.querySelector("#panel").hidden?m.credits:"premature");
         if(mode==="reopen")document.querySelector("#panel").hidden=false;
         if(mode==="risk")document.body.insertAdjacentHTML("beforeend",'<div role="alertdialog">unusual activity</div>');
@@ -292,18 +300,28 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
         return mode!=="deny";
       }}};
     """ + source + """
+      if(mode==="rename"){
+        const result=await quote({...job,op:"quote"});
+        if(result.credits!==30)throw Error("missing quote");
+        job.expectedIds=result.mediaIds;
+        document.querySelector("#gallery img").dataset.mediaId="10000000-0000-4000-8000-000000000099";
+      }
       return {reply:await quote(job), commits, clicks};
     }""", [job, mode])
-    assert result["commits"] == ([] if mode in ("price", "summary", "typing", "stuck") else [price]), result
-    if mode == "alert":
+    assert result["commits"] == ([] if mode in ("price", "summary", "typing", "stuck", "rename") else [price]), result
+    if mode == "late":
+        assert result["clicks"] == [job["prompt"]]
+        assert result["reply"]["clicked"] and result["reply"]["error"] == "risk"
+    elif mode == "alert":
         assert result["clicks"] == [job["prompt"]]
         assert result["reply"]["clicked"] and result["reply"]["error"] == "unverified"
-    elif mode in ("ok", "rich", "animation"):
+    elif mode in ("ok", "rich", "animation", "slow-ready"):
         assert result["clicks"] == [job["prompt"]]
         assert result["reply"] == {"clicked": True}
     else:
         assert result["clicks"] == []
-        assert result["reply"]["error"] == ("risk" if mode == "risk" else "price" if mode == "price" else "unverified")
+        assert result["reply"].get("stopped_before_click", False) == (mode in ("dialog", "risk", "changed", "reopen"))
+        assert result["reply"]["error"] == ("risk" if mode in ("risk", "dialog") else "price" if mode == "price" else "unverified")
 
 
 @pytest.mark.parametrize("mode", ["rich", "slow", "draft", "alert", "agent", "textarea"])

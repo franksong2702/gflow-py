@@ -78,7 +78,7 @@ The adapter checks ordered thumbnails and available gallery IDs. It reads visibl
 after each slider step. If the slider does not respond, set the duration manually.
 On success it clears its own temporary selections. Settings may remain changed.
 On failure check the reported stage and inspect the draft for partial selections. A quote times out
-after 22 seconds. A timeout or disconnected CLI cancels that quote without
+after 26 seconds at the host. A timeout or disconnected CLI cancels that quote without
 automatically starting another one. A new request requires a fresh action check. A visible risk challenge
 stops the operation and a reported risk pauses the configured profile.
 Do not retry or change accounts after a challenge.
@@ -100,7 +100,7 @@ else. The extension does not read download history, infer a file from the newest
 entry, or use an editor UUID as proof of a generation. It cannot determine
 whether the editor contains unsaved edits. Use only an unchanged original.
 
-## Experimental single shot (0.1.6, disabled by default)
+## Experimental single shot (0.1.7, disabled by default)
 
 Live submission is unverified. Use only after independent approval to spend credits.
 Disconnect, run `gflow -p NAME extension upgrade --allow-generation`, reload in Chrome
@@ -113,10 +113,18 @@ The opt-in persists across reconnects until removed.
 
 First obtain a web quote for the same project and assets. Review the active
 account, exact source thumbnails and their order, prompt, duration and price.
+Keep the same connection and pass the returned `quote_id` as QUOTE below.
+Only the latest quote is usable. It expires after five minutes, disconnecting,
+or starting one matching generation attempt. A new quote replaces it.
+A quote without valid, distinct gallery IDs is informational only. The host
+keeps the ordered IDs in memory and the page checks them again before selecting
+each asset. A changed ID requires another quote and review. The quote does not
+approve a prompt or establish the identity of the signed-in account.
+
 Only then use this syntax with a UTF-8 prompt on stdin (up to 4096 bytes):
 
 ```text
-gflow -p NAME extension generate PROJECT --key SHOT --asset FIRST [--asset SECOND] [--duration SECONDS] --expected-credits PRICE --max-credits CAP --confirm < prompt.txt
+gflow -p NAME extension generate PROJECT --key SHOT --asset FIRST [--asset SECOND] [--duration SECONDS] --quote-id QUOTE --expected-credits PRICE --max-credits CAP --confirm < prompt.txt
 ```
 
 No duration selects a Nano Banana 3 reference image. A duration selects Omni
@@ -129,18 +137,27 @@ and model picker to disappear, then checks the visible settings summary,
 ordered thumbnails, prompt and button readiness before requesting a permit.
 It repeats these visible checks after authorization. Hidden settings cannot
 be independently re-read while the panel is closed. Timeout stops the shot.
-Inputs are checked by name and
-thumbnail, not by immutable content ID. The prompt goes to the page and may
+Gallery IDs identify the inputs within this Flow project. They cannot
+prove the full-resolution contents of a slot that has no ID. The prompt goes to the page and may
 be autosaved by Flow. A stop can leave a draft. Inspect it before editing.
 
 **A zero exit code reports local state only.** Before granting a single click,
 the host saves an uncertain attempt, budget reservation and project guard.
 A positive `click_reported` only means the script reported dispatch. It proves
-neither acceptance nor billing. A missing acknowledgement does not rule out a
+neither acceptance nor billing. A true `stopped_before_click` records an explicit abort after permission
+and before invoking the button. It never releases the reservation or authorizes
+another attempt. False means no such report was received.
+A missing acknowledgement does not rule out a
 charge. A disconnect cannot recall a permit already delivered to the document.
 Never retry automatically, change keys or fall back to another executor.
 Read `gflow -p NAME extension status PROJECT --key SHOT` locally even when paused.
+The page watches visible risk alerts and dialogs for five seconds after the
+click. Explicit warnings reported over a live connection pause the profile.
+A late warning, disconnected page or different UI may escape detection.
 Check Flow manually. No result is automatically attributed or downloaded.
+If the host stopped while preparing the project guard, a durable pre-permit
+marker allows manual closure even if the guard was never written. A missing
+guard after possible dispatch still blocks closure.
 After manual review, archive with the local reconciliation command below using
 the same explicit GFLOW_HOME. This keeps the estimate, releases the web project
 guard and never reopens the key. Another key could incur another charge.

@@ -1,6 +1,6 @@
 // Chrome serializes this function. Keep every operation packaged and self-contained.
-export async function quote({op="quote", project, assets, kind, duration, expectedURL, id, prompt, credits:approved}, fixture) {
-  let stage = "project", clicked = false;
+export async function quote({op="quote", project, assets, kind, duration, expectedURL, id, prompt, credits:approved, expectedIds}, fixture) {
+  let stage = "project", clicked = false, stoppedBeforeClick = false;
   const stop = () => { throw Error("unverified"); };
   const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
   const all = (sel, root=document) => [...root.querySelectorAll(sel)].filter(visible);
@@ -22,16 +22,21 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   const checked = el => el.checked === true || el.getAttribute("aria-checked") === "true";
   const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
   const deadline = Date.now()+18000;
+  function checkWarnings() {
+    const alerts=all('[role="alert"],[role="alertdialog"]');
+    const dialogs=all('dialog[open],[role="dialog"]');
+    if([...alerts,...dialogs].some(el=>/RISK_CHALLENGED|unusual activity|异常活动/i.test(text(el))))
+      throw Error("risk");
+    if(alerts.length || ((stage==="ready" || stage==="watch") && dialogs.length)) stop();
+  }
   function guard() {
     if (fixture) {
       if (location.href!=="about:blank" || typeof fixture.prepare!=="function" ||
           only(all("h1")).dataset.project!==project) stop();
     } else if (location.origin !== "https://flow.google.com" || location.href !== expectedURL ||
         location.pathname.replace(/^\/u\/\d+\//, "/") !== "/project/"+project) stop();
-    if (document.visibilityState !== "visible" || Date.now()>deadline) stop();
-    const alerts = all('[role="alert"],[role="alertdialog"]');
-    if (alerts.some(el=>/RISK_CHALLENGED|unusual activity|检测到异常活动/i.test(text(el)))) throw Error("risk");
-    if (alerts.length) stop();
+    if (document.visibilityState !== "visible" || (stage!=="watch" && Date.now()>deadline)) stop();
+    checkWarnings();
   }
   async function until(test) {
     // Wait only for state changes. Never replay a click.
@@ -173,6 +178,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   async function pick(name) {
     stage="tile";
     const original=source(name);
+    if(op==="generate" && (!Array.isArray(expectedIds) || expectedIds.length!==assets.length ||
+        !original.id || original.id!==expectedIds[sources.length])) stop();
     if(sources.some(s=>s.name===name || s.src===original.src))stop();
     stage="picker";
     await click(button(video ? (sources.length ? "结束":"开始") : "在提示框中添加素材"));
@@ -315,6 +322,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       function ready() {
         verifyPrompt();
         if(!closed()) return null;
+        stage="ready";
+        checkWarnings();
         if(text(button("设置触发器"))!==summary) stop();
         const targets=all('button,[role=button]').filter(e=>label(e)==="开始生成");
         if(!targets.length) return null;
@@ -327,12 +336,38 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       const submit=ready();
       // BEGIN paid dispatch
       if(!submit || await chrome.runtime.sendMessage({op:"commit",id,credits})!==true) stop();
+      stoppedBeforeClick=true;
       // The permit is single-use. Never wait or retry after this final check.
       if(ready()!==submit) stop();
-      submit.click();
-      clicked=true;
-      await wait(600);
-      guard();
+      // Observe before dispatch, including while the page is backgrounded.
+      // An unrelated notice must not mask a subsequent explicit challenge.
+      let finish, warning, timer;
+      const observed=new Promise(resolve=>{finish=resolve;});
+      function inspectWarnings() {
+        try { checkWarnings(); }
+        catch(e) {
+          if(warning?.message!=="risk") warning=e;
+          if(e.message==="risk") finish();
+        }
+      }
+      stage="watch";
+      const observer=new MutationObserver(inspectWarnings);
+      observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true});
+      try {
+        stoppedBeforeClick=false;
+        submit.click();
+        clicked=true;
+        timer=setTimeout(finish,5000);
+        inspectWarnings();
+        Promise.resolve(chrome.runtime.sendMessage({op:"dispatched",id})).catch(()=>{});
+        await observed;
+        inspectWarnings();
+        if(warning) throw warning;
+        guard();
+      } finally {
+        observer.disconnect();
+        clearTimeout(timer);
+      }
       return {clicked:true};
       // END paid dispatch
     }
@@ -344,8 +379,9 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     const clear=button("清除提示");
     await click(clear,true);
     await until(()=>selected().length===0);
-    return render ? {error:"price",stage:"price"} : {credits};
+    return render ? {error:"price",stage:"price"} : {credits,mediaIds:sources.map(s=>s.id)};
   } catch(e) {
-    return {error:e.message==="risk"?"risk":"unverified",stage,...(clicked?{clicked:true}:{})};
+    return {error:e.message==="risk"?"risk":"unverified",stage,...(clicked?{clicked:true}:{}),
+      ...(stoppedBeforeClick?{stopped_before_click:true}:{})};
   }
 }

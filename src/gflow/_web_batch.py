@@ -258,7 +258,10 @@ def reconcile_web(
                 retriable=False,
                 next_action="reconcile",
             ) from None
-        if owner != [store.identity, attempt]:
+        interrupted = (owner is None and row.get("transport") == "extension"
+                       and row.get("before_permit") is True and not row.get("click_reported")
+                       and not row["media_ids"] and state == ("uncertain", "reconcile"))
+        if not interrupted and owner != [store.identity, attempt]:
             raise GFlowError(
                 "Missing or different project guard.",
                 retriable=False,

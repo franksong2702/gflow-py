@@ -171,6 +171,7 @@ def upgrade(state: CliState, allow_generation: bool) -> None:
 @click.option("--key", required=True)
 @click.option("--asset", multiple=True, required=True)
 @click.option("--duration", type=int)
+@click.option("--quote-id", required=True, help="One-use ID from this connection’s web quote.")
 @click.option("--expected-credits", "credits", type=int, required=True)
 @click.option("--max-credits", "cap", type=int, required=True)
 @click.option("--confirm", is_flag=True, required=True)
@@ -202,5 +203,6 @@ def shot_status(state: CliState, project: str, key: str) -> None:
             raise ValidationError("Not an extension shot.")
         return dict(status=record["status"], phase=row["phase"], revision=record["revision"],
                     click_id=row["click_id"], click_reported=row.get("click_reported", False),
+                    stopped_before_click=row.get("stopped_before_click", False),
                     estimated_committed=record["budget"]["estimated_committed"], retriable=False)
     _emit_json(_run(execute()))

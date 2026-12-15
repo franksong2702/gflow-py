@@ -90,3 +90,7 @@ def web_quote(state: CliState, project: str, assets: tuple[str, ...], duration: 
         _emit_json(result)
     else:
         click.echo(f"Flow web · {result['model']} · {result['estimated_credits']} credits (not submitted)")
+        if result.get("quote_id"):
+            click.echo(f"Quote ID {result['quote_id']} (single use, valid for {result['valid_for_seconds']}s)")
+        elif extension:
+            click.echo("Price only. No usable gallery IDs for generation.")

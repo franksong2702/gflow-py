@@ -47,6 +47,15 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 // A disconnected port cannot cancel an injected script already running.
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const current = session;
+  if(message?.op==="dispatched") {
+    if(current?.busy && current.render && current.spent && !current.pending &&
+       message.id===current.busy && sender.tab?.id===current.id &&
+       sender.documentId===current.documentId && sender.url===current.url) {
+      current.port.postMessage({op:"dispatched",id:current.busy,clicked:true});
+    }
+    respond(false);
+    return;
+  }
   if (!current?.busy || current.paused || current.pending || !(message?.op==="attached" || (message?.op==="commit" && current.render && !current.spent)) ||
       message.id!==current.busy || sender.tab?.id!==current.id ||
       sender.documentId!==current.documentId || sender.url!==current.url) {

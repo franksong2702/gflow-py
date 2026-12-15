@@ -92,7 +92,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor({color}){colors.push(color);},setBadgeText({text}){badges.push(text);},setTitle({title}){titles.push(title);}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.6"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.7"}),connectNative:()=>port},
     scripting:{executeScript({target,args}){
       targeted.push(target);
       return [{documentId:"doc",result:args?{credits:42}:tab.url}];
@@ -103,7 +103,7 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   assert.equal(targeted.length,0);
   await chrome.action.onClicked.fire(tab);
   const msg={op:"quote",project,id:"abc"};
-  const state = {ready:true,version:"0.1.6",paused_reason:"本地保护已开启，未查询 Google 状态"};
+  const state = {ready:true,version:"0.1.7",paused_reason:"本地保护已开启，未查询 Google 状态"};
   await port.onMessage.fire(state);
   assert.equal(badges.at(-1),"Ⅱ");
   assert.match(titles.at(-1),/暂停报价.*本地保护.*未查询 Google 状态/);
@@ -161,7 +161,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.6"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.7"}),connectNative:()=>port},
     scripting:{executeScript({args}){
       if(!args) return [{documentId:"doc",result:tab.url}];
       started();
@@ -170,7 +170,7 @@ test("each action needs a live permit and a paused job never restarts",async()=>
   };
   vm.runInNewContext(worker,{chrome,quote(){}});
   await chrome.action.onClicked.fire(tab);
-  const state={ready:true,version:"0.1.6",paused_reason:null};
+  const state={ready:true,version:"0.1.7",paused_reason:null};
   await port.onMessage.fire(state);
   const result=port.onMessage.fire({op:"quote",project,id:"q"});
   await running;
@@ -243,7 +243,7 @@ test("commit permit is document scoped and single use",async()=>{
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
     tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.6"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.1.7"}),connectNative:()=>port},
     scripting:{executeScript({args}){
       if(!args) return [{documentId:"doc",result:tab.url}];
       started();
@@ -252,7 +252,7 @@ test("commit permit is document scoped and single use",async()=>{
   };
   vm.runInNewContext(worker,{chrome,quote(){}});
   await chrome.action.onClicked.fire(tab);
-  const state={ready:true,version:"0.1.6",paused_reason:null,generation:true};
+  const state={ready:true,version:"0.1.7",paused_reason:null,generation:true};
   await port.onMessage.fire(state);
   const result=port.onMessage.fire({op:"generate",project,id:"q"});
   await running;
@@ -263,6 +263,11 @@ test("commit permit is document scoped and single use",async()=>{
   commit(sender);
   assert.deepEqual(decisions,[false,true,false]);
   assert.equal(sent.filter(m=>m.op==="commit").length,1);
+  const report=who=>chrome.runtime.onMessage.fire({op:"dispatched",id:"q"},who,()=>{});
+  report({...sender,documentId:"other"});
+  assert(!sent.some(m=>m.op==="dispatched"));
+  report(sender);
+  assert.equal(sent.filter(m=>m.op==="dispatched" && m.clicked).length,1);
   await port.onMessage.fire({op:"cancel",id:"q"});
   commit(sender);
   assert.deepEqual(decisions,[false,true,false,false]);

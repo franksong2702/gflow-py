@@ -24,10 +24,14 @@ from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.1.6"
-QUOTE_TIMEOUT = 22
+VERSION = "0.1.7"
+QUOTE_TIMEOUT = 26
+# One native host per document connection. Keep only its latest usable quote.
+# Neither filenames nor media IDs are persisted or returned to the CLI.
+_QUOTE: dict[str, Any] = {}
+QUOTE_TTL = 300
 LIMIT = 8192
-STAGES = ("project", "prompt", "approval", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup")
+STAGES = ("project", "prompt", "approval", "ready", "watch", "quote_id", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup")
 Row = dict[str, Any]
 
 
@@ -120,7 +124,7 @@ def _request(task: Row) -> Row:
     sent = False
     try:
         with exclusive(address().with_name("quote-request")), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(26)
+            conn.settimeout(30)
             conn.connect(str(address()))
             sent = True
             conn.sendall(data)
@@ -180,8 +184,11 @@ def paused_reason(profile: str) -> str | None:
 
 def _observe_reply(reply: Row, token: str, shot: Shot | None) -> None:
     try:
-        if shot and reply.get("id") == token and reply.get("clicked") is True:
-            shot.note_click()
+        if shot and reply.get("id") == token:
+            if reply.get("clicked") is True:
+                shot.note_click()
+            elif reply.get("stopped_before_click") is True:
+                shot.note_click(stopped=True)
     finally:
         # Even a stale challenge or a failed checkpoint must stop the profile.
         if reply.get("error") == "risk":
@@ -202,10 +209,12 @@ def _read_reply(profile: str, token: str, shot: Shot | None = None, *, alive: Ca
         if not shot:
             return {"error": "unverified"}
         shot.reserve(reply.get("credits"))
-        if not alive():
+        if not alive() or time.monotonic() >= shot.quote_deadline:
             raise uncertain()
         shot.granted = True
         _send(dict(op="commit_permit", id=token))
+        return {}
+    if reply.get("op") == "dispatched" and shot and shot.granted:
         return {}
     if reply.get("op") == "check":
         _send(dict(op="permit", id=token))
@@ -256,8 +265,16 @@ def _generate(task: Row, profile: str, project: str, conn: socket.socket, notify
     shot = Shot(profile, task)
 
     def exchange() -> Row:
+        # Replaying an existing key never enters exchange or consumes a new quote.
+        if (not _QUOTE or task.get("quote_id") != _QUOTE["id"]
+                or time.monotonic() >= _QUOTE["expires"]
+                or (profile, project, task["assets"], task.get("duration"), shot.cost) != _QUOTE["params"]):
+            return {"stage": "quote_id"}
+        ids = _QUOTE["media"]
+        shot.quote_deadline = _QUOTE["expires"]
+        _QUOTE.clear()
         token = secrets.token_hex(16)
-        message: Row = dict(id=token, op="generate", project=project, assets=task["assets"],
+        message: Row = dict(id=token, op="generate", project=project, assets=task["assets"], expectedIds=ids,
                             kind="video" if shot.video else "image", prompt=task["prompt"], credits=shot.cost)
         if shot.video:
             message["duration"] = task["duration"]
@@ -269,6 +286,16 @@ def _generate(task: Row, profile: str, project: str, conn: socket.socket, notify
         raise
     except (GFlowError, OSError, ValueError):
         return {"error": "uncertain" if shot.reserved else "rejected"}
+
+
+def _bind_quote(profile: str, project: str, names: list[str], seconds: int | None, price: int, ids: Any) -> Row:
+    if (not isinstance(ids, list) or len(ids) != len(names)
+            or not all(_valid_id(i) for i in ids) or len(set(ids)) != len(ids)):
+        return {}
+    quote_id = secrets.token_hex(16)
+    _QUOTE.update(id=quote_id, params=(profile, project, names, seconds, price),
+                  media=ids, expires=time.monotonic() + QUOTE_TTL)
+    return dict(quote_id=quote_id, valid_for_seconds=QUOTE_TTL)
 
 
 def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: Callable[[], None]) -> Row:
@@ -289,6 +316,7 @@ def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: 
         return {"error": "project"}
     names, seconds = task.get("assets", []), task.get("duration")
     validate(project, names, seconds)
+    _QUOTE.clear()
     with risk_scope(profile):
         token = secrets.token_hex(16)
         message: Row = dict(id=token, op="quote", project=project, assets=names,
@@ -304,10 +332,11 @@ def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: 
         price = reply.get("credits")
         if reply.get("error") or type(price) is not int or price < 0:
             return {"error": "unverified"}
-        return dict(version=VERSION, source="flow_web_extension", submitted=False,
+        binding = _bind_quote(profile, project, names, seconds, price, reply.get("mediaIds"))
+        return dict(version=VERSION, source="flow_web_extension", submitted=False, **binding,
                     model="Omni 1.2 Flash" if seconds else "Nano Banana 3", duration=seconds,
                     resolution="720p" if seconds else "2K", thinking=None if seconds else "medium",
-                    count=1, aspect_ratio="9:16", input_count=len(names), asset_identity="thumbnail_only",
+                    count=1, aspect_ratio="9:16", input_count=len(names), asset_identity="gallery_id" if binding else "thumbnail_only",
                     estimated_credits=price)
 
 
@@ -329,6 +358,7 @@ def _client(conn: socket.socket, profile: str, project: str, notify: Callable[[]
 
 
 def _serve(server: socket.socket, profile: str, project: str) -> None:
+    _QUOTE.clear()
     deadline = time.monotonic() + 900
     previous: object = object()
 
