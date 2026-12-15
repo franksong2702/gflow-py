@@ -150,3 +150,21 @@ and the dedicated `chrome-quote` folder. Keep your profiles and pause records.
 
 - macOS — `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/org.gflow.quote.json`
 - Linux — `~/.config/google-chrome/NativeMessagingHosts/org.gflow.quote.json`
+
+## Standalone composer diagnostic
+
+Load only the source directory `extension/diagnostic` as an unpacked extension
+for a temporary check. It has no native bridge or generation command. Keep the
+ordinary extension disconnected. No profile resume is needed. Check the signed-in
+account and project manually. Turn off Flow Agent, leave the Chinese composer
+empty and click **Composer Check** once. Do not edit or navigate during the check.
+A fixed two-line test string is inserted into the live editor and may be autosaved.
+The only allowed button clicks are settings and clear prompt.
+
+Read the toolbar title for the last result. `exact` means the text matched after
+blur. `sync` records whether the price vanished in the same JavaScript turn as
+the close click. `readySync` is the observed button state, never a submission.
+**OK** means cleanup finished with synchronous price removal. **WAIT** means
+cleanup finished but the price disappeared later. **STOP** or **ERR** requires
+inspection. Never clear a draft that does not exactly match the diagnostic input.
+Stop on a challenge. Restore your original mode and remove the temporary extension.

@@ -264,6 +264,7 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
       if(mode==="rich") document.querySelector("textarea").outerHTML=
         '<div contenteditable="true" aria-label="您希望创作什么？"></div>';
       const editor=document.querySelector('textarea,[contenteditable]');
+      if(mode==="rich")editor.value="";
       if(mode==="animation"){
         const panel=document.querySelector("#panel");
         document.querySelector("#settings").onclick=()=>{
@@ -272,7 +273,7 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
         };
       }
       document.querySelector("#send").onclick=()=>{
-        clicks.push(editor.value??editor.innerText);
+        clicks.push(editor.tagName==="TEXTAREA"?editor.value:editor.innerText);
         if(mode==="alert")document.body.insertAdjacentHTML("beforeend",'<div role="alert">notice</div>');
       };
       const chrome={runtime:{sendMessage:async m=>{
@@ -295,3 +296,42 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
     else:
         assert result["clicks"] == []
         assert result["reply"]["error"] == ("risk" if mode == "risk" else "price" if mode == "price" else "unverified")
+
+
+@pytest.mark.parametrize("mode", ["rich", "slow", "draft", "alert", "agent", "textarea"])
+async def test_standalone_diagnostic(scene, mode):
+    tab, _ = scene
+    source = (Path(__file__).parents[1] / "extension/diagnostic/probe.js").read_text().replace("export ", "", 1)
+    outcome = await tab.evaluate("""async mode=>{
+      const location=new URL("https://flow.google.com/project/10000000-0000-4000-8000-000000000001");
+      const send=document.querySelector('#send'), clear=document.querySelector('#clear');
+      const panel=document.querySelector('#panel');
+      const clicks=[];
+      document.addEventListener("click",e=>clicks.push(e.target.id),true);
+      send.disabled=true;
+      send.onclick=()=>{throw Error("unexpected dispatch")};
+      if(mode!=="textarea")document.querySelector("textarea").outerHTML=
+        '<div contenteditable="true" aria-label="您希望创作什么？"><p><br></p></div>';
+      const field=document.querySelector('textarea,[contenteditable]');
+      field.value="";
+      if(mode==="draft")field.innerText="untouched";
+      if(mode==="agent")document.querySelector('[aria-label="Flow 智能体"]').innerText="spark";
+      if(mode==="alert")document.body.insertAdjacentHTML("beforeend",'<div role="alert">warning</div>');
+      field.oninput=()=>{send.disabled=false;clear.hidden=false};
+      clear.onclick=()=>{field.value="";field.innerText="";clear.hidden=true;send.disabled=true;};
+      if(mode==="slow")document.querySelector("#settings").onclick=()=>{
+        if(panel.hidden)panel.hidden=false;
+        else setTimeout(()=>panel.hidden=true,60);
+      };
+    """ + source + """
+      return {result:await diagnose(location.href),clicks,empty:!field.innerText.trim()&&!field.value,
+              disabled:send.disabled};
+    }""", mode)
+    if mode in ("draft", "agent", "alert"):
+        assert outcome["clicks"] == [] and outcome["result"]["stage"] == "initial"
+        assert outcome["empty"] == (mode != "draft")
+    else:
+        assert outcome["clicks"] == ["settings", "settings", "clear"], outcome
+        assert outcome["result"]["stage"] == "done"
+        assert outcome["result"]["sync"] == (mode != "slow")
+        assert outcome["disabled"] and outcome["empty"]

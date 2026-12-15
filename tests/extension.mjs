@@ -43,7 +43,7 @@ function composer(duration, price, options={}) {
       '[role="alert"],[role="alertdialog"]':options.alert?[el("",undefined,{innerText:options.alert})]:[],
       'button,[role="button"]':selected.length?[...buttons,clear]:buttons,
       '[role="radio"],input[type=radio]':radios,
-      'textarea,[contenteditable=true]':[el("您希望创作什么？",undefined,{value:options.draft||""})],
+      'textarea,[contenteditable=true]':[el("您希望创作什么？",undefined,{tagName:"TEXTAREA",value:options.draft||""})],
       'img[alt="素材图片"]':selected,
       'img[alt="显示用户图片的图块"]':gallery,
       '[role=group]':tiles, '[role=listbox]':[list],

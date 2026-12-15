@@ -66,10 +66,19 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   const model = video ? "Omni 1.2 Flash" : "Nano Banana 3";
   const settings = video ? ["视频","帧","720p","9:16","x1"] : ["图片","2K","中","x1"];
   const selected = () => all('img[alt="素材图片"]').map(el=>el.currentSrc || el.src);
+  // Chrome inserts a layout-only blank line between sibling paragraphs.
+  function promptText(field) {
+    if(field.tagName==="TEXTAREA") return field.value;
+    const nodes=[...field.childNodes];
+    if(nodes.length && nodes.every(n=>n.nodeName==="P")) {
+      return nodes.map(p=>p.innerText==="\n" && !p.textContent ? "" : p.innerText).join("\n");
+    }
+    return field.innerText;
+  }
   const empty = () => {
     const el = only(all('textarea,[contenteditable=true]').filter(e=>label(e)==="您希望创作什么？" ||
       e.placeholder==="您希望创作什么？"));
-    return !(el.value ?? text(el)).trim();
+    return !promptText(el).trim();
   };
   const seconds = () => {
     const slider = only(all('[role=slider],input[type=range]').filter(e=>label(e)==="时长"));
@@ -210,7 +219,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       function verifyPrompt() {
         guard();
         checkAssets();
-        if(editor()!==field || (field.value ?? field.innerText)!==prompt ||
+        if(editor()!==field || promptText(field)!==prompt ||
            !text(button("Flow 智能体")).includes("spark_off")) stop();
       }
       await attached();
@@ -250,7 +259,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     }
     // Only the isolated driver can supply a function-valued fixture.
     if(fixture) return await fixture.prepare({
-      credits, attached, guard, checkAssets, read, button, click, only, all, text, empty, stop
+      credits, attached, guard, checkAssets, read, button, click, only, all, text, empty, promptText, stop
     });
     stage="cleanup";
     const clear=button("清除提示");

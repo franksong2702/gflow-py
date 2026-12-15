@@ -1,7 +1,7 @@
 // Not installed by the native host. Only runs inside the isolated portrait fixture.
 export function offlineDraft({permit, prompt, ids}) {
   return {permit, async prepare(c) {
-    const {credits, attached, guard, checkAssets, read, button, click, only, all, text, empty, stop}=c;
+    const {credits, attached, guard, checkAssets, read, button, click, only, all, text, empty, promptText, stop}=c;
     const editor=()=>only(all('textarea[aria-label="您希望创作什么？"],[contenteditable=true][aria-label="您希望创作什么？"]'));
     const field=editor();
     function inputs() {
@@ -13,7 +13,7 @@ export function offlineDraft({permit, prompt, ids}) {
     }
     function check() {
       inputs();
-      if ((field.value ?? field.innerText)!==prompt) stop();
+      if (promptText(field)!==prompt) stop();
     }
     await attached();
     inputs();
