@@ -65,7 +65,13 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   const video = kind === "video";
   const model = video ? "Omni 1.2 Flash" : "Nano Banana 3";
   const settings = video ? ["视频","帧","720p","9:16","x1"] : ["图片","2K","中","x1"];
-  const selected = () => all('img[alt="素材图片"]').map(el=>el.currentSrc || el.src);
+  function selected() {
+    const editor=only(all('textarea,[contenteditable=true]').filter(e=>label(e)==="您希望创作什么？" ||
+      e.placeholder==="您希望创作什么？"));
+    const box=editor.closest("flow-base-prompt-box");
+    if(!box || !box.contains(button("设置触发器"))) stop();
+    return all('img[alt="素材图片"]',box).map(el=>el.currentSrc || el.src);
+  }
   // Chrome inserts a layout-only blank line between sibling paragraphs.
   function promptText(field) {
     if(field.tagName==="TEXTAREA") return field.value;
@@ -97,9 +103,22 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     if(video ? seconds()[0]!==duration : !button("宽高比：9:16")) stop();
   };
   const sources = [];
+  function source(name) {
+    const tile=only(all('[role=group]').filter(el=>label(el)===name));
+    const selector='img[alt="显示用户图片的图块"]';
+    const img=only(all(selector,tile));
+    const src=img.currentSrc || img.src;
+    if(!src || all(selector).filter(e=>(e.currentSrc||e.src)===src).length!==1) stop();
+    return {name,img,src};
+  }
   function checkAssets() {
-    const actual = selected();
-    if(actual.length!==sources.length || actual.some((src,i)=>src!==sources[i])) stop();
+    const actual=selected();
+    if(actual.length!==sources.length || new Set(actual).size!==actual.length) stop();
+    sources.forEach((initial,i)=>{
+      const now=source(initial.name);
+      // Accept a URL refresh only on the same gallery node, with a matching live slot.
+      if(now.src!==actual[i] || (now.img!==initial.img && now.src!==initial.src)) stop();
+    });
     if(video && actual.length===1) button("结束");
   }
   function inventory() {
@@ -121,28 +140,43 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   }
   async function pick(name) {
     stage="tile";
-    const tile = only(all('[role=group]').filter(el=>label(el)===name));
-    const selector = 'img[alt="显示用户图片的图块"]';
-    const img = only(all(selector,tile));
-    const src = img.currentSrc || img.src;
-    if(!src || sources.includes(src) || all(selector).filter(el=>(el.currentSrc||el.src)===src).length!==1) stop();
+    const original=source(name);
+    if(sources.some(s=>s.name===name || s.src===original.src))stop();
     stage="picker";
     await click(button(video ? (sources.length ? "结束":"开始") : "在提示框中添加素材"));
     const lists=()=>all('[role=listbox]').filter(el=>label(el)==="资源列表");
     await until(()=>lists().length===1);
-    const list=only(lists());
-    const options=()=>all('[role=option]',list).filter(el=>label(el).replace(/\s+/g," ")===
-      (video ? name : name+" 图片"));
-    await until(()=>options().length===1);
-    await click(only(options()));
-    if(list.isConnected && visible(list)) {
+    const matches=()=>all('[role=option]',only(lists())).filter(el=>
+      label(el).replace(/\s+/g," ")===(video ? name : name+" 图片"));
+    const searches=()=>all('input[aria-label="搜索资源"],input[placeholder="搜索资源"]');
+    if(searches().length) {
+      const search=only(searches());
+      await attached();
+      if(search!==only(searches()) || search.disabled || search.readOnly || search.closest("form")) stop();
+      search.value=name;
+      search.dispatchEvent(new Event("input",{bubbles:true}));
+      await until(()=>matches().length>0);
+      await wait(250);
+      guard();
+      if(only(searches()).value!==name)stop();
+    } else await until(()=>matches().length>0);
+    const preview=()=>all("img").filter(el=>el.alt==="“"+name+"”的预览");
+    const target=only(matches());
+    if(target.getAttribute("aria-selected")!=="true" || !preview().length) {
+      await click(target);
+    }
+    if(lists().length) {
       stage="preview";
-      await until(()=>all("img").filter(el=>el.alt==="“"+name+"”的预览").length===1);
-      await click(button("添加到提示"));
+      await until(()=>!lists().length || preview().length===1);
+      if(lists().length) {
+        const option=only(matches());
+        if(option.getAttribute("aria-selected")==="false" || preview().length!==1)stop();
+        await click(button("添加到提示"));
+      }
     }
     stage="selection";
-    sources.push(src);
-    await until(()=>selected().length===sources.length);
+    sources.push(original);
+    await until(()=>!lists().length && selected().length===sources.length);
     checkAssets();
   }
   function read() {
@@ -258,6 +292,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       // No budget reservation while the menu is still closing.
       await until(ready);
       const submit=ready();
+      // BEGIN paid dispatch
       if(!submit || await chrome.runtime.sendMessage({op:"commit",id,credits})!==true) stop();
       // The permit is single-use. Never wait or retry after this final check.
       if(ready()!==submit) stop();
@@ -266,6 +301,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       await wait(600);
       guard();
       return {clicked:true};
+      // END paid dispatch
     }
     // Only the isolated driver can supply a function-valued fixture.
     if(fixture) return await fixture.prepare({

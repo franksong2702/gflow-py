@@ -44,8 +44,11 @@ Run `gflow -p NAME --json extension inspect` on a connected, unpaused profile.
 It reads the clicked project's UUID and up to 16 visible image names, without
 clicking, uploading or changing the saved project. Duplicate names, ambiguous
 thumbnails and truncated names are excluded. Treat the output as private.
-A virtualized picker may show fewer items than the gallery. Pick names visible
-in both. Confirm the target before passing the returned project ID explicitly.
+Keep the target tiles visible in the gallery. When the picker has a search
+field, the adapter fills it and requires one exact match. Only composer
+thumbnails count. A refreshed URL is accepted only when the same gallery
+image element still has the unique requested name and the current slot
+matches its current source. Confirm the target before passing the returned project ID explicitly.
 A mismatch with the saved project never redirects an existing quote.
 
 ## Read a price
@@ -174,3 +177,24 @@ the panel closed, the visible settings summary matched and cleanup finished.
 A delayed close (`sync=false`) can pass. **STOP** or **ERR** requires
 inspection. Never clear a draft that does not exactly match the diagnostic input.
 Stop on a challenge. Restore your original mode and remove the temporary extension.
+
+## Temporary three-scene check
+
+Run `python scripts/scene_check/build.py NEW_DIR REF1 REF2 START END` from the checkout.
+Use a new private directory outside the repo. The four exact local project image
+names are embedded in that directory's worker. Never publish the generated package.
+Load only NEW_DIR in Chrome. Disconnect the regular extension first.
+
+Keep the same Chinese project active, its target tiles visible and its ordinary
+composer empty with Agent off. Start with Nano Banana 3 and Omni 1.2 Flash
+selected for their respective modes and portrait framing. Click Scene Check
+once per scenario. The three toolbar numbers correspond to two references,
+a 13-second start frame and a 10-second start/end pair. Inspect the toolbar
+title for the displayed quote and cleanup status before each next click.
+The build removes paid dispatch and native communication. It writes fixed
+test text into Flow and changes composer settings. It cannot check local
+pause records. Do not resume a profile to run it.
+
+If STOP or ERR appears, check the stage and inspect the draft before any
+further action. Stop on challenges. No automatic retry or cleanup on ambiguous
+input. Restore prior settings and remove the temporary extension afterwards.

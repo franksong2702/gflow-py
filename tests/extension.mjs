@@ -35,7 +35,7 @@ function composer(duration, price, options={}) {
   ];
   const clear=el("清除提示",()=>selected.splice(0));
   let reads=0, seconds=options.seconds||duration;
-  const document = {visibilityState:"visible",querySelectorAll(sel){
+  const document = {contains:()=>true,visibilityState:"visible",querySelectorAll(sel){
     const cost = options.unstable && reads>0 ? price+1 : price;
     if(sel==="a,[role=link]") reads++;
     if(sel==='img[alt="素材图片"]' && duringAnimation-->0) return [...selected,...gallery];
@@ -43,10 +43,10 @@ function composer(duration, price, options={}) {
       '[role="alert"],[role="alertdialog"]':options.alert?[el("",undefined,{innerText:options.alert})]:[],
       'button,[role="button"]':selected.length?[...buttons,clear]:buttons,
       '[role="radio"],input[type=radio]':radios,
-      'textarea,[contenteditable=true]':[el("您希望创作什么？",undefined,{tagName:"TEXTAREA",value:options.draft||""})],
+      'textarea,[contenteditable=true]':[el("您希望创作什么？",undefined,{closest:()=>document,tagName:"TEXTAREA",value:options.draft||""})],
       'img[alt="素材图片"]':selected,
       'img[alt="显示用户图片的图块"]':gallery,
-      '[role=group]':tiles, '[role=listbox]':[list],
+      '[role=group]':tiles, '[role=listbox]':list.isConnected?[list]:[],
       '[role=slider],input[type=range]':[el("时长",undefined,{parentElement:{innerText:seconds+"秒"},
         dispatchEvent(e){ if(options.adjustable) seconds+=e.key==="ArrowRight"?1:-1; }})],
       'a,[role=link]':[el("",undefined,{innerText:cost+"个点数",parentElement:{innerText:"生成将消耗 "+cost+"个点数"}})]

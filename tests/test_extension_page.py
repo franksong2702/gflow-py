@@ -344,3 +344,73 @@ async def test_standalone_diagnostic(scene, mode):
         assert outcome["result"]["same"] and outcome["result"]["closed"]
         assert outcome["result"]["sync"] == (mode != "slow")
         assert outcome["disabled"] and outcome["empty"]
+
+
+@pytest.mark.parametrize("mode,duration,count,price", [
+    ("refresh", None, 2, 0), ("preview", 13, 1, 48), ("normal", 10, 2, 30),
+    ("duplicate", None, 1, None), ("wrong", None, 1, None), ("reverse", 10, 2, None),
+    ("replaced", None, 1, None), ("missing", None, 1, None),
+])
+async def test_scene_check(scene, mode, duration, count, price, tmp_path):
+    import runpy
+    tab, _ = scene
+    builder = runpy.run_path(str(Path(__file__).parents[1] / "scripts/scene_check/build.py"))
+    package = tmp_path / "check"
+    names = [START + ".png", END + ".png"]
+    builder["build"](package, names * 2)
+    source = (package / "probe.js").read_text().replace("export ", "", 1)
+    job = dict(op="diagnose", project="project", expectedURL="https://flow.google.com/project/project",
+               assets=names[:count], credits=0, prompt="first\nsecond", kind="video" if duration else "image")
+    if duration:
+        job["duration"] = duration
+    result = await tab.evaluate("""async ([job,mode])=>{
+      const location=new URL(job.expectedURL), searches=[], picked=[];
+      const $=s=>document.querySelector(s);
+      const list=$('[role=listbox]'),dialog=$('dialog'),slots=$('#slots');
+      // Unrelated hover details can contain a thumbnail with the very same alt.
+      document.querySelector('article').insertAdjacentHTML('beforeend','<img alt="素材图片" width=20 height=20>');
+      list.insertAdjacentHTML("beforebegin",'<input aria-label="搜索资源">');
+      const input=dialog.querySelector("input");
+      const open=dialog.showModal.bind(dialog);
+      dialog.showModal=()=>{
+        input.value="";
+        for(const item of list.children)item.hidden=true;
+        open();
+      };
+      input.oninput=()=>{
+        searches.push(input.value);
+        for(const item of [...list.children]){
+          if(mode==="missing" || !item.textContent.startsWith(input.value))continue;
+          item.hidden=false;
+          if(mode==="duplicate")list.append(item.cloneNode(true));
+          if(mode==="preview"){item.click();item.setAttribute("aria-selected","true");}
+        }
+      };
+      const confirm=$('#confirmAsset'), apply=confirm.onclick;
+      confirm.onclick=()=>{
+        const tile=[...document.querySelectorAll('#gallery [role=group]')].find(t=>t.ariaLabel===input.value);
+        const img=tile.querySelector('img');
+        if(mode==="refresh")img.src+="#refresh";
+        if(mode==="replaced"){const copy=img.cloneNode();img.replaceWith(copy);copy.src+="#replacement";}
+        apply();
+        if(mode==="wrong")slots.querySelector("img").src=$('#gallery img').src;
+        if(mode==="replaced")slots.querySelector("img").src=tile.querySelector("img").src;
+      };
+      dialog.addEventListener("close",()=>{
+        if(mode==="reverse" && slots.querySelectorAll("img").length===2)slots.prepend(slots.lastChild);
+      });
+      const clear=$('#clear'), original=clear.onclick;
+      clear.onclick=()=>{picked.push(...[...slots.querySelectorAll("img")].map(i=>i.dataset.mediaId));original()};
+      let submits=0;
+      $('#send').onclick=()=>{submits++};
+    """ + source + """
+      const reply=await quote(job);
+      return {reply,searches,submits,picked,empty:!$('textarea').value && !slots.querySelector('img')};
+    }""", [job, mode])
+    assert not result["submits"]
+    assert result["searches"] == names[:count], result
+    if price is None:
+        assert result["reply"]["error"] == "unverified" and not result["picked"], result
+    else:
+        assert result["reply"] == dict(stage="done", ready=True, credits=price, count=count, cleared=True), result
+        assert result["empty"] and result["picked"] == [START, END][:count]

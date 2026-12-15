@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>离线创作测试</title>
 <h1 data-project="project">离线项目</h1>
 <div id="gallery"></div>
-<button aria-label="Flow 智能体"><i>spark_off</i></button>
+<flow-base-prompt-box><button aria-label="Flow 智能体"><i>spark_off</i></button>
 <button id="settings" aria-label="设置触发器">视频</button>
 <section id="panel" hidden>
 <button aria-label="选择模型系列" id="model"></button>
@@ -12,7 +12,7 @@
 <div id="slots"></div><button id="clear" hidden>清除提示</button>
 <label>您希望创作什么？<textarea aria-label="您希望创作什么？"></textarea></label>
 <button id="send">开始生成</button>
-<dialog><div role="listbox" aria-label="资源列表"></div><div id="preview"></div>
+</flow-base-prompt-box><dialog><div role="listbox" aria-label="资源列表"></div><div id="preview"></div>
 <button id="confirmAsset">添加到提示</button></dialog>
 <article><span>10 秒</span>其他任务<button>下载</button></article>
 <script>{

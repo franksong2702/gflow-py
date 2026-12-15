@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Search the Flow picker by image name, scope selected thumbnails to the composer and verify refreshed gallery sources in order. Add a standalone three-scene check with no submission command.
+
 - Wait for Flow settings to close before reserving a Chrome shot. Recheck the visible summary and draft before dispatch. Composer Check 0.1.1 measures delayed closure without submitting.
 
 - Read rich prompts by paragraph and add a standalone, non-submitting Chrome composer diagnostic under `extension/diagnostic`.
