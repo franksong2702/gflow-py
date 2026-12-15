@@ -350,6 +350,10 @@ async def test_standalone_diagnostic(scene, mode):
     ("refresh", None, 2, 0), ("preview", 13, 1, 48), ("normal", 10, 2, 30),
     ("duplicate", None, 1, None), ("wrong", None, 1, None), ("reverse", 10, 2, None),
     ("replaced", None, 1, None), ("missing", None, 1, None),
+    ("tail-exact", 10, 2, 30), ("tail-pixel", 10, 2, None),
+    ("tail-changed", 10, 2, None), ("tail-duplicate", 10, 2, None),
+    ("tail-blocked", 10, 2, None), ("tail-same", 10, 2, None),
+    ("tail-conflict", 10, 2, None), ("tail-missing", 10, 2, None),
 ])
 async def test_scene_check(scene, mode, duration, count, price, tmp_path):
     import runpy
@@ -367,6 +371,26 @@ async def test_scene_check(scene, mode, duration, count, price, tmp_path):
       const location=new URL(job.expectedURL), searches=[], picked=[];
       const $=s=>document.querySelector(s);
       const list=$('[role=listbox]'),dialog=$('dialog'),slots=$('#slots');
+      if(mode.startsWith("tail-")){
+        const [end,start]=document.querySelectorAll("#gallery img");
+        const square=color=>"data:image/svg+xml,"+encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">'+
+          '<rect width="24" height="24" fill="white"/><rect width="1" height="1" fill="'+color+'"/></svg>');
+        end.src=square("red");
+        start.src=mode==="tail-same"?end.src+"#start":square("blue");
+        if(mode==="tail-missing")end.removeAttribute("data-media-id");
+        await Promise.all([end.decode(),start.decode()]);
+        if(mode==="tail-blocked")CanvasRenderingContext2D.prototype.getImageData=()=>{throw Error("blocked")};
+        new MutationObserver(()=>{
+          const [head,tail]=slots.querySelectorAll("img");
+          if(!tail)return;
+          tail.removeAttribute("data-media-id");
+          if(mode==="tail-conflict")tail.dataset.mediaId=head.dataset.mediaId;
+          if(mode==="tail-changed")end.dataset.mediaId="10000000-0000-4000-8000-000000000099";
+          if(mode==="tail-duplicate")end.dataset.mediaId=start.dataset.mediaId;
+          tail.src=mode==="tail-pixel"?square("green"):end.src+"#alternate";
+        }).observe(slots,{childList:true});
+      }
       // Unrelated hover details can contain a thumbnail with the very same alt.
       document.querySelector('article').insertAdjacentHTML('beforeend','<img alt="素材图片" width=20 height=20>');
       list.insertAdjacentHTML("beforebegin",'<input aria-label="搜索资源">');
@@ -412,5 +436,10 @@ async def test_scene_check(scene, mode, duration, count, price, tmp_path):
     if price is None:
         assert result["reply"]["error"] == "unverified" and not result["picked"], result
     else:
-        assert result["reply"] == dict(stage="done", ready=True, credits=price, count=count, cleared=True), result
-        assert result["empty"] and result["picked"] == [START, END][:count]
+        evidence = "exact_pixels" if mode == "tail-exact" else "url"
+        assert result["reply"] == dict(stage="done", ready=True, credits=price, count=count,
+                                       cleared=True, evidence=evidence), result
+        assert result["empty"] and result["picked"] == [START, None if mode == "tail-exact" else END][:count]
+    reason = {"tail-pixel": "different", "tail-same": "ambiguous", "tail-blocked": "unreadable"}
+    if mode in reason:
+        assert result["reply"]["evidence"] == reason[mode]

@@ -60,4 +60,9 @@ test("scene check only advances one shot per explicit click and stops after thre
   badge="STOP";
   await onClick(tab);
   assert.equal(jobs.length,3);
+  badge="";
+  vm.runInNewContext(source,{chrome,quote(){},names:["a","b","c","d"],tailOnly:true});
+  await onClick(tab);
+  await onClick(tab);
+  assert.deepEqual(jobs.slice(3).map(j=>[j.op,j.duration,...j.assets]),[["diagnose",10,"c","d"]]);
 });

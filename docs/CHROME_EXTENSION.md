@@ -48,7 +48,16 @@ Keep the target tiles visible in the gallery. When the picker has a search
 field, the adapter fills it and requires one exact match. Only composer
 thumbnails count. A refreshed URL is accepted only when the same gallery
 image element still has the unique requested name and the current slot
-matches its current source. Confirm the target before passing the returned project ID explicitly.
+matches its current source. The adapter pins each visible gallery media ID
+when present and rejects changes, duplicates or conflicting slot IDs.
+For the video end frame only, Flow can show a separate thumbnail URL.
+This requires a unique gallery UUID and matching dimensions and RGBA bytes
+on the already loaded thumbnails (up to 1024 per side). Unreadable pixels,
+fully transparent images and a match indistinguishable from the start frame
+stop this comparison. No image is fetched for comparison. Equal thumbnails
+cannot prove that two full-resolution originals are identical.
+
+Confirm the target before passing the returned project ID explicitly.
 A mismatch with the saved project never redirects an existing quote.
 
 ## Read a price
@@ -65,7 +74,7 @@ gflow -p NAME --json web-quote PROJECT --extension --asset a.png --asset b.png -
 
 The result contains `source=flow_web_extension`, `estimated_credits` and
 `submitted=false`. Prices come from the composer. Actual billing is untested.
-The adapter checks ordered thumbnails, not media IDs. It reads visible seconds
+The adapter checks ordered thumbnails and available gallery IDs. It reads visible seconds
 after each slider step. If the slider does not respond, set the duration manually.
 On success it clears its own temporary selections. Settings may remain changed.
 On failure check the reported stage and inspect the draft for partial selections. A quote times out
@@ -183,6 +192,8 @@ Stop on a challenge. Restore your original mode and remove the temporary extensi
 Run `python scripts/scene_check/build.py NEW_DIR REF1 REF2 START END` from the checkout.
 Use a new private directory outside the repo. The four exact local project image
 names are embedded in that directory's worker. Never publish the generated package.
+Add `--tail-only` for a single 10-second start/end check. Its toolbar
+result reports `exact_pixels` if it used the pixel comparison successfully.
 Load only NEW_DIR in Chrome. Disconnect the regular extension first.
 
 Keep the same Chinese project active, its target tiles visible and its ordinary

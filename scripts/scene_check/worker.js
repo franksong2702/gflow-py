@@ -9,7 +9,7 @@ chrome.action.onClicked.addListener(async tab=>{
   const tabId=tab.id;
   try {
     const previous=await chrome.action.getBadgeText({tabId});
-    const index=["","1","2"].indexOf(previous);
+    const index=typeof tailOnly!=="undefined" && tailOnly ? (previous===""?2:-1) : ["","1","2"].indexOf(previous);
     if(index<0)return;
     await chrome.action.setBadgeText({tabId,text:"…"});
     const job={op:"diagnose",project,expectedURL:tab.url,kind:index?"video":"image",

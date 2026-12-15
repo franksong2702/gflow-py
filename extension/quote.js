@@ -65,13 +65,14 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   const video = kind === "video";
   const model = video ? "Omni 1.2 Flash" : "Nano Banana 3";
   const settings = video ? ["视频","帧","720p","9:16","x1"] : ["图片","2K","中","x1"];
-  function selected() {
+  function selectedImages() {
     const editor=only(all('textarea,[contenteditable=true]').filter(e=>label(e)==="您希望创作什么？" ||
       e.placeholder==="您希望创作什么？"));
     const box=editor.closest("flow-base-prompt-box");
     if(!box || !box.contains(button("设置触发器"))) stop();
-    return all('img[alt="素材图片"]',box).map(el=>el.currentSrc || el.src);
+    return all('img[alt="素材图片"]',box);
   }
+  const selected=()=>selectedImages().map(el=>el.currentSrc || el.src);
   // Chrome inserts a layout-only blank line between sibling paragraphs.
   function promptText(field) {
     if(field.tagName==="TEXTAREA") return field.value;
@@ -109,15 +110,46 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     const img=only(all(selector,tile));
     const src=img.currentSrc || img.src;
     if(!src || all(selector).filter(e=>(e.currentSrc||e.src)===src).length!==1) stop();
-    return {name,img,src};
+    const id=img.getAttribute?.("data-media-id");
+    if(id && all(selector).filter(e=>e.getAttribute("data-media-id")===id).length!==1) stop();
+    return {name,img,src,id};
+  }
+  let evidence="url";
+  function pixels(img) {
+    const w=img.naturalWidth,h=img.naturalHeight;
+    if(!img.complete || !w || !h || w>1024 || h>1024) stop();
+    const canvas=document.createElement("canvas");
+    canvas.width=w;canvas.height=h;
+    const ctx=canvas.getContext("2d",{willReadFrequently:true});
+    ctx.drawImage(img,0,0);
+    return ctx.getImageData(0,0,w,h).data;
+  }
+  function verifyTail(img,slot) {
+    evidence="unreadable";
+    const sameSize=other=>other.naturalWidth===img.naturalWidth && other.naturalHeight===img.naturalHeight;
+    if(!sameSize(slot)) stop();
+    const target=pixels(img),actual=pixels(slot);
+    evidence="different";
+    if(!target.some((v,i)=>i%4===3 && v) || !target.every((v,i)=>v===actual[i])) stop();
+    evidence="ambiguous";
+    const first=sources[0].img;
+    if(!first.naturalWidth || !first.naturalHeight ||
+       (sameSize(first) && pixels(first).every((v,i)=>v===target[i]))) stop();
+    evidence="exact_pixels";
   }
   function checkAssets() {
-    const actual=selected();
+    const slots=selectedImages(),actual=slots.map(e=>e.currentSrc || e.src);
     if(actual.length!==sources.length || new Set(actual).size!==actual.length) stop();
     sources.forEach((initial,i)=>{
       const now=source(initial.name);
-      // Accept a URL refresh only on the same gallery node, with a matching live slot.
-      if(now.src!==actual[i] || (now.img!==initial.img && now.src!==initial.src)) stop();
+      const slotId=slots[i].getAttribute?.("data-media-id");
+      if(now.id!==initial.id || (slotId && slotId!==now.id) ||
+          (now.img!==initial.img && now.src!==initial.src)) stop();
+      if(now.src===actual[i]) return;
+      // Only the end slot can use a separately served rendition.
+      if(!video || i!==1 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(now.id) ||
+          !actual[i] || sources.some(s=>s.src===actual[i])) stop();
+      verifyTail(now.img,slots[i]);
     });
     if(video && actual.length===1) button("结束");
   }
@@ -176,7 +208,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     }
     stage="selection";
     sources.push(original);
-    await until(()=>!lists().length && selected().length===sources.length);
+    await until(()=>!lists().length && selected().length===sources.length &&
+      selectedImages().every(img=>img.complete!==false));
     checkAssets();
   }
   function read() {
