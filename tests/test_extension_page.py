@@ -249,6 +249,8 @@ async def test_rich_text_editor_and_existing_gallery_id(scene):
 @pytest.mark.parametrize("duration,count,price,mode", [
     (None, 2, 0, "rich"), (13, 1, 48, "ok"), (10, 2, 30, "ok"),
     (None, 1, 1, "price"), (None, 1, 0, "deny"), (None, 1, 0, "risk"),
+    (None, 1, 0, "stuck"), (10, 2, 30, "summary"), (13, 1, 48, "animation"),
+    (None, 1, 0, "typing"), (None, 1, 0, "reopen"),
     (None, 1, 0, "changed"), (None, 1, 0, "alert"), (None, 1, 0, "animation"),
 ])
 async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
@@ -265,11 +267,16 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
         '<div contenteditable="true" aria-label="您希望创作什么？"></div>';
       const editor=document.querySelector('textarea,[contenteditable]');
       if(mode==="rich")editor.value="";
-      if(mode==="animation"){
+      if(["animation","summary","typing","stuck"].includes(mode)){
         const panel=document.querySelector("#panel");
         document.querySelector("#settings").onclick=()=>{
           if(panel.hidden) panel.hidden=false;
-          else setTimeout(()=>panel.hidden=true,40);
+          else setTimeout(()=>{
+            if(editor.value && mode==="stuck")return;
+            if(editor.value && mode==="summary")document.querySelector("#settings").innerText="x2";
+            if(editor.value && mode==="typing")editor.value="interrupted";
+            panel.hidden=true;
+          },240);
         };
       }
       document.querySelector("#send").onclick=()=>{
@@ -278,7 +285,8 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
       };
       const chrome={runtime:{sendMessage:async m=>{
         if(m.op==="attached")return true;
-        commits.push(m.credits);
+        commits.push(document.querySelector("#panel").hidden?m.credits:"premature");
+        if(mode==="reopen")document.querySelector("#panel").hidden=false;
         if(mode==="risk")document.body.insertAdjacentHTML("beforeend",'<div role="alertdialog">unusual activity</div>');
         if(mode==="changed")editor.value="edited";
         return mode!=="deny";
@@ -286,11 +294,11 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
     """ + source + """
       return {reply:await quote(job), commits, clicks};
     }""", [job, mode])
-    assert result["commits"] == ([] if mode in ("price", "animation") else [price]), result
+    assert result["commits"] == ([] if mode in ("price", "summary", "typing", "stuck") else [price]), result
     if mode == "alert":
         assert result["clicks"] == [job["prompt"]]
         assert result["reply"]["clicked"] and result["reply"]["error"] == "unverified"
-    elif mode in ("ok", "rich"):
+    elif mode in ("ok", "rich", "animation"):
         assert result["clicks"] == [job["prompt"]]
         assert result["reply"] == {"clicked": True}
     else:
@@ -333,5 +341,6 @@ async def test_standalone_diagnostic(scene, mode):
     else:
         assert outcome["clicks"] == ["settings", "settings", "clear"], outcome
         assert outcome["result"]["stage"] == "done"
+        assert outcome["result"]["same"] and outcome["result"]["closed"]
         assert outcome["result"]["sync"] == (mode != "slow")
         assert outcome["disabled"] and outcome["empty"]

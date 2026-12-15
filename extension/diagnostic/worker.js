@@ -12,7 +12,7 @@ chrome.action.onClicked.addListener(async tab=>{
     });
     const r=reply.result;
     await chrome.action.setTitle({tabId,title:"Composer Check "+JSON.stringify(r)});
-    await chrome.action.setBadgeText({tabId,text:r?.stage==="done" ? (r.sync?"OK":"WAIT") : "STOP"});
+    await chrome.action.setBadgeText({tabId,text:r?.stage==="done" && r.same && r.closed ? "OK" : "STOP"});
   } catch {
     await chrome.action.setBadgeText({tabId,text:"ERR"});
   } finally {busy=false;}

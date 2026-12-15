@@ -16,6 +16,8 @@ export async function diagnose(expectedURL) {
   const buttons=label=>all('button,[role=button]').filter(e=>(e.getAttribute("aria-label")||e.innerText.trim())===label);
   const editor=()=>only(all('textarea[aria-label="您希望创作什么？"],[contenteditable=true][aria-label="您希望创作什么？"]'));
   const price=()=>all('a,[role=link]').filter(e=>/^\d+\s*个点数$/.test(e.innerText.trim())).length;
+  const closed=()=>!price() && !buttons("选择模型系列").length;
+  const summary=()=>only(buttons("设置触发器")).innerText.trim();
   const disabled=e=>e.disabled || e.getAttribute("aria-disabled")==="true" || e.closest("form,[inert]");
   const ready=()=>buttons("开始生成").length===1 && !disabled(only(buttons("开始生成")));
   const guard=()=>{
@@ -70,11 +72,17 @@ export async function diagnose(expectedURL) {
     result.stage="open";
     click("设置触发器");
     await until(()=>price()===1);
+    const before=summary();
+    if(!before)stop();
     result.stage="close";
+    const started=performance.now();
     click("设置触发器");
     result.sync=!price();
     result.readySync=!!ready();
-    await until(()=>!price() && ready());
+    await until(()=>{owned();return closed() && ready();});
+    result.waitMs=Math.round(performance.now()-started);
+    result.same=before===summary();
+    result.closed=closed();
     owned();
     result.stage="cleanup";
     click("清除提示");

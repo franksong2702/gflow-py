@@ -48,7 +48,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     guard();
   }
   const priceVisible=()=>all('a,[role=link]').some(e=>/个点数$/.test(text(e)));
-  async function click(el, clearing=false, requireSyncClose=false) {
+  const closed=()=>!priceVisible() && !all('button,[role=button]').some(e=>label(e)==="选择模型系列");
+  async function click(el, clearing=false, waitClosed=false) {
     await attached();
     if (!el.isConnected || el.disabled || el.getAttribute("aria-disabled")==="true" ||
         el.closest("form") || label(el).includes("开始生成")) stop();
@@ -57,8 +58,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       if(!empty() || button("清除提示")!==el) stop();
     }
     el.click();
-    // Probe the same transition before requesting any paid permit.
-    if(requireSyncClose && priceVisible()) stop();
+    if(waitClosed) await until(closed);
     await wait(160);
     guard();
   }
@@ -202,14 +202,14 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     }
     stage="settings";
     checkSettings();
-    await click(button("设置触发器"));
+    await click(button("设置触发器"),false,render);
     for(const name of assets) await pick(name);
     await click(button("设置触发器"));
     stage="price";
     await until(()=>radios(settings[0]).length===1);
     const credits=read();
     for(let i=0;i<3;i++){await wait(500);if(read()!==credits)stop();}
-    await click(button("设置触发器"),false,render && credits===approved);
+    await click(button("设置触发器"),false,render);
     checkAssets();
     if(!empty() || !text(button("Flow 智能体")).includes("spark_off"))stop();
     if(render && credits===approved) {
@@ -237,20 +237,30 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       await click(button("设置触发器"));
       await until(()=>radios(settings[0]).length===1);
       stage="approval";
+      await attached();
       verifyPrompt();
       if(read()!==credits) stop();
       const toggle=button("设置触发器");
-      if(toggle.disabled || toggle.getAttribute("aria-disabled")==="true" || toggle.closest("form")) stop();
-      if(await chrome.runtime.sendMessage({op:"commit",id,credits})!==true) stop();
-      // No asynchronous gap between final readback, closing settings and dispatch.
-      verifyPrompt();
-      if(read()!==credits || button("设置触发器")!==toggle) stop();
+      const summary=text(toggle);
+      if(!summary || toggle.disabled || toggle.getAttribute("aria-disabled")==="true" ||
+         toggle.closest("form,[inert]")) stop();
       toggle.click();
-      verifyPrompt();
-      if(priceVisible()) stop();
-      const submit=button("开始生成");
-      if(submit.tagName!=="BUTTON" || submit.disabled || submit.getAttribute("aria-disabled")==="true" ||
-         submit.closest("form,[inert]")) stop();
+      function ready() {
+        verifyPrompt();
+        if(!closed()) return null;
+        if(text(button("设置触发器"))!==summary) stop();
+        const targets=all('button,[role=button]').filter(e=>label(e)==="开始生成");
+        if(!targets.length) return null;
+        const submit=only(targets);
+        if(submit.tagName!=="BUTTON" || submit.closest("form,[inert]")) stop();
+        return submit.disabled || submit.getAttribute("aria-disabled")==="true" ? null : submit;
+      }
+      // No budget reservation while the menu is still closing.
+      await until(ready);
+      const submit=ready();
+      if(!submit || await chrome.runtime.sendMessage({op:"commit",id,credits})!==true) stop();
+      // The permit is single-use. Never wait or retry after this final check.
+      if(ready()!==submit) stop();
       submit.click();
       clicked=true;
       await wait(600);

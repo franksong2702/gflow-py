@@ -16,7 +16,7 @@ test("standalone diagnostic only runs on an explicitly clicked active project",a
     action:{onClicked:{addListener(fn){onClick=fn;}},setBadgeText:b=>badges.push(b.text),setTitle:b=>titles.push(b.title)},
     scripting:{executeScript:async req=>{
       calls.push(req);
-      return [{result:{stage:"done",sync:false,readySync:true}}];
+      return [{result:{stage:"done",sync:false,readySync:true,closed:true,same:true}}];
     }}
   };
   vm.runInNewContext(worker,{chrome,diagnose(){}});
@@ -30,6 +30,6 @@ test("standalone diagnostic only runs on an explicitly clicked active project",a
   assert.equal(calls.length,1);
   assert.equal(calls[0].target.tabId,2);
   assert.deepEqual([...calls[0].args],[url]);
-  assert.deepEqual(badges,["…","WAIT"]);
+  assert.deepEqual(badges,["…","OK"]);
   assert(!titles[0].includes(url));
 });

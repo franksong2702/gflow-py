@@ -111,8 +111,12 @@ No duration selects a Nano Banana 3 reference image. A duration selects Omni
 1.2 Flash with a start frame (3–15 seconds) or start/end frames (3–10 seconds).
 Actual available durations depend on the page. Use the exact price even for zero.
 The cap is per shot. It does not cap other clients or different shot keys.
-The page must display the approved price. If the price stays visible while
-the settings panel closes, the bridge stops before requesting a permit.
+The page must display the approved price. The bridge checks price and full
+settings immediately before closing the panel. It waits for both the price
+and model picker to disappear, then checks the visible settings summary,
+ordered thumbnails, prompt and button readiness before requesting a permit.
+It repeats these visible checks after authorization. Hidden settings cannot
+be independently re-read while the panel is closed. Timeout stops the shot.
 Inputs are checked by name and
 thumbnail, not by immutable content ID. The prompt goes to the page and may
 be autosaved by Flow. A stop can leave a draft. Inspect it before editing.
@@ -164,7 +168,9 @@ The only allowed button clicks are settings and clear prompt.
 Read the toolbar title for the last result. `exact` means the text matched after
 blur. `sync` records whether the price vanished in the same JavaScript turn as
 the close click. `readySync` is the observed button state, never a submission.
-**OK** means cleanup finished with synchronous price removal. **WAIT** means
-cleanup finished but the price disappeared later. **STOP** or **ERR** requires
+In diagnostic 0.1.1, `waitMs` measures time to the first successful check of
+panel closure and button readiness, including polling delay. **OK** means
+the panel closed, the visible settings summary matched and cleanup finished.
+A delayed close (`sync=false`) can pass. **STOP** or **ERR** requires
 inspection. Never clear a draft that does not exactly match the diagnostic input.
 Stop on a challenge. Restore your original mode and remove the temporary extension.

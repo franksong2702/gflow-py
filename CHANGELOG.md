@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Wait for Flow settings to close before reserving a Chrome shot. Recheck the visible summary and draft before dispatch. Composer Check 0.1.1 measures delayed closure without submitting.
+
 - Read rich prompts by paragraph and add a standalone, non-submitting Chrome composer diagnostic under `extension/diagnostic`.
 
 - Chrome extension 0.1.6 adds an opt-in single shot with a checked page price, durable reservation and local status. Manual reconciliation is required. Disconnect before upgrading. Plain upgrade disables generation.
