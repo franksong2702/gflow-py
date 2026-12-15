@@ -144,14 +144,16 @@ class ExtensionPage(PortraitComposer):
         card = await self._card(receipt)
         await card.get_by_role("button", name="下载", exact=True).click()
         card = await self._card(receipt)
-        name, mime = ("720p 原始尺寸", "video/mp4") if destination.suffix == ".mp4" else ("原图 PNG", "image/png")
+        video = destination.suffix == ".mp4"
+        name = "720p 原始尺寸" if video else "原图 PNG"
+        mimes = ["video/mp4"] if video else ["image/png", "image/jpeg"]
         link = card.get_by_role("link", name=name, exact=True)
         async with self.tab.expect_download(timeout=3000) as event:
-            await link.evaluate("""(a, mime) => {
+            await link.evaluate("""(a, mimes) => {
               if (location.href !== "about:blank" || !a.hasAttribute("download") ||
-                  !a.href.startsWith("data:"+mime+";base64,")) throw Error("Local original required");
+                  !mimes.some(m=>a.href.startsWith("data:"+m+";base64,"))) throw Error("Local original required");
               a.click();
-            }""", mime)
+            }""", mimes)
         await (await event.value).save_as(destination)
         await self._card(receipt)
         return receipt

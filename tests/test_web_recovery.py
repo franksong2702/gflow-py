@@ -280,3 +280,35 @@ def test_receipt_journal_recovers_only_matching_unfinished_attempt(store, case):
     row = store.load()["steps"][0]
     assert row["media_ids"] == ([MID] if case == "valid" else [])
     assert store.load()["budget"]["estimated_committed"] == 30
+
+
+@pytest.mark.parametrize("mime,ext", [("image/jpeg", ".jpg"), ("image/png", ".png")])
+def test_original_format_survives_resume(store, monkeypatch, mime, ext):
+    from test_web_batch import START, END
+    step = dict(step_id="still", op="generate_image", model="3", prompt="fixture",
+                aspect_ratio="9:16", refs=[START, END])
+    monkeypatch.setattr(web, "inspect_media", lambda path: dict(
+        kind="image", width=1530, height=2720, mime_type=mime))
+    page = Fake()
+    tick(page, step=step)
+    tick(page, True, step)
+    assert tick(page, True, step)["status"] == "completed"
+    assert store.path.with_suffix(ext).exists()
+    assert tick(page, True, step)["status"] == "completed"
+    assert page.calls.count("download") == page.calls.count("click") == 1
+
+
+def test_existing_jpeg_is_not_replaced(store, monkeypatch):
+    from test_web_batch import START, END
+    step = dict(step_id="still", op="generate_image", model="3", prompt="fixture",
+                aspect_ratio="9:16", refs=[START, END])
+    monkeypatch.setattr(web, "inspect_media", lambda path: dict(
+        kind="image", width=1530, height=2720, mime_type="image/jpeg"))
+    page = Fake()
+    tick(page, step=step)
+    tick(page, True, step)
+    existing = store.path.with_suffix(".jpg")
+    existing.write_bytes(b"other")
+    assert tick(page, True, step)["steps"][0]["phase"] == "file_conflict"
+    assert existing.read_bytes() == b"other"
+    assert not store.path.with_suffix(".png").exists()

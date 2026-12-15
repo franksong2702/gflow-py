@@ -371,16 +371,18 @@ class _InvalidArtifact(ValidationError):
 
 
 def _target(store: BatchStore, row: Row) -> Path:
-    return store.path.with_suffix(".png" if row["op"] == "generate_image" else ".mp4")
+    if row["op"] == "generate_image":
+        return store.path.with_suffix(".jpg" if row.get("web_mime") == "image/jpeg" else ".png")
+    return store.path.with_suffix(".mp4")
 
 
-def _verify(path: Path, seconds: int | None) -> None:
+def _verify(path: Path, seconds: int | None) -> str | None:
     info = inspect_media(path)
     if seconds is None:
-        if (info["kind"] != "image" or info["mime_type"] != "image/png"
+        if (info["kind"] != "image" or info["mime_type"] not in ("image/png", "image/jpeg")
                 or abs(info["width"] / info["height"] - 9 / 16) > 0.01):
-            raise _InvalidArtifact("Expected a portrait PNG.")
-        return
+            raise _InvalidArtifact("Expected a portrait PNG or JPEG.")
+        return info["mime_type"]
     if (
         info["kind"] != "video"
         or (info["width"], info["height"]) != (720, 1280)
@@ -392,7 +394,13 @@ def _verify(path: Path, seconds: int | None) -> None:
 async def _inspect_bound(path: Path, store: BatchStore, record: Row) -> bool:
     row = record["steps"][0]
     try:
-        await asyncio.to_thread(_verify, path, row["web_seconds"])
+        mime = await asyncio.to_thread(_verify, path, row["web_seconds"])
+        if row["web_seconds"] is None and mime:
+            if row.get("web_mime", mime) != mime:
+                raise _InvalidArtifact("Web image format changed.")
+            if path == _target(store, row) and (path.suffix == ".jpg") != (mime == "image/jpeg"):
+                raise _InvalidArtifact("Unexpected image extension.")
+            row["web_mime"] = mime
     except _InvalidArtifact:
         row.update(status="failed", phase="invalid_artifact")
         store.save(record)
@@ -426,7 +434,16 @@ async def _publish(
         keep = False
         if not valid:
             return False
-        os.link(temp, target)
+        actual = _target(store, row)
+        if target != actual:
+            # Remember the sniffed extension before publication, including a crash after link().
+            store.save(record)
+        try:
+            os.link(temp, actual)
+        except FileExistsError:
+            row.update(status="failed", phase="file_conflict")
+            store.save(record)
+            return False
         return True
     finally:
         if not keep:
