@@ -6,6 +6,20 @@ Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano 
 
 ---
 
+## One package, two execution paths
+
+Install **gflow-py** once. It contains the Python SDK, the `gflow` CLI
+(also `gflow-py`), the `gflow-mcp` server, Agent instructions and the
+experimental **Flow Quote** Chrome extension.
+
+For a project bound to a Chrome tab, use **`gflow web`**. Existing
+`gflow-web` scripts call the same commands and share progress. Start with
+[setup and binding](docs/CHROME_EXTENSION.md), then follow the
+[storyboard handoff guide](docs/skills/flow-story/SKILL.md).
+`gflow web doctor` reports the package and extension versions separately.
+Regular CLI and MCP generation use a different execution path. Never switch
+paths to retry a stopped or uncertain submission.
+
 ## Features
 
 [Experimental Chrome extension](docs/CHROME_EXTENSION.md) — check portrait shot prices in an existing Flow project tab. Manual setup. Generation is disabled by default. A single approved shot requires a fresh extension quote and explicit opt-in. See the [offline-tested Chrome storyboard preview](docs/CHROME_STORYBOARD.md) for sequential portrait videos.

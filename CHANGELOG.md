@@ -9,6 +9,11 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Bundle the project-bound Chrome commands as `gflow web`, with `gflow-web`
+  as a compatibility entry point. Existing standalone users should migrate
+  their private binding using [the setup guide](docs/CHROME_EXTENSION.md).
+  Both commands share the same local checkpoints and budget reservations.
+
 - Chrome storyboard preview defaults to one shot per invocation. Migrate by
   reading local `extension story-status` first and supplying independently
   verified observations for prior shots. Stop on a missing receipt,

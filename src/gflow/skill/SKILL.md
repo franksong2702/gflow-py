@@ -11,7 +11,13 @@ description: >-
 
 # Google Flow (`gflow`) Agent Skill
 
-Use `gflow` (or the `gflow-mcp` MCP tools when mounted) whenever the user wants to create images, cinematic video shots, multi-shot storyboards, character-consistent clips, or Scene Builder timelines using their Google Flow subscription (`flow.google.com`).
+For a Chrome-bound project, use **`gflow web`** exclusively. The compatibility
+name `gflow-web` runs the same commands. Read `gflow web story-status PLAN --key KEY`
+first for an existing board. Follow the bundled `flow-story` guide. Stop on a
+warning, uncertain submission or unverified charge. Never fall back to ordinary
+CLI or MCP generation. Readiness and estimates do not authorize spending.
+
+For other projects, use `gflow` (or the `gflow-mcp` MCP tools when mounted) whenever the user wants to create images, cinematic video shots, multi-shot storyboards, character-consistent clips, or Scene Builder timelines using their Google Flow subscription (`flow.google.com`).
 
 For usage or troubleshooting, start with `gflow --json stats --period day` or
 `flow_stats(period="week", offset=0)`. This profile-local read needs no session.

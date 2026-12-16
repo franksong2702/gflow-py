@@ -6,6 +6,30 @@ to read the displayed price. The native bridge defaults to inspection and quotes
 It does not change the default CLI or MCP execution path. Offline fixtures cover
 the protocol and page logic. Live Chrome compatibility and risk outcomes are unverified.
 
+## Agent entry point
+
+After installing and connecting the bridge below, bind the intended project once.
+
+```sh
+gflow -p NAME web bind PROJECT_UUID
+gflow web doctor
+gflow web story-status PLAN --key KEY
+```
+
+Binding stores the local profile, project UUID and home in
+`$GFLOW_HOME/web-target.json` (default `~/.gflow/web-target.json`).
+Keep this file private. Binding never selects an account in Chrome or enables
+generation. A different binding is refused. Before changing projects, reconcile
+all outstanding work, archive the binding privately and bind the new project.
+Keep the same home, plan and key to resume an existing board.
+
+Use `gflow web` for [Agent operations](skills/flow-story/SKILL.md).
+`gflow-web` is a compatibility alias installed by the same wheel. Replace any
+older standalone launcher only after migrating its binding and verifying
+`target_matches`. The legacy doctor field `version` describes the extension.
+`package_version` describes gflow-py. Local readiness cannot establish account
+health or permission to submit.
+
 ## Local setup
 
 Use a trusted build of gflow-py that includes this feature. Replace NAME with

@@ -633,7 +633,8 @@ def test_connection_survives_idle_and_active_time_until_chrome_closes(home, monk
             sock.close()
 
 
-def test_storyboard_six_shot_resume(home, monkeypatch):
+@pytest.mark.parametrize("entry", ["extension", "web"])
+def test_storyboard_six_shot_resume(home, monkeypatch, entry):
     """Real CLI, native host, PNG framing and filesystem. Only Chrome and codec are inert."""
     from gflow import _storyboard as board
     from uuid import UUID
@@ -653,7 +654,9 @@ def test_storyboard_six_shot_resume(home, monkeypatch):
                           output=f"{i}.mp4", start_frame="$"+refs[0], **({"end_frame":"$"+refs[1]} if len(refs)>1 else {})))
     plan = home / "plan.json"
     plan.write_text(json.dumps(dict(project_id=PROJECT, steps=steps)))
-    args = ["extension", "storyboard", str(plan), "--key", "six"]
+    if entry == "web":
+        call("web", "bind", PROJECT)
+    args = [entry, "storyboard", str(plan), "--key", "six"]
     assert call(*args)["frames"] == [2, 2, 2, 1, 1, 1]
     ids, clicks, originals = {}, [], []
     monkeypatch.setattr(board, "_verify", lambda p, sec: str(UUID(p.read_text())))
@@ -735,10 +738,145 @@ def test_storyboard_six_shot_resume(home, monkeypatch):
             balance -= cost
             activity.write_text(json.dumps(dict(schema="gflow.activity/1", observations=history)))
             settled = ["--activity", str(activity)]
-            assert call("extension", "story-check", str(plan), "--key", "six", *settled)["matched"] == i+1
+            assert call(entry, "story-check", str(plan), "--key", "six", *settled)["matched"] == i+1
     assert clicks == originals == list(range(6))
-    assert call(*args, "69")["estimated_committed"] == 69
+    status = [entry, "story-status", str(plan), "--key", "six"]
+    if entry == "web":
+        assert call(*args, "69", ok=False)["error_code"] == "CONNECT_FLOW_QUOTE"
+        snapshot = call(*status)
+        assert snapshot["state"] == "files_verified" and snapshot["reserved_total"] == 69
+        assert snapshot["activity_matches"] == 6 and snapshot["submitted"] is False
+    else:
+        assert call(*args, "69")["estimated_committed"] == 69
     assert [(home / f"{i}.mp4").read_text() for i in range(6)] == [str(UUID(int=100+i)) for i in range(6)]
     (home / "4.mp4").write_text("foreign")
+    call(*status, ok=False)
     call(*args, "69", ok=False)
     assert (home / "4.mp4").read_text() == "foreign"
+
+
+def test_web_binding(home, monkeypatch):
+    assert call("web", "doctor", ok=False)["error_code"] == "WEB_TARGET_NOT_BOUND"
+    assert call("web", "bind", PROJECT)["submitted"] is False
+    assert call("web", "bind", PROJECT)["bound"]
+    assert (
+        call("web", "bind", PROJECT[:-1] + "9", ok=False)["error_code"]
+        == "WEB_TARGET_ALREADY_BOUND"
+    )
+    monkeypatch.setenv("GFLOW_PROFILE", "other")
+    assert call("web", "doctor", ok=False)["error_code"] == "WRONG_CHROME_PROFILE"
+    monkeypatch.delenv("GFLOW_PROFILE")
+    assert call("web", "doctor")["extension_version"] == bridge.VERSION
+    assert call("web", "inspect", ok=False)["error_code"] == "CONNECT_FLOW_QUOTE"
+
+
+def test_bound_web_handoff(home, monkeypatch):
+    import os
+
+    monkeypatch.setenv("GFLOW_STATS", "0")
+    tmp = home
+    target = Path(os.environ["GFLOW_HOME"]).resolve() / "web-target.json"
+
+    def cfg(project=PROJECT):
+        target.write_text(
+            json.dumps(dict(profile="demo", home=str(target.parent), project=project))
+        )
+
+    def run(*args, ok=True, alias=False):
+        exe = Path(sys.executable).with_name("gflow-web" if alias else "gflow")
+        command = [exe] if alias else [exe, "web"]
+        r = subprocess.run(
+            [*command, *args],
+            capture_output=True,
+            text=True,
+            input="offline fixture\n",
+            timeout=10,
+        )
+        assert (r.returncode == 0) == ok, (r.stdout, r.stderr)
+        return json.loads(r.stdout)
+
+    cfg()
+    (tmp / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRtest")
+    plan = tmp / "plan.json"
+    plan.write_text(
+        json.dumps(
+            {
+                "project_id": PROJECT,
+                "steps": [
+                    dict(step_id="a", op="upload_image", path="a.png"),
+                    dict(
+                        op="generate_video",
+                        step_id="b",
+                        duration=3,
+                        prompt="test clip",
+                        model="omni",
+                        aspect="9:16",
+                        resolution="720p",
+                        count=1,
+                        wait=True,
+                        download=True,
+                        output="clip.mp4",
+                        start_frame="$a",
+                    ),
+                ],
+            }
+        )
+    )
+    status = ["story-status", str(plan), "--key", "handoff"]
+    assert run(*status)["state"] == "review_plan"
+    cfg("10000000-0000-4000-8000-000000000099")
+    assert run(*status, ok=False)["error_code"] == "WRONG_CHROME_PROJECT"
+    cfg()
+    with ThreadPoolExecutor(1) as pool, connected(render=True) as proc:
+        assert run("doctor")["submit_configured"]
+        probe = pool.submit(run, "story-ready")
+        message = read(proc)
+        assert message["action"] == "billing-check"
+        send(proc, dict(id=message["id"], state="readable", ignored="hidden"))
+        assert probe.result()["submitted"] is False
+        cfg("10000000-0000-4000-8000-000000000099")
+        assert run("inspect", ok=False)["error_code"] == "WRONG_CHROME_PROJECT"
+        cfg()
+        PauseStore("demo").record("risk")
+        assert run("inspect", ok=False)["error_code"] == "RISK_CHALLENGED"
+        assert run(*status)["state"] == "stop"
+        PauseStore("demo").clear("risk")
+        params = ["--asset", "fixture.png", "--duration", "10"]
+        f = pool.submit(run, "quote", *params)
+        job = read(proc)
+        while job.get("ready"):
+            job = read(proc)
+        assert job["op"] == "quote" and job["duration"] == 10
+        send(proc, dict(id=job["id"], credits=30, mediaIds=[PROJECT]))
+        q = f.result()
+        assert q["submitted"] is False and q["asset_identity"] == "gallery_id"
+        args = [
+            "generate",
+            *params,
+            "--key",
+            "demo",
+            "--confirm",
+            "--quote-id",
+            q["quote_id"],
+            "--expected-credits",
+            "30",
+            "--max-credits",
+        ]
+        assert run(*args, "31", ok=False)["error_code"] == "SET_EXACT_APPROVED_CAP"
+        f = pool.submit(run, *args, "30", alias=True)
+        j = read(proc)
+        assert (
+            j["op"] == "generate"
+            and j["expectedIds"] == [PROJECT]
+            and j["prompt"] == "offline fixture"
+        )
+        send(proc, dict(id=j["id"], op="commit", credits=30))
+        assert read(proc)["op"] == "commit_permit"
+        send(proc, dict(id=j["id"], clicked=True))
+        assert f.result()["charged"] == "maybe"
+        assert (
+            run(*args, "30", ok=False)["error_code"] == "CHECK_STATUS_BEFORE_GENERATING"
+        )
+        assert not select.select([proc.stdout], [], [], 0)[0]
+    assert run("status", "--key", "demo", alias=True)["click_reported"]
+    assert run(*status)["project_pending"] and run(*status)["state"] == "stop"

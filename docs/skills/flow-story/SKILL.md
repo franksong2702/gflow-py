@@ -5,14 +5,14 @@ description: Read local gflow storyboard progress, verify file ownership and han
 
 # 分镜交接 · gflow.story/1
 
-适用范围为提供 `extension story-status` 的 0.2.2 候选版。任何 Agent 都使用同一受信执行环境、同一档案、同一份计划和原始素材、同一 KEY、同一 GFLOW_HOME 和输出目录。一次只允许一个操作者。不同机器或容器只有计划文件时无法判断上一镜是否已提交。停止并请原环境的操作者核对，不创建新 KEY。不要复制登录信息。
+使用 gflow-py 的 `gflow web` 命令和 Flow Quote 扩展。旧命令 `gflow-web` 是同一入口的兼容别名。任何 Agent 都使用同一受信执行环境、同一档案、同一份计划和原始素材、同一 KEY、同一 GFLOW_HOME 和输出目录。一次只允许一个操作者。不同机器或容器只有计划文件时无法判断上一镜是否已提交。停止并请原环境的操作者核对，不创建新 KEY。不要复制登录信息。
 
 ## 从本地状态开始
 
-先确认项目允许使用的工具及范围。本地专用启动器有优先权，缺少本契约要求的命令就停止，不绕过启动器。对明确使用开发版标准 CLI 的环境，执行以下只读检查。
+先确认项目已绑定且授权范围明确。缺少所需命令就停止，不切换到普通 CLI 或 MCP 生成。先执行以下只读检查。
 
 ```sh
-gflow -p "$PROFILE" --json extension story-status "$PLAN" --key "$KEY"
+gflow web story-status "$PLAN" --key "$KEY"
 ```
 
 此操作读本地文件和互斥锁，无需浏览器。任何非零退出、缺字段、无法读档或未知版本均停止。绝不把退出码 0 当作授权。
@@ -34,16 +34,16 @@ gflow -p "$PROFILE" --json extension story-status "$PLAN" --key "$KEY"
 
 先在同一 Chrome 窗口由操作者选定正确项目，从 Flow 账号菜单的点数链接打开同一账号的 Google One 活动记录首页。在该页点击一次扩展选择只读点数页，再回到项目。两个标签页保持打开，项目保持前台。禁止切换账号。两个页面账号序号必须一致，序号本身不能证明身份。只在拥有同一项目、工具、账单只读权限和有效授权的本机执行。
 
-1. 用专用启动器 `gflow-web doctor`、`gflow-web story-ready` 和 `gflow-web inspect` 核对环境。要求连接、项目匹配、生成开关均正常，无暂停或待核实记录，活动页返回 readable。只读检查不进入生成流程。
-2. `gflow-web storyboard PLAN --key KEY` 校验本地计划。核对所有首帧与尾帧的来源、顺序、内容、输出目录和可用空间。先取得上传和添加可见跟踪编号的许可，再加 `--prepare --tag-prompts` 获取网页报价。编号可能影响生成内容。旧计划的保存报价不会自动刷新。
+1. 用 `gflow web doctor`、`gflow web story-ready` 和 `gflow web inspect` 核对环境。要求连接、项目匹配、生成开关均正常，无暂停或待核实记录，活动页返回 readable。只读检查不进入生成流程。
+2. `gflow web storyboard PLAN --key KEY` 校验本地计划。核对所有首帧与尾帧的来源、顺序、内容、输出目录和可用空间。先取得上传和添加可见跟踪编号的许可，再加 `--prepare --tag-prompts` 获取网页报价。编号可能影响生成内容。旧计划的保存报价不会自动刷新。
 3. 让用户审核整单镜头、提示词和编号模式、帧、时长、输出位置、逐镜报价、合计和上限。必须先确认平台允许执行。所有准备条件满足并明确批准整单生成后，才可以调用一次以下付费命令。不要用它测试连通性。
 
 ```sh
-gflow-web story-produce "${PLAN:?}" --key "${KEY:?}" --output "${NEW_MP4:?}" --confirm "${APPROVAL:?}" --max-credits "${EXACT_TOTAL:?}" --approve-all
+gflow web story-produce "${PLAN:?}" --key "${KEY:?}" --output "${NEW_MP4:?}" --confirm "${APPROVAL:?}" --max-credits "${EXACT_TOTAL:?}" --approve-all
 ```
 
-每镜先读基线，再核当前报价和素材。回执唯一才跟踪结果，核实新增编辑页、完整提示和原件后刷新一次积分页。必须是唯一新增的相符扣点，且余额一致。仅支持当前验证格式和正数报价。额外交易、跨日、记录延迟、余额不符、账户提示等都应停下。未知提交不能重跑。接手时先运行 `gflow-web story-status PLAN --key KEY`，不得将未知状态改写为已完成。仅允许在全部既有步骤已核实且续作获准时使用同一计划、KEY 和输出位置。
-4. 成片按计划顺序直切，保留原声，缺音轨的镜头填静音，输出 H.264/AAC 竖屏 MP4，720×1280、24 fps。交付前再看画面、动作、衔接和声音。仅重做本地剪辑可用 `gflow-web story-export PLAN --key KEY --output NEW.mp4`，必须使用新文件名。技术核验不代表达到了创作标准。
+每镜先读基线，再核当前报价和素材。回执唯一才跟踪结果，核实新增编辑页、完整提示和原件后刷新一次积分页。必须是唯一新增的相符扣点，且余额一致。仅支持当前验证格式和正数报价。额外交易、跨日、记录延迟、余额不符、账户提示等都应停下。未知提交不能重跑。接手时先运行 `gflow web story-status PLAN --key KEY`，不得将未知状态改写为已完成。仅允许在全部既有步骤已核实且续作获准时使用同一计划、KEY 和输出位置。
+4. 成片按计划顺序直切，保留原声，缺音轨的镜头填静音，输出 H.264/AAC 竖屏 MP4，720×1280、24 fps。交付前再看画面、动作、衔接和声音。仅重做本地剪辑可用 `gflow web story-export PLAN --key KEY --output NEW.mp4`，必须使用新文件名。技术核验不代表达到了创作标准。
 5. 不需要保存余额或截图。只报告镜头、预估和已匹配点数、异常位置、成片路径和核验状态。核账使用时间和余额变化，Google One 的表格没有提供媒体 ID。
 
 ## 无账号验收
