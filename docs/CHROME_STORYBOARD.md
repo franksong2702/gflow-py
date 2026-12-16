@@ -81,3 +81,31 @@ Live compatibility remains unverified, especially upload input handling,
 gallery visibility, exact card labels, stable UUIDs and original filenames.
 Offline tests exercise a four-input, six-shot plan with durations 6/4/3/4/3/3,
 including interruption after dispatch of the fifth shot.
+
+## Extension 0.2.1 preview
+
+For a previously uploaded PNG, add `gallery_id` to its upload step. Use the
+reviewed image UUID and the original basename. All such names must match
+exactly one visible gallery tile each. A mismatch stops preparation before
+upload. The approved plan binds both local content and the reviewed IDs.
+New files require a unique image input or a clearly labelled file drop region
+that accepts the drag. Unsupported layouts stop without submitting a prompt.
+
+The editor address identifies an edit page. It is distinct from a media UUID.
+For a dispatched tagged shot without a receipt, inspect the editor and match
+the complete expanded prompt before requesting its original. Never infer the
+media UUID from a page UUID. When a media ID is known, a Chrome filename can
+also be matched by exact normalized title plus its eight-digit media prefix.
+Missing or ambiguous evidence requires review.
+
+The separate scripts/originals_check package uses activeTab and scripting.
+It accepts a local allowlist of project URL and editor UUID SHA-256 digests,
+visible titles and image names. No credentials or prompts belong in that file.
+The badge counts browser requests. Verify each new download separately with
+verify.py against previously approved originals before treating it as a match.
+
+The user supplying gallery_id must check the image contents. The visible
+filename and UUID do not prove byte equality with a local file. Tagged recovery
+checks every visible eligible card, and stops on duplicate matches, changing
+gallery contents, a missing match, or an expired bridge request. Cards hidden
+by filters or virtualization are outside this evidence.

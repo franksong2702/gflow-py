@@ -25,6 +25,8 @@ def envelope(task: Row, profile: str, project: str, token: str) -> Row:
         raise ValidationError("Wrong project or disabled extension.")
     action = task.get("action")
     message: Row = dict(id=token, project=project, op="story", action=action)
+    if action in ("references", "find", "editor-download"):
+        return _editor_message(task, message)
     if action in ("upload", "lookup") and re.fullmatch("[a-f0-9]{64}", str(task.get("sha"))):
         message["sha"] = task["sha"]
     elif action in ("watch", "original") and _valid_id(task.get("media") or ""):
@@ -55,9 +57,46 @@ def receipt(message: Row, reply: Row) -> Row:
     action = message["action"]
     state, media = reply.get("state"), reply.get("media")
     if not reply.get("error"):
+        if action in ("references", "find", "editor-download"):
+            return _editor_receipt(message, reply)
         if action in ("upload", "lookup") and state == "found" and _valid_id(media or ""):
             return dict(state=state, media=media)
         if action in ("watch", "original") and media == message["media"]:
             if state in (("pending", "ready") if action == "watch" else ("requested",)):
                 return dict(state=state)
     raise ValidationError("Unable to verify the asset or original in the active project.")
+
+
+def _editor_message(task: Row, message: Row) -> Row:
+    if message["action"] == "references":
+        names = task.get("names")
+        if isinstance(names, list) and names and all(isinstance(n, str) and n.strip() for n in names):
+            return dict(message, names=names)
+    if message["action"] == "find":
+        prompt = task.get("prompt")
+        if isinstance(prompt, str) and re.search(r"\n\[Shot ID: [0-9a-f]{32}\]\Z", prompt):
+            return dict(message, prompt=prompt)
+    if message["action"] == "editor-download":
+        title = task.get("title")
+        if isinstance(title, str) and title.strip() and _valid_id(task.get("editor", "")):
+            return dict(message, editor=task["editor"], title=title, download=True)
+    raise ValidationError("Invalid editor request.")
+
+
+def _editor_receipt(message: Row, reply: Row) -> Row:
+    action = message["action"]
+    if action == "references":
+        ids = reply.get("ids")
+        if (isinstance(ids, list) and len(ids) == len(message["names"])
+                and all(_valid_id(i) for i in ids) and len(set(ids)) == len(ids)):
+            return dict(ids=ids)
+    if action == "find" and reply.get("state") in ("pending", "not-found"):
+        return dict(state=reply["state"])
+    editor, title = reply.get("editor", ""), reply.get("title")
+    if _valid_id(editor) and isinstance(title, str) and 0 < len(title) <= 255:
+        if action == "find" and reply.get("state") == "found":
+            return dict(state="found", editor=editor, title=title, media=reply.get("media"))
+        if action == "editor-download" and reply.get("state") == "requested":
+            if (editor, title) == (message["editor"], message["title"]):
+                return dict(state="requested")
+    raise ValidationError("Unverified editor response.")

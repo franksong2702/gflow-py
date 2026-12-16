@@ -40,7 +40,7 @@ def _video(step: Row, inputs: dict, base: Path, project: str) -> Row:
     refs = [step[k] for k in ("start_frame", "end_frame") if k in step]
     require(all(r in inputs for r in refs))
     hashes = [inputs[r][0] for r in refs]
-    names = ["gf-" + h[:24] + ".png" for h in hashes]
+    names = [inputs[r][2] if len(inputs[r]) > 2 else "gf-" + inputs[r][0][:24] + ".png" for r in refs]
     require(type(step["duration"]) is int, "A video requires an explicit duration.")
     bridge.validate(project, names, step["duration"])
     validate_shot(dict(key=step["step_id"], assets=names, confirm=True, credits=0, cap=0, prompt=step["prompt"]))
@@ -61,15 +61,21 @@ def parse(path: Path) -> tuple[str, dict, list[Row]]:
         require(key not in keys and re.fullmatch("[A-Za-z0-9_-]{1,96}", key))
         keys.add(key)
         if step["op"] == "upload_image":
-            require(set(step) == {"op", "step_id", "path"})
+            require(set(step) in ({"op", "step_id", "path"}, {"op", "step_id", "path", "gallery_id"}))
             source = path.parent / step["path"]
-            inputs["$"+key] = (png_digest(read_png(source)), source)
+            entry = (png_digest(read_png(source)), source)
+            if "gallery_id" in step:
+                require(_valid_id(step["gallery_id"]))
+                inputs["$"+key] = (*entry, source.name, step["gallery_id"])
+            else:
+                inputs["$"+key] = entry
         else:
             require(step["op"] == "generate_video")
             videos.append(_video(step, inputs, path.parent, plan["project_id"]))
     require(videos and len({v["output"] for v in videos}) == len(videos))
     require(len({v["prompt"] for v in videos}) == len(videos), "Use distinct prompts for tracking.")
-    sources = dict(inputs.values())
+    sources = {v[0]: v[1] if len(v) == 2 else v[1:] for v in inputs.values()}
+    require(len(sources) == len(inputs), "Reuse one upload step for identical inputs.")
     require(set(sources) == {h for v in videos for h in v["hashes"]})
     return plan["project_id"], sources, videos
 
@@ -96,12 +102,13 @@ def download_dir() -> Path:
     return Path(os.environ.get("GFLOW_CHROME_DOWNLOADS") or Path.home() / "Downloads").expanduser()
 
 
-def original(media: str, since: int) -> Path:
+def original(media: str, since: int, title: str = "") -> Path:
     # Never guess based on download order, titles or file size.
     folder = download_dir()
     pattern = re.compile(r"(?<![a-z0-9])" + re.escape(media) + r"(?![a-z0-9])", re.I)
+    short = re.compile(re.escape(title.replace(" ", "_")) + "_" + re.escape(media[:8]) + r"(?: \(\d+\))?", re.I)
     for _ in range(90):
-        files = [p for p in folder.glob("*.mp4") if pattern.search(p.stem)
+        files = [p for p in folder.glob("*.mp4") if (pattern.search(p.stem) or (title and short.fullmatch(p.stem)))
                  and not p.is_symlink() and p.is_file() and p.stat().st_ctime_ns >= since]
         if files:
             require(len(files) == 1, "Multiple matching originals.")
@@ -118,7 +125,9 @@ class Board:
         self.sources, self.videos = sources, videos
         self.identity = digest(["story-v1", profile, project, key])
         self.path = BatchStore(profile, project, key).path.parent / (self.identity + ".story")
-        self.data: Row = dict(plan=digest(videos), uploads={}, shots=[{} for _ in videos])
+        pinned = {sha: v[2] for sha, v in sources.items() if isinstance(v, tuple)}
+        identity = digest([videos, pinned]) if pinned else digest(videos)
+        self.data: Row = dict(plan=identity, uploads={}, shots=[{} for _ in videos])
 
     def load(self) -> None:
         if os.path.lexists(self.path):
@@ -140,6 +149,13 @@ class Board:
 
     def upload(self) -> None:
         table = self.data["uploads"]
+        refs = {sha: v for sha, v in self.sources.items() if isinstance(v, tuple)}
+        if refs and any(sha not in table for sha in refs):
+            ids = self.control("references", names=[v[1] for v in refs.values()])["ids"]
+            require(ids == [v[2] for v in refs.values()], "Gallery identity mismatch.")
+            require(len(ids) == len(set(ids)), "Multiple inputs reference one image.")
+            table.update(zip(refs, ids, strict=True))
+            self.save()
         for sha, path in self.sources.items():
             if sha not in table or (self.retry_files and not table[sha]):
                 data = read_png(path)
@@ -220,17 +236,47 @@ class Board:
             require(row.get("hash") and file_hash(target) == row["hash"])
             return
         if "since" not in row or self.retry_files:
-            self.wait(media)
+            if not row.get("editor"):
+                self.wait(media)
             row["since"] = time.time_ns()
             self.save()
-            self.control("original", media=media)
-        src = original(media, row["since"])
+            if row.get("editor"):
+                self.control("editor-download", title=row["title"], editor=row["editor"])
+            else:
+                self.control("original", media=media)
+        src = original(media, row["since"], row.get("title", ""))
         checksum = file_hash(src)
         require(row.get("hash", checksum) == checksum)
         _verify(src, v["duration"])
         row["hash"] = checksum
         self.save()
         publish(src, target, v["duration"], checksum)
+
+    def locate(self, index: int, record: Row, shot: Shot) -> None:
+        row = record["steps"][0]
+        if not (shot.tagged and row.get("click_reported") and row["phase"] == "reconcile"):
+            return
+        require(_owner(shot.store) == [shot.store.identity, row["click_id"]])
+        for _ in range(60):
+            result = self.control("find", prompt=self.prompt(index))
+            if result["state"] == "not-found":
+                raise ValidationError("No unique tagged result in the visible gallery. Inspect this shot.",
+                                      details={"click_id": row["click_id"]}, charged="maybe", next_action="reconcile")
+            if result["state"] == "pending":
+                time.sleep(10)
+                continue
+            state = self.data["shots"][index]
+            require(result["editor"] not in [r.get("editor") for r in self.data["shots"][:index]])
+            state.update(editor=result["editor"], title=result["title"])
+            self.save()
+            media = result.get("media") or ""
+            if not _valid_id(media) or media in self.data["uploads"].values():
+                error = uncertain()
+                error.details.update(editor_id=state["editor"], click_id=row["click_id"])
+                raise error
+            row.update(status="running", phase="awaiting_result", media_ids=[media])
+            shot.store.save(record)
+            return
 
     def advance(self, index: int) -> None:
         task = self.task(index)
@@ -241,6 +287,7 @@ class Board:
             record = store.load()
             if not record or record.get("cancelled"):
                 raise uncertain()
+            self.locate(index, record, shot)
             row = record["steps"][0]
             if row["phase"] not in ("awaiting_result", "verified") or len(row["media_ids"]) != 1:
                 error = uncertain()

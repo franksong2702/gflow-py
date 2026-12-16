@@ -1,3 +1,4 @@
+import { editorTrip } from "./editor.js";
 import { story } from "./story.js";
 import { original } from "./original.js";
 import { quote } from "./quote.js";
@@ -23,6 +24,7 @@ function settle(current, allowed) {
 }
 
 function cancel(current) {
+  current.trip = false;
   current.busy = false;
   current.render = false;
   settle(current, false);
@@ -40,9 +42,14 @@ chrome.tabs.onRemoved.addListener(id => {
   forgetOriginal(id);
   if (session?.id === id) stop(session);
 });
+function allowedURL(current,url) {
+  return current.url===url || (current.trip && typeof url==="string" &&
+    url.startsWith(current.url+"/edit/") && /^[a-f0-9-]{36}$/.test(url.slice(current.url.length+6)));
+}
 chrome.tabs.onUpdated.addListener((id, change) => {
   if (change.status === "loading" || change.url) forgetOriginal(id);
-  if (session?.id === id && (change.status === "loading" || change.url)) stop(session);
+  if(session?.id===id && ((change.url && !allowedURL(session,change.url)) ||
+      (change.status==="loading" && !session.trip))) stop(session);
 });
 
 // A disconnected port cannot cancel an injected script already running.
@@ -59,7 +66,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   if (!current?.busy || current.paused || current.pending || !(message?.op==="attached" || (message?.op==="commit" && current.render && !current.spent)) ||
       message.id!==current.busy || sender.tab?.id!==current.id ||
-      sender.documentId!==current.documentId || sender.url!==current.url) {
+      sender.documentId!==current.documentId || !allowedURL(current,sender.url)) {
     respond(false);
     return;
   }
@@ -126,6 +133,7 @@ async function handle(current, msg) {
   }
   running.add(current.documentId);
   current.busy = msg.id;
+  current.trip=msg.op==="story" && ["references","find","editor-download"].includes(msg.action);
   current.render=msg.op==="generate";
   current.spent=false;
   try {
@@ -134,9 +142,11 @@ async function handle(current, msg) {
     if (!tab.active || tab.url !== current.url || session !== current) throw Error();
     const [response] = await chrome.scripting.executeScript({
       target: {tabId: current.id, documentIds: [current.documentId]},
-      func: msg.op==="story"?story:quote, args: [{...msg, ...(msg.op==="story" && png?.id===msg.id ? {chunks:png.chunks}:{}), expectedURL:current.url}]
+      func: current.trip?editorTrip:msg.op==="story"?story:quote, args: [{...msg, ...(msg.op==="story" && png?.id===msg.id ? {chunks:png.chunks}:{}), expectedURL:current.url}]
     });
     if (session !== current || response.documentId !== current.documentId) return;
+    if(current.trip && (await chrome.tabs.get(current.id)).url!==current.url && response.result?.error!=="risk")
+      return stop(current,"项目地址已变化，检查页面后重新连接");
     if (current.busy===msg.id || response.result?.error==="risk") {
       current.port.postMessage({id:msg.id, ...response.result});
     }

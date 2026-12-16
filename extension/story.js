@@ -32,11 +32,26 @@ export async function story({id, expectedURL, project, action, media, sha, chunk
       const dt=new DataTransfer();
       dt.items.add(file);
       await permit();
-      const input=only([...document.querySelectorAll('input[type=file]')].filter(e=>
-        e.accept.split(",").some(s=>["image/*","image/png",".png"].includes(s.trim()))));
+      const inputs=[...document.querySelectorAll('input[type=file]')].filter(e=>
+        e.accept.split(",").some(s=>["image/*","image/png",".png"].includes(s.trim())));
+      if(!inputs.length) {
+        // Use only the application's explicit file drop surface. Never open
+        // a system chooser or select a different, unrelated file input.
+        if(tiles().length || all("button").some(e=>e.getAttribute("aria-label")==="清除提示"))stop();
+        const drag=type=>new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt});
+        document.body.dispatchEvent(drag("dragenter"));
+        await wait();
+        await permit();
+        const zone=only(all('[role=region],[role=button],main,[aria-label]').filter(e=>
+          /^(拖放文件以便上传|拖放媒体以上传|拖放文件以上传|Drop files to upload)$/i.test(e.getAttribute("aria-label")||e.innerText.trim())));
+        if(tiles().length || zone.closest("form,[inert]") || zone.dispatchEvent(drag("dragover")))stop();
+        zone.dispatchEvent(drag("drop"));
+      } else {
+      const input=only(inputs);
       if(tiles().length || input.disabled || input.files.length || input.closest("form,[inert]")) stop();
       input.files=dt.files;
       input.dispatchEvent(new Event("change",{bubbles:true}));
+      }
     }
     for(let i=0;i<100;i++) {
       guard();

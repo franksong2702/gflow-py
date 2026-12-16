@@ -167,3 +167,43 @@ def test_retry_files_only_reopens_incomplete_transfers(board, tmp_path, monkeypa
     board.download(0, VIDEO)
     board.download(0, VIDEO)
     assert calls == ["upload", "watch", "original"]
+
+
+def test_existing_gallery_mapping_is_ordered_and_checked(board, monkeypatch):
+    board.sources = {"x": (None, "a.png", FRAME)}
+    board.data["uploads"].clear()
+    calls = []
+    monkeypatch.setattr(board, "control", lambda op, **kw: calls.append((op, kw)) or {"ids": [VIDEO]})
+    with pytest.raises(ValidationError, match="identity"):
+        board.upload()
+    assert not board.data["uploads"]
+    monkeypatch.setattr(board, "control", lambda op, **kw: calls.append((op, kw)) or {"ids": [FRAME]})
+    board.upload()
+    board.upload()
+    assert calls == [("references", {"names": ["a.png"]})]*2
+    assert board.data["uploads"] == {"x": FRAME}
+
+
+def test_chrome_title_suffix_requires_known_media_and_unique_file(board, tmp_path, monkeypatch):
+    monkeypatch.setattr(story.time, "sleep", lambda _: None)
+    folder = tmp_path/"Downloads"
+    media = "12345678-0000-0000-0000-000000000003"
+    target = folder/"Short_title_12345678 (1).mp4"
+    target.write_bytes(b"sample")
+    assert story.original(media, 0, "Short title") == target
+    with pytest.raises(ValidationError):
+        story.original(media, 0, "Other")
+    with pytest.raises(ValidationError):
+        story.original(VIDEO, 0, "Short title")
+    (folder/"Short_title_12345678.mp4").write_bytes(b"another")
+    with pytest.raises(ValidationError):
+        story.original(media, 0, "Short title")
+
+
+def test_changing_reviewed_reference_cannot_reuse_approval(board):
+    b = story.Board(board.profile, PROJECT, "pinned", {"x": (None, "a.png", FRAME)}, board.videos)
+    with story.exclusive(b.path):
+        b.save()
+    changed = story.Board(board.profile, PROJECT, "pinned", {"x": (None, "a.png", VIDEO)}, board.videos)
+    with pytest.raises(ValidationError, match="Inputs changed"):
+        changed.load()
