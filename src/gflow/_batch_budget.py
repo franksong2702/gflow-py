@@ -38,7 +38,7 @@ def check_pending_edits(record: Row) -> None:
 
 async def reserve(driver: Driver, record: Row, row: Row, steps: list[Row], index: int) -> int:
     """Quote only the next dispatch. Persist with submitting before any mutation."""
-    limits = _limits(record)
+    limits = _limits(record) if "budget" in record else None
     with driver.guard(row["count"]):
         client = await driver.client()
         models = await client.list_models()
@@ -54,6 +54,12 @@ async def reserve(driver: Driver, record: Row, row: Row, steps: list[Row], index
     if quote["count"] != row["count"]:
         raise ValidationError("Batch output count differs from its quote. Check the manifest.")
     model_key, estimate = quote["model_key"], quote["estimated_credits"]
+    if limits is None:
+        # A pinned shot can also run without an aggregate batch budget.
+        cap = resolve_max_credits()
+        if estimate is None or (cap is not None and estimate > cap):
+            raise CreditCapExceededError("Cannot fit the approved shot within the per-call cap.")
+        return estimate
     return reserve_estimate(record, row, model_key, estimate, limits=limits)
 
 

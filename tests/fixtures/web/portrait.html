@@ -1,0 +1,114 @@
+<!doctype html><meta charset="utf-8"><title>离线创作测试</title>
+<h1 data-project="project">离线项目</h1>
+<div id="gallery"></div>
+<flow-base-prompt-box><button aria-label="Flow 智能体"><i>spark_off</i></button>
+<button id="settings" aria-label="设置触发器">视频</button>
+<section id="panel" hidden>
+<button aria-label="选择模型系列" id="model"></button>
+<button id="ratio">宽高比：9:16</button>
+<div id="time"><span></span><input aria-label="时长" type="range" min="0" max="12" value="5"></div>
+<div>生成将消耗 <a href="#price" id="price"></a></div>
+</section>
+<div id="slots"></div><button id="clear" hidden>清除提示</button>
+<label>您希望创作什么？<textarea aria-label="您希望创作什么？"></textarea></label>
+<button id="send">开始生成</button>
+</flow-base-prompt-box><dialog><div role="listbox" aria-label="资源列表"></div><div id="preview"></div>
+<button id="confirmAsset">添加到提示</button></dialog>
+<article><span>10 秒</span>其他任务<button>下载</button></article>
+<script>{
+const by=id=>document.getElementById(id),panel=by('panel'),slots=by('slots'),
+ slider=document.querySelector('[type=range]'),picker=document.querySelector('dialog'),
+ list=picker.querySelector('[role=listbox]'),send=by('send');
+by('settings').onclick=()=>panel.hidden=!panel.hidden;
+for(const [key,...items] of [['type','图片','视频'],['mode','素材','帧'],['aspect','16:9','9:16'],
+ ['count','x2','x1'],['resolution','360p','720p'],['size','1K','2K'],['thinking','低','中','高']]){
+ const box=document.createElement('fieldset');
+ for(const [i,value] of items.entries()){
+   box.insertAdjacentHTML('beforeend','<label><input type=radio name="'+key+'" value="'+value+'" '+(i?'':'checked')+'>'+value+'</label>');
+ }
+ panel.prepend(box);
+}
+const value=k=>panel.querySelector('input[name="'+k+'"]:checked').value;
+const video=()=>value('type')==='视频';
+const field=k=>panel.querySelector('input[name="'+k+'"]').closest('fieldset');
+const selected=[];
+let slot, choice;
+function openPicker(index){
+ slot=index; list.replaceChildren();by('preview').replaceChildren();
+ for(const img of by('gallery').querySelectorAll('img')){
+  const btn=document.createElement('button');
+  btn.setAttribute('role','option');
+  btn.textContent=img.parentElement.getAttribute('aria-label')+(video()?'':' 图片');
+  btn.onclick=()=>{
+    choice=img;
+    if(video()&&index===1){apply();return}
+    const preview=img.cloneNode();
+    preview.alt='“'+img.parentElement.getAttribute('aria-label')+'”的预览';
+    by('preview').replaceChildren(preview);
+  };
+  list.append(btn);
+ }
+ picker.showModal();
+}
+function apply(){
+ selected[slot]=choice;picker.close();refresh();
+}
+by('confirmAsset').onclick=apply;
+function refresh(){
+ const v=video();
+ for(const key of ['mode','resolution','aspect']) field(key).hidden=!v;
+ for(const key of ['size','thinking']) field(key).hidden=v;
+ by('ratio').hidden=v; by('time').hidden=!v;
+ by('model').textContent=v?'Omni 1.2 Flash':'🍌 Nano Banana 3';
+ slider.max=selected.length===2?'7':'12';
+ const seconds=Number(slider.value)+3;
+ by('time').querySelector('span').textContent=seconds+' 秒';
+ const prices=[9,12,15,18,21,24,27,30,36,42,48,54,60];
+ by('price').textContent=(v?prices[Number(slider.value)]*Number(value('count')[1]):0)+' 个点数';
+ by("clear").hidden=!selected.length;
+ slots.replaceChildren();
+ if(v&&value('mode')!=='帧')return;
+ for(let i=0;i<(v?2:selected.length+1);i++){
+  const b=document.createElement('button');
+  if(selected[i]){
+    const img=selected[i].cloneNode();img.alt='素材图片';
+    b.setAttribute('aria-label','图片素材');b.append(img);
+  }else{
+    b.textContent=v?(i?'结束':'开始'):'在提示框中添加素材';
+    b.onclick=()=>openPicker(i);
+  }
+  slots.append(b);
+ }
+}
+window.assets=ids=>{
+ for(const id of ids){
+   const tile=document.createElement('div');tile.setAttribute('role','group');
+   tile.setAttribute('aria-label',id+'.png');
+   const img=new Image(24,24);img.alt='显示用户图片的图块';
+   img.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><title>'+id+'</title></svg>');
+   img.dataset.mediaId=id;tile.append(img);by('gallery').append(tile);
+ }
+};
+by("clear").onclick=()=>{selected.length=0;document.querySelector("textarea").value="";refresh()};
+panel.oninput=refresh;refresh();
+window.requests=[];
+send.onclick=()=>{
+ requests.push([value('type'),video()?'omni':'3',video()?value('aspect'):'9:16',value('count'),
+    ...selected.map((img,i)=>[video()?(i?'最后一帧':'第一帧'):'参考图'+(i+1),img.parentElement.getAttribute('aria-label').slice(0,-4)]),
+    document.querySelector('textarea').value]);
+ const card=document.createElement('article');
+ card.dataset.result=output.id;
+ card.dataset.kind=video()?"video":"image";
+ card.innerHTML='<progress value="1" max="100"></progress>';
+ document.body.append(card);
+ if(!output.lost) send.dispatchEvent(new CustomEvent('local-receipt',{detail:output.id}));
+ window.finish=()=>{
+   card.dataset.sha256=output.sha;
+   card.innerHTML='<button>下载</button><a hidden download="original">原图 PNG</a>';
+   const link=card.querySelector('a');
+   if(output.video)link.textContent='720p 原始尺寸';
+   link.href=output.url;
+   card.querySelector('button').onclick=()=>link.hidden=false;
+ };
+};
+}</script>

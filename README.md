@@ -6,7 +6,23 @@ Turn Google Flow's web creative studio (**Veo 3.1**, **Omni 1.2 Flash**, **Nano 
 
 ---
 
+## One package, two execution paths
+
+Install **gflow-py** once. It contains the Python SDK, the `gflow` CLI
+(also `gflow-py`), the `gflow-mcp` server, Agent instructions and the
+experimental **Flow Quote** Chrome extension.
+
+For a project bound to a Chrome tab, use **`gflow web`**. Existing
+`gflow-web` scripts call the same commands and share progress. Start with
+[setup and binding](docs/CHROME_EXTENSION.md), then follow the
+[storyboard handoff guide](docs/skills/flow-story/SKILL.md).
+`gflow web doctor` reports the package and extension versions separately.
+Regular CLI and MCP generation use a different execution path. Never switch
+paths to retry a stopped or uncertain submission.
+
 ## Features
+
+[Experimental Chrome extension](docs/CHROME_EXTENSION.md) — check portrait shot prices in an existing Flow project tab. Manual setup. Generation is disabled by default. A single approved shot requires a fresh extension quote and explicit opt-in. See the [offline-tested Chrome storyboard preview](docs/CHROME_STORYBOARD.md) for sequential portrait videos.
 
 See [automation options and reliability targets](docs/AUTOMATION.md) for project continuity, billing and verification limits.
 
@@ -407,6 +423,18 @@ This optional comparison covers the resolved key, mode, count, price, framing,
 resolution, timing and reference count. It excludes prompt text, media IDs,
 seed and account identifiers. It cannot lock a provider price. Budget checks apply independently of `expected_quote`.
 
+For storyboards, show each shot's catalog estimate and the total. Copy each approved
+`quote_id` into **that step** as `expected_quote` on `generate_image` and
+`generate_video`. Keep the cumulative `max_credits` too. The engine checks each
+pinned shot before dispatch. CLI file plans also check remaining pinned shots before
+the first new explicit upload. Relative upload paths resolve from the plan directory.
+Changing a quote alone does not invalidate a completed shot or restart a running job.
+
+If generation returns a risk challenge, stop. Billing is uncertain. After the account
+pause is cleared, inspect `batch-status` before resuming. For a verified existing
+result, use `batch-resolve --action found` with the step, current revision and media
+ID. Confirm the result belongs to that shot yourself. Never start a new plan to retry it.
+
 Check and price the plan first with `gflow batch plan.json --dry-run` (MCP: `flow_preflight`). It validates every step and estimates credits from Flow's model catalog without uploading or submitting anything, and exits `2` if a step would fail.
 
 For multi-shot storyboards, bundle uploads, chained keyframes, and start+end videos into **one warm browser session** via `gflow batch` (supports `"$step_id"` and `"$prev"` variable substitution in `base_image`, `start_frame`, `end_frame`, `refs`, and `video_media_id`, or `-` for stdin):
@@ -614,3 +642,29 @@ pytest -q
 ```
 
 CI also runs a shrink-only size/complexity gate (`scripts/ci/check_size.py`): files under `src/` may not exceed 800 lines and functions may not exceed McCabe complexity 10, except for the legacy entries in `scripts/ci/size_baseline.json`, which may shrink but never grow. After splitting or simplifying something, run `python scripts/ci/check_size.py --update` to lock in the improvement.
+
+### Experimental web quote (Chinese Flow interface)
+
+Run one command per shot with the exact names of existing project images.
+This opens the selected gflow profile in headed Chrome, changes composer selections,
+reads the displayed total, clears its temporary image selections if the composer
+still matches, then closes its own browser. It never enters a prompt, uploads
+media or clicks Generate. Flow may remember settings or a partial selection after
+an interruption. Use an empty
+composer with Flow Agent off, the requested model already selected, and portrait
+image framing. A paused or busy profile must stay stopped.
+
+```sh
+gflow --json web-quote "$PROJECT" --asset first.png --asset second.png
+gflow --json web-quote "$PROJECT" --duration 13 --asset first.png
+gflow --json web-quote "$PROJECT" --duration 10 --asset first.png --asset last.png
+```
+
+The first command checks Nano Banana 3 at 2K, medium thinking. Video commands
+check Omni 1.2 Flash at 720p. All use 9:16 and one output. Read
+`estimated_credits` from `source=flow_web`. Treat zero as a valid price.
+Stop on an error or a disagreement with the approved estimate. Never substitute
+a per-second price or treat this as an SDK quote ID. The check samples visible
+prices and cannot guarantee final billing. Thumbnail and label matches do not
+prove media UUIDs. Web submission, receipt binding and downloads remain local
+fixture tests. Existing CLI and MCP generation routes are unchanged.

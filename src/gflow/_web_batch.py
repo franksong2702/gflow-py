@@ -24,7 +24,7 @@ from ._batch import BatchStore, Row, digest, plan_steps, revise
 from ._batch_budget import configure, reserve_estimate
 from ._batch_lock import exclusive
 from ._mcp_pause import capture_risk, check_profile
-from .exceptions import GFlowError, RiskChallengedError, ValidationError
+from .exceptions import CreditCapExceededError, GFlowError, RiskChallengedError, ValidationError
 from .media_inspect import inspect_media
 from .paths import _atomic_write_json
 
@@ -79,30 +79,39 @@ def _valid_id(value: str) -> bool:
         return False
 
 
+def _inputs(step: Row) -> list[str]:
+    ids = [step[key] for key in ("base_image", "start_frame", "end_frame") if key in step]
+    return [value.lower() for value in ids + step.get("refs", [])]
+
+
 def _plan(steps: list[Row], old: Row | None, revision: int | None) -> Row:
     if len(steps) != 1 or not isinstance(steps[0], dict):
         raise ValidationError("The web experiment requires one step.")
     step = steps[0]
-    settings = dict(
-        op="generate_video",
-        model="omni",
-        aspect_ratio="9:16",
-        resolution="720p",
-        duration=10,
-    )
-    if (
-        any(step.get(k) != v for k, v in settings.items())
-        or step.get("refs")
-        or not step.get("start_frame")
-        or not step.get("end_frame")
+    plan = plan_steps(steps, old)
+    if "expected_quote" in step or step.get("aspect_ratio") != "9:16":
+        raise ValidationError("Web shots require a visual price check and portrait framing.")
+    if step["op"] == "generate_image":
+        if step.get("model") != "3" or not _inputs(step):
+            raise ValidationError("Select Nano Banana 3 with existing reference images.")
+    elif not (
+        step["op"] == "generate_video"
+        and step.get("model") == "omni"
+        and step.get("resolution") == "720p"
+        and step.get("start_frame")
+        and not step.get("refs")
+        and type(step.get("duration")) is int
+        and 3 <= step["duration"] <= (10 if "end_frame" in step else 15)
     ):
         raise ValidationError("Unsupported web video settings.")
-    plan = plan_steps(steps, old)
     if plan[0]["count"] != 1 or (
         old and old["steps"][0]["fingerprint"] != plan[0]["fingerprint"]
     ):
         raise ValidationError("Only a single immutable web output is supported.")
-    return revise(plan, old, revision)
+    record = revise(plan, old, revision)
+    # Derive inspection settings from the fingerprint-checked plan on every resume.
+    record["steps"][0]["web_seconds"] = step.get("duration")
+    return record
 
 
 def _stop(store: BatchStore, record: Row) -> None:
@@ -136,7 +145,7 @@ def check_new_batch(store: BatchStore) -> None:
     )
 
 
-def _owner(store: BatchStore) -> list[str] | None:
+def _guard(store: BatchStore) -> tuple[list[str], str | None] | None:
     path = _pending(store)
     try:
         mode = path.lstat().st_mode
@@ -144,7 +153,14 @@ def _owner(store: BatchStore) -> list[str] | None:
         return None
     if not stat.S_ISREG(mode):
         raise ValueError
-    owner = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    media = None
+    if isinstance(data, dict):
+        owner, media = data.get("owner"), data.get("media")
+        if not isinstance(media, str) or not _valid_id(media) or data.get("checksum") != digest([owner, media]):
+            raise ValueError
+    else:
+        owner = data  # Original two-element guard, without a receipt.
     if not (
         isinstance(owner, list)
         and len(owner) == 2
@@ -153,7 +169,42 @@ def _owner(store: BatchStore) -> list[str] | None:
         and _valid_id(owner[1])
     ):
         raise ValueError
-    return owner
+    return owner, media
+
+
+def _owner(store: BatchStore) -> list[str] | None:
+    guard = _guard(store)
+    return guard[0] if guard else None
+
+
+def journal_receipt(store: BatchStore, receipt: Receipt) -> None:
+    """Record the verified acknowledgment before yielding to browser cleanup."""
+    owner = [store.identity, receipt.intent.attempt]
+    media = receipt.media_id
+    if (_guard(store) != (owner, None) or receipt.intent.project != store.project_id
+            or not _valid_id(media)):
+        raise ValidationError("Mismatched web receipt.")
+    _atomic_write_json(_pending(store), dict(owner=owner, media=media,
+                       checksum=digest([owner, media])), durable=True)
+
+
+def _recover_receipt(store: BatchStore, record: Row, step: Row) -> None:
+    row = record["steps"][0]
+    if (record.get("cancelled") or row["status"] != "uncertain"
+            or row["phase"] != "reconcile" or row["media_ids"]):
+        return
+    with exclusive(store.path.parent / "web-profile"):
+        try:
+            guard = _guard(store)
+        except (OSError, ValueError, RecursionError):
+            return
+        if not guard or guard[0] != [store.identity, row["click_id"]]:
+            return
+        media = guard[1]
+        if media and media not in _inputs(step):
+            check_profile(store.profile, render=True)
+            row.update(status="running", phase="awaiting_result", media_ids=[media])
+            store.save(record)
 
 
 def _finish(store: BatchStore, record: Row) -> None:
@@ -197,14 +248,20 @@ def reconcile_web(
         }:
             raise ValidationError("Only unresolved or invalid outputs can be closed.")
         try:
-            owner = _owner(store)
+            guard = _guard(store)
+            if guard and guard[1] and not row["media_ids"]:
+                raise ValidationError("Resume the journaled receipt before closing.")
+            owner = guard[0] if guard else None
         except (OSError, ValueError, RecursionError):
             raise GFlowError(
                 "Restore the project guard before closing.",
                 retriable=False,
                 next_action="reconcile",
             ) from None
-        if owner != [store.identity, attempt]:
+        interrupted = (owner is None and row.get("transport") == "extension"
+                       and row.get("before_permit") is True and not row.get("click_reported")
+                       and not row["media_ids"] and state == ("uncertain", "reconcile"))
+        if not interrupted and owner != [store.identity, attempt]:
             raise GFlowError(
                 "Missing or different project guard.",
                 retriable=False,
@@ -264,7 +321,7 @@ async def _prepare(
     ):
         raise ValidationError("Cannot confirm the web settings and total price.")
     check_profile(store.profile, render=True)
-    reserve_estimate(record, row, "omni", cost)
+    reserve_estimate(record, row, step["model"], cost)
     attempt = str(uuid4())
     intent = Intent(attempt, project, row["fingerprint"], cost)
     # The first durable state is already non-replayable, even if killed before click.
@@ -287,12 +344,18 @@ async def _submit(
     check_new_batch(store)
     row = record["steps"][0]
     with _web_errors(dispatched=False):
-        intent = await _prepare(driver, store, record, project, step)
+        try:
+            intent = await _prepare(driver, store, record, project, step)
+        except (ValidationError, CreditCapExceededError):
+            discard = getattr(driver.page, "discard", None)
+            if discard and "click_id" not in row:
+                await discard()
+            raise
     with _web_errors(dispatched=True):
         reply = await driver.page.click(intent)
     if not reply or reply.intent != intent or not _valid_id(reply.media_id):
         return
-    if reply.media_id in (step["start_frame"].lower(), step["end_frame"].lower()):
+    if reply.media_id in _inputs(step):
         return
     row.update(status="running", phase="awaiting_result", media_ids=[reply.media_id])
     with _web_errors(dispatched=True):
@@ -310,12 +373,23 @@ class _InvalidArtifact(ValidationError):
     pass
 
 
-def _verify(path: Path) -> None:
+def _target(store: BatchStore, row: Row) -> Path:
+    if row["op"] == "generate_image":
+        return store.path.with_suffix(".jpg" if row.get("web_mime") == "image/jpeg" else ".png")
+    return store.path.with_suffix(".mp4")
+
+
+def _verify(path: Path, seconds: int | None) -> str | None:
     info = inspect_media(path)
+    if seconds is None:
+        if (info["kind"] != "image" or info["mime_type"] not in ("image/png", "image/jpeg")
+                or abs(info["width"] / info["height"] - 9 / 16) > 0.01):
+            raise _InvalidArtifact("Expected a portrait PNG or JPEG.")
+        return info["mime_type"]
     if (
         info["kind"] != "video"
         or (info["width"], info["height"]) != (720, 1280)
-        or abs((info["duration_seconds"] or 0) - 10) > 0.1
+        or abs((info["duration_seconds"] or 0) - seconds) > 0.1
     ):
         raise _InvalidArtifact("Unexpected web video dimensions or duration.")
 
@@ -323,7 +397,13 @@ def _verify(path: Path) -> None:
 async def _inspect_bound(path: Path, store: BatchStore, record: Row) -> bool:
     row = record["steps"][0]
     try:
-        await asyncio.to_thread(_verify, path)
+        mime = await asyncio.to_thread(_verify, path, row["web_seconds"])
+        if row["web_seconds"] is None and mime:
+            if row.get("web_mime", mime) != mime:
+                raise _InvalidArtifact("Web image format changed.")
+            if path == _target(store, row) and (path.suffix == ".jpg") != (mime == "image/jpeg"):
+                raise _InvalidArtifact("Unexpected image extension.")
+            row["web_mime"] = mime
     except _InvalidArtifact:
         row.update(status="failed", phase="invalid_artifact")
         store.save(record)
@@ -340,7 +420,7 @@ async def _publish(
     page: Page, store: BatchStore, record: Row, receipt: Receipt, target: Path
 ) -> bool:
     row = record["steps"][0]
-    temp = target.with_suffix(f".{row['click_id']}.partial.mp4")
+    temp = target.with_suffix(f".{row['click_id']}.partial{target.suffix}")
     cached = row["phase"] == "inspect_pending" and temp.exists()
     keep = False
     try:
@@ -357,7 +437,16 @@ async def _publish(
         keep = False
         if not valid:
             return False
-        os.link(temp, target)
+        actual = _target(store, row)
+        if target != actual:
+            # Remember the sniffed extension before publication, including a crash after link().
+            store.save(record)
+        try:
+            os.link(temp, actual)
+        except FileExistsError:
+            row.update(status="failed", phase="file_conflict")
+            store.save(record)
+            return False
         return True
     finally:
         if not keep:
@@ -368,7 +457,7 @@ async def _download(
     page: Page, store: BatchStore, record: Row, receipt: Receipt
 ) -> None:
     row = record["steps"][0]
-    target = store.path.with_suffix(".mp4")
+    target = _target(store, row)
     if target.exists() or target.is_symlink():
         try:
             checksum = await asyncio.to_thread(_checksum, target)
@@ -415,7 +504,7 @@ async def _resume(page: Page, store: BatchStore, record: Row, project: str) -> N
         row["phase"] = "download_pending"
         store.save(record)
         return
-    if row["phase"] == "verified" and not store.path.with_suffix(".mp4").exists():
+    if row["phase"] == "verified" and not _target(store, row).exists():
         row.update(status="running", phase="download_pending")
         store.save(record)
     if row["phase"] in (
@@ -462,6 +551,8 @@ async def advance_web(
     if "budget" not in record:
         raise ValidationError("Web generation requires an explicit budget.")
     if old and (not resume or not _can_resume(old)):
+        if resume:
+            _recover_receipt(store, record, steps[0])
         return store.status()
     record["executor"] = EXECUTOR
     with exclusive(store.path.parent / "web-profile"), capture_risk(store.profile):

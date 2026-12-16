@@ -204,7 +204,44 @@ def _load_manifest(manifest_path: str) -> dict[str, Any]:
         raise ValidationError(f"Invalid batch manifest {manifest_path!r}: {exc}") from exc
     if not isinstance(manifest, dict) or not isinstance(manifest.get("steps"), list) or not manifest["steps"]:
         raise ValidationError("Batch manifest must be a JSON object with a non-empty 'steps' list.")
+    # Resolve explicit uploads exactly as dry-run does, including status and resolution.
+    if manifest_path.strip() != "-" and "batch_key" not in manifest:
+        _resolve_upload_paths(manifest["steps"], Path(manifest_path).expanduser().resolve().parent)
     return manifest
+
+
+def _resolve_upload_paths(steps: list[Any], base: Path) -> None:
+    def absolute(value: Any) -> Any:
+        if not isinstance(value, str) or not value:
+            return value
+        return str(base / Path(value).expanduser())
+
+    for step in steps:
+        if not isinstance(step, dict) or str(step.get("op")).strip().lower().replace("-", "_") not in {
+            "upload", "upload_image", "upload_video"
+        }:
+            continue
+        for key in ("path", "file_path"):
+            if key in step:
+                step[key] = absolute(step[key])
+        if isinstance(step.get("paths"), list):
+            step["paths"] = [absolute(value) for value in step["paths"]]
+
+
+async def _check_before_upload(client: FlowClient, steps: list[Any], index: int) -> None:
+    # Check the remaining approved shots together before the first uncached upload.
+    # Dispatch still rechecks the current step. Already delivered shots need no quote.
+    local = preflight_steps(steps, check_local_files=True)
+    for row in local["steps"][index:]:
+        if row["op"] in ("upload", "upload_image", "upload_video") and not row["ok"]:
+            raise ValidationError("Invalid batch upload input.", details={"step": row})
+    if not any(isinstance(step, dict) and "expected_quote" in step for step in steps[index:]):
+        return
+    report = await preflight_with_client(client, steps, require_session=True, check_local_files=False)
+    for row in report["steps"][index:]:
+        step = steps[row["index"]]
+        if not row["ok"] and isinstance(step, dict) and "expected_quote" in step:
+            raise ValidationError("Cannot confirm the approved shot before upload.", details={"step": row})
 
 
 def _dry_run(state: CliState, manifest_path: str, offline: bool, project: str | None) -> None:
@@ -385,6 +422,7 @@ def cmd_batch(
                     ctx["project_title"] = proj.title
                     save_context(ctx, prof)
 
+            uploads_checked = False
             seen_keys: set[str] = set()
             for idx, step in enumerate(steps):
                 if not isinstance(step, dict) or not isinstance(step.get("op"), str):
@@ -447,6 +485,9 @@ def cmd_batch(
                         check_image_lifecycle(str(step.get("model") or defaults.IMAGE))
                     state.check_write(render=op in _RENDERS)
                     client = await _get_client()
+                    if not uploads_checked and op in ("upload", "upload_image", "upload_video"):
+                        await _check_before_upload(client, steps, idx)
+                        uploads_checked = True
 
                     if op == "create_project":
                         proj = await _project(str(step.get("title") or "Untitled project"), "step:" + skey, should_try_skip)

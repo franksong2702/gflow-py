@@ -228,7 +228,7 @@ async def advance_row(driver: Driver, save: Callable[[], None], record: Row, row
     row["idempotency_key"] = "batch_" + digest(
         [identity, record["revision"], row["fingerprint"], row.get("attempt", 0)]
     )
-    if "budget" in record:
+    if "budget" in record or "expected_quote" in steps[index]:
         args["max_credits"] = await reserve(driver, record, row, steps, index)
     await _dispatch(driver, save, record, row, args)
 

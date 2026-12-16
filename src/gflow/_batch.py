@@ -19,8 +19,8 @@ _FIELDS = {
     "frame_save": {"step_id", "op", "video_media_id", "at"},
     "extend_video": (_COMMON - {"count"}) | {"video_media_id", "duration", "resolution"},
     "edit_video": (_COMMON - {"count"}) | {"video_media_id", "resolution", "start_time_seconds", "end_time_seconds"},
-    "generate_image": _COMMON | {"base_image"},
-    "generate_video": _COMMON | {"start_frame", "end_frame", "duration", "resolution"},
+    "generate_image": _COMMON | {"base_image", "expected_quote"},
+    "generate_video": _COMMON | {"start_frame", "end_frame", "duration", "resolution", "expected_quote"},
 }
 _BLOCKING = {"submitting", "running", "uncertain", "failed"}
 
@@ -77,6 +77,7 @@ def _dependencies(step: Row, prior: dict[str, Row]) -> list[str]:
 def _step_digest(step: Row, deps: list[str], prior: dict[str, Row], historical: set[str]) -> str:
     inputs = [(d, prior[d]["fingerprint"]) for d in deps]
     params = dict(step, count=_generation_count(step))
+    params.pop("expected_quote", None)  # Approval metadata never invalidates a saved output.
     if step["op"] in {"generate_video", "extend_video"}:
         params["duration"] = _video_duration(step)
         # v0.8.2 normalized an omitted duration to 8. Preserve the original

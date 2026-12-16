@@ -66,6 +66,7 @@ Changelog = "https://github.com/franksong2702/gflow-py/blob/main/CHANGELOG.md"
 gflow = "gflow.cli.main:cli"
 # Collision-free alias: ffroliva/gflow-cli also installs a `gflow` command.
 gflow-py = "gflow.cli.main:cli"
+gflow-web = "gflow.cli.main:web_main"
 gflow-mcp = "gflow.mcp.__main__:main"
 
 [tool.hatch.build.targets.wheel]
@@ -73,6 +74,8 @@ packages = ["src/gflow"]
 
 # The MCP server serves these as gflow://docs/* resources; ship them in the wheel.
 [tool.hatch.build.targets.wheel.force-include]
+"extension" = "gflow/_extension_files"
+"docs/skills/flow-story/SKILL.md" = "gflow/skill/flow-story/SKILL.md"
 "docs/CONNECTOR.md" = "gflow/mcp/_docs/CONNECTOR.md"
 "docs/MCP_CONNECTOR_LIMITS.md" = "gflow/mcp/_docs/MCP_CONNECTOR_LIMITS.md"
 

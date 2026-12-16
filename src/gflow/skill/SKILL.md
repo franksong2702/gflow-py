@@ -11,7 +11,13 @@ description: >-
 
 # Google Flow (`gflow`) Agent Skill
 
-Use `gflow` (or the `gflow-mcp` MCP tools when mounted) whenever the user wants to create images, cinematic video shots, multi-shot storyboards, character-consistent clips, or Scene Builder timelines using their Google Flow subscription (`flow.google.com`).
+For a Chrome-bound project, use **`gflow web`** exclusively. The compatibility
+name `gflow-web` runs the same commands. Read `gflow web story-status PLAN --key KEY`
+first for an existing board. Follow the bundled `flow-story` guide. Stop on a
+warning, uncertain submission or unverified charge. Never fall back to ordinary
+CLI or MCP generation. Readiness and estimates do not authorize spending.
+
+For other projects, use `gflow` (or the `gflow-mcp` MCP tools when mounted) whenever the user wants to create images, cinematic video shots, multi-shot storyboards, character-consistent clips, or Scene Builder timelines using their Google Flow subscription (`flow.google.com`).
 
 For usage or troubleshooting, start with `gflow --json stats --period day` or
 `flow_stats(period="week", offset=0)`. This profile-local read needs no session.
@@ -126,7 +132,7 @@ gflow --profile <name> --json batch --resume -P <project_id> ./storyboard_steps.
 
 **Compare like for like.** Ask whether an ambiguous image is a start frame or an ingredient. Use `start_frame` or `refs` accordingly. In `steps[].options`, compare `price_rank` (1 is cheapest) and `plan_budget_status`. Null rank means no confirmed price. Each plan estimate substitutes one step only. Preserve explicit choices. Preflight the final plan again after any changes.
 
-**Confirm the quote.** Compare `steps[].options` in `flow_preflight` or pass one manifest `step` to `flow_capabilities`. Keep the exact duration when proposing a different model. Never switch silently. Video edits and video upscales have no confirmed price. A credit cap blocks them even if the catalog scalar is zero. Never remove a cap to proceed. For direct MCP generation or extension, check online preflight, budget and the selected step's `quote_id`. If missing, stop and verify. Pass it as `expected_quote` alongside the cap and idempotency key. A new submission refreshes the quote. Stop on changes and obtain confirmation. Batch tools keep their own cumulative budget.
+**Confirm the quote.** Compare `steps[].options` in `flow_preflight` or pass one manifest `step` to `flow_capabilities`. Keep the exact duration when proposing a different model. Never switch silently. Video edits and video upscales have no confirmed price. A credit cap blocks them even if the catalog scalar is zero. Never remove a cap to proceed. For direct MCP generation or extension, check online preflight, budget and the selected step's `quote_id`. If missing, stop and verify. Pass it as `expected_quote` alongside the cap and idempotency key. A new submission refreshes the quote. Stop on changes and obtain confirmation. For a storyboard, show the catalog estimate per shot and the total. After approval, copy each selected image or video generation step's quote_id into that step as expected_quote and retain the cumulative max_credits. Reuse same-project input IDs and the original plan on resume. If challenged, stop. After the user clears the pause, reconcile uncertain shots before continuing. Never start a fresh plan to retry them.
 
 **Keep estimates aligned.** Set the same model, duration, aspect, resolution, count and references in planning and execution. For example, preflight a video with `model="omni", duration=4` and pass `model="omni", duration_seconds=4` to `flow_generate_video`. Omitting both fields selects Omni 4s for generation and Omni 8s for extension across all entry points. If a catalog check fails before submission (`charged="no"`), correct the input or refresh the catalog. For an uncertain outcome, check the original job before any new submission.
 

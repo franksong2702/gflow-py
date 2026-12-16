@@ -37,6 +37,12 @@ jobs:
           uv pip list
       - name: Smoke-import CLI and MCP surfaces
         run: uv run --no-sync python -c "import gflow.cli.main, gflow.mcp.server, gflow.mcp._oauth, gflow._recaptcha"
+      - name: Install and verify media test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
+          ffprobe -version
       - name: Tests
         run: uv run --no-sync pytest -q
 

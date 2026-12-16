@@ -267,7 +267,7 @@ def test_file_published_before_checkpoint(monkeypatch):
     monkeypatch.setattr(
         _web_batch,
         "_verify",
-        lambda path: hashlib.sha256(path.read_bytes()).hexdigest(),
+        lambda path, seconds: hashlib.sha256(path.read_bytes()).hexdigest(),
     )
     original = BatchStore.save
 
@@ -400,7 +400,7 @@ def test_sdk_new_key_blocked_and_old_completion_cannot_clear_current_guard(monke
     monkeypatch.setattr(
         _web_batch,
         "_verify",
-        lambda path: hashlib.sha256(path.read_bytes()).hexdigest(),
+        lambda path, seconds: hashlib.sha256(path.read_bytes()).hexdigest(),
     )
     for resume in (False, True, True):
         state = tick(Fake(), resume)
@@ -419,7 +419,7 @@ def test_crash_after_publication_before_project_release(monkeypatch):
     monkeypatch.setattr(
         _web_batch,
         "_verify",
-        lambda path: hashlib.sha256(path.read_bytes()).hexdigest(),
+        lambda path, seconds: hashlib.sha256(path.read_bytes()).hexdigest(),
     )
     tick(Fake())
     tick(Fake(), True)
@@ -453,3 +453,29 @@ def test_post_save_pause_does_not_imply_a_click(monkeypatch):
     assert error.value.charged == "no" and error.value.next_action == "wait"
     assert page.calls == ["prepare"]
     assert tick(page, True)["budget"]["estimated_committed"] == 30
+
+
+@pytest.mark.parametrize("inputs", [{"refs": [END, START]}, {"base_image": START, "refs": [END]}])
+def test_web_still_never_adopts_reference_as_output(inputs):
+    shot = dict(step_id="key", op="generate_image", model="3", aspect_ratio="9:16",
+                prompt="offline", **inputs)
+    page = Fake("duplicate")
+    result = tick(page, step=shot)
+    assert result["status"] == "uncertain"
+    assert result["budget"]["entries"][0]["model_key"] == "3"
+    assert tick(page, True, step=shot)["steps"][0]["media_ids"] == []
+    assert page.calls == ["prepare", "click"]
+
+
+def test_web_single_frame_output_checks_selected_length(monkeypatch):
+    from gflow import _web_batch
+
+    monkeypatch.setattr(_web_batch, "inspect_media", lambda p: dict(
+        kind="video", width=720, height=1280, duration_seconds=10))
+    shot = dict(STEP, duration=13)
+    del shot["end_frame"]
+    page = Fake()
+    tick(page, step=shot)
+    tick(page, True, step=shot)
+    assert tick(page, True, step=shot)["steps"][0]["phase"] == "invalid_artifact"
+    assert page.calls.count("click") == 1

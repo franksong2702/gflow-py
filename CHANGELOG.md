@@ -9,6 +9,58 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Allow local reconciliation of one verified storyboard shot after an interrupted activity check. Recovery never submits a shot.
+
+- Bundle the project-bound Chrome commands as `gflow web`, with `gflow-web`
+  as a compatibility entry point. Existing standalone users should migrate
+  their private binding using [the setup guide](docs/CHROME_EXTENSION.md).
+  Both commands share the same local checkpoints and budget reservations.
+
+- Chrome storyboard preview defaults to one shot per invocation. Migrate by
+  reading local `extension story-status` first and supplying independently
+  verified observations for prior shots. Stop on a missing receipt,
+  changed price, repeated original, account warning or uncertain submission.
+
+- Flow Quote 0.2.2 adds explicit whole-board approval, opt-in Google One activity comparison and offline MP4 assembly.
+
+- Remove the Chrome bridge’s 15-minute connection limit. Quotes still expire after five minutes and each generation still needs explicit approval.
+
+- Check visible gallery IDs and allow a separate video end-frame thumbnail URL only after exact local pixel comparison. Scene Check 0.2.1 can isolate the start/end pair.
+
+- Search the Flow picker by image name, scope selected thumbnails to the composer and verify refreshed gallery sources in order. Add a standalone three-scene check with no submission command.
+
+- Wait for Flow settings to close before reserving a Chrome shot. Recheck the visible summary and draft before dispatch. Composer Check 0.1.1 measures delayed closure without submitting.
+
+- Read rich prompts by paragraph and add a standalone, non-submitting Chrome composer diagnostic under `extension/diagnostic`.
+
+- Chrome extension 0.1.7 requires a single-use `--quote-id` from the same connection, checks ordered gallery IDs, watches for delayed risk warnings for five seconds and supports manual closure of interrupted pre-permit records. It adds an opt-in single shot with a checked page price, durable reservation and local status. Manual reconciliation is required. Disconnect before upgrading. Plain upgrade disables generation.
+
+- Verify portrait JPEG and PNG originals and preserve their detected format on download recovery.
+
+- Chrome extension 0.1.5 adds two-click original download requests for existing 2K image and 720p video editors. No new permissions or native commands. Reload the extension after upgrading.
+
+- Exercise three portrait shots in isolated Chrome with the extension controls. Recover a journaled click receipt or interrupted download without resubmitting.
+
+- Chrome quote extension 0.1.4 sends an explicit image or video type instead of relying on a null duration. Parameter, agent, draft and attachment failures now have separate diagnostics. Reload the extension after upgrading.
+
+- Chrome quote extension 0.1.3 adds `extension inspect` for the connected project's visible image names. It handles icon labels and transient previews and reports which verification step stopped. Reload the unpacked extension after upgrading.
+
+- Check the saved project against the connected tab locally with `extension doctor` before resuming. Human-readable pause messages distinguish local protection from live Google status.
+
+- The Chrome extension shows a compact amber Ⅱ badge while quotes are paused. Hover for the reason.
+
+- Chrome quote bridge 0.1.2 checks the local risk pause before each page action and cancels interrupted quotes without closing the project connection. Reload the unpacked extension after upgrading.
+
+- Chrome quote bridge 0.1.1 keeps local diagnostics available during a profile pause. The badge and doctor distinguish a blocked quote from a disconnected host. Reload the unpacked extension after upgrading.
+
+- Add an optional [unpacked Chrome extension](docs/CHROME_EXTENSION.md) for CLI `web-quote --extension`. It reads the connected project’s displayed estimate without launching a separate browser or submitting generation.
+
+- Experimental `gflow web-quote` reads the Chinese Flow composer’s displayed credit estimate for a portrait still or Omni frame clip. It never submits. Requires existing project images and a signed-in Chrome profile.
+- Offline web experiment now exercises Nano Banana 3 reference stills and portrait Omni start-only and start/end clips through local browser controls. No live routing change.
+
+- Batch image and video steps can pin an online preflight quote with `expected_quote`. File plans check pinned shots before new uploads and resolve relative upload paths from the manifest directory. Use absolute paths for older plans that relied on a different working directory.
+- A risk challenge returned by an image or video generation request now preserves the budget reservation and requires reconciliation before resubmission. Clearing the profile pause alone no longer reopens that shot.
+
 ## [0.11.2] - 2026-12-14
 
 ### Added

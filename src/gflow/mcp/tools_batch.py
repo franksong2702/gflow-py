@@ -112,7 +112,8 @@ def register(ctx: ToolContext) -> None:
         or video duration, resolution, start_frame and end_frame. Use media UUIDs or $step_id.
         Frame, extend and edit require video_media_id (UUID or earlier single video).
         Frame uses at in seconds without prompt. Extend and edit return one video. Omit count.
-        Run flow_preflight first. Optional max_credits sets an immutable cumulative estimate cap,
+        Run flow_preflight first. Set expected_quote on each generate_image or generate_video
+        step to its approved quote_id. Optional max_credits sets an immutable cumulative estimate cap,
         including retries and revisions. Per-call limits still apply. Estimates are not billing.
         """
         return await run(project_id, batch_key, steps, False, None, max_credits)

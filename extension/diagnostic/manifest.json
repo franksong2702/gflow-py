@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "gflow-py · Composer Check",
+  "description": "Check an empty Chinese Flow composer and clear the fixed test text. No generation or native bridge.",
+  "version": "0.1.1",
+  "permissions": ["activeTab", "scripting"],
+  "background": {"service_worker": "worker.js", "type": "module"},
+  "action": {"default_title": "Check empty Flow composer"}
+}

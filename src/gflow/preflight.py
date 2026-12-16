@@ -388,6 +388,20 @@ def _options(rep: StepReport, step: Mapping[str, Any], keys: Mapping[str, Collec
     return options
 
 
+def _check_approval(rep: StepReport, step: Any, online: bool) -> None:
+    if not isinstance(step, Mapping) or "expected_quote" not in step:
+        return
+    expected = step["expected_quote"]
+    if rep.op not in {"generate_image", "generate_video"} or not isinstance(expected, str) or not expected.strip():
+        rep.fail("Provide a quote ID for image or video generation.", field_name="expected_quote")
+    elif online and expected != rep.quote_id:
+        rep.fail("Quote changed or unavailable. Confirm a fresh quote before submitting.",
+                 field_name="expected_quote")
+        rep.errors[-1]["reason"] = "quote_changed"
+    elif not online:
+        rep.warnings.append("Offline validation cannot confirm expected_quote.")
+
+
 def preflight_steps(
     steps: Sequence[Any],
     *,
@@ -423,6 +437,7 @@ def preflight_steps(
         )
         conditional = service_tier is None and paygate_tier is None and models is None and not require_plan
         _assess(rep, step, models, service_tier, paid, conditional)
+        _check_approval(rep, step, models is not None or require_plan)
         if compare_models and rep.op in GENERATION_OPS:
             rep.options = _options(rep, step, keys, models, service_tier, paid, conditional)
         if rep.step_id:
