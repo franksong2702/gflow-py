@@ -258,7 +258,7 @@ def test_unverifiable_activity_blocks(fault):
             observe()
 
 
-@pytest.mark.parametrize("failure", ["none", "cost", "missing", "wrong-editor", "risk"])
+@pytest.mark.parametrize("failure", ["none", "cost", "missing", "wrong-editor", "risk", "recover"])
 def test_explicit_full_movie(plan, prepared, monkeypatch, failure):
     from gflow._story_produce import produce
     from gflow.exceptions import RiskChallengedError
@@ -299,6 +299,8 @@ def test_explicit_full_movie(plan, prepared, monkeypatch, failure):
             return receipt(msg,dict(state="baseline"))
         if action=="billing-end":
             receipts.append(len(clicks))
+            if failure == "recover" and len(clicks) == 3:
+                raise ValidationError("Activity refresh interrupted")
             return receipt(msg,dict(state="matched",second=clock[0]//1_000_000,
                                     debit=99 if failure=="cost" else PRICES[len(clicks)-1]))
         editor=str(UUID(int=200+len(clicks)))
@@ -320,7 +322,37 @@ def test_explicit_full_movie(plan, prepared, monkeypatch, failure):
     def run():
         return produce(PROFILE,plan,KEY,approval,sum(PRICES),target)
 
-    if failure!="none":
+    if failure == "recover":
+        from gflow._story_handoff import check_activity
+        with pytest.raises(GFlowError):
+            run()
+        with pytest.raises(GFlowError):
+            run()
+        snap = handoff(PROFILE, plan, KEY)
+        assert snap["state"] == "stop" and snap["recovery_shot"] == len(clicks) == 3
+        previous = load(plan).data["activity_hashes"]
+        stamp = clock[0] // 1_000_000
+        entry = dict(time=stamp, category="Google Flow", amount=-PRICES[2])
+        observation = {"from": stamp-1000, "until": stamp+1000, "before": 50, "after": 45, "entries": [entry]}
+        evidence = dict(schema="gflow.activity-recovery/1", shot=3, sha256=snap["shots"][2]["sha256"],
+                        observation=observation)
+        path = plan.parent / "recovery.json"
+        for bad in (dict(shot=2), dict(sha256="wrong"), dict(observation=dict(observation, after=42))):
+            path.write_text(json.dumps(dict(evidence, **bad)))
+            with pytest.raises(GFlowError):
+                check_activity(PROFILE, plan, KEY, path)
+        path.write_text(json.dumps(evidence))
+        PauseStore(PROFILE).record("risk")
+        with pytest.raises(GFlowError):
+            check_activity(PROFILE, plan, KEY, path)
+        PauseStore(PROFILE).clear("risk")
+        result = check_activity(PROFILE, plan, KEY, path)
+        assert result["recovered_shot"] == 3 and not result["submitted"]
+        assert handoff(PROFILE, plan, KEY)["shots"][2]["manual_debit"] is True
+        assert len(clicks) == 3 and load(plan).data["activity_hashes"][:2] == previous
+        with pytest.raises(GFlowError):
+            check_activity(PROFILE, plan, KEY, path)
+    elif failure!="none":
         with pytest.raises(GFlowError):
             run()
         if failure!="risk":
@@ -330,7 +362,7 @@ def test_explicit_full_movie(plan, prepared, monkeypatch, failure):
         return
     result=run()
     assert len(files)==len(clicks)==len(set(clicks))==6 and receipts==list(range(1,7))
-    assert result["submitted"] and result["submitted_count"] == 6
+    assert result["submitted"] and result["submitted_count"] == (3 if failure == "recover" else 6)
     assert result["matched_credits"]==33 and result["seconds"]==18
     assert result["sha256"]==story.file_hash(target)
     with pytest.raises(GFlowError):

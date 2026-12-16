@@ -53,3 +53,38 @@ def reconcile(data: Row, source: Path, count: int) -> tuple[int, ...]:
     except (ValueError, KeyError, OSError, TypeError, IndexError, RecursionError) as exc:
         raise ValidationError("Unreadable or incomplete credit evidence. Stop and reconcile.",
                               retriable=False, charged="maybe", next_action="reconcile") from exc
+
+
+def record_debit(identity: str, data: Row, i: int, evidence: Row, now: int) -> None:
+    """Append one settlement, preserving the original automatic receipt format."""
+    row = data["shots"][i]
+    second = evidence["second"]
+    _check(len(data["activity_hashes"]) == i and "debit_second" not in row)
+    _check(evidence["state"] == "matched" and evidence["debit"] == data["prices"][i] > 0)
+    _check(type(second) is int and second % 1000 == 0)
+    _check(row["dispatch_ms"] // 1000 <= second // 1000 <= now // 1000)
+    _check(not i or second > data["shots"][i-1]["debit_second"])
+    fingerprint = digest([identity, i, row["media"], row["hash"], evidence])
+    row["debit_second"] = second
+    data["activity_hashes"].append(fingerprint)
+
+
+def recover_debit(identity: str, data: Row, source: Path, count: int) -> int:
+    """Only the last verified shot may lack its receipt. Never replace earlier ones."""
+    _check(source.is_file() and source.stat().st_size <= 1024*1024)
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    _check(isinstance(payload, dict) and set(payload) == {"schema", "shot", "sha256", "observation"})
+    _check(payload["schema"] == "gflow.activity-recovery/1")
+    _check(type(payload["shot"]) is int and payload["shot"] == count and count > 0)
+    i = count - 1
+    row = data["shots"][i]
+    _check(payload["sha256"] == row["hash"])
+    observation = payload["observation"]
+    now = time.time_ns() // 1_000_000
+    earliest = data["shots"][i-1]["debit_second"] + 1 if i else 0
+    _validate_entry(observation, row, data["prices"][i], earliest, now)
+    entry = observation["entries"][0]
+    evidence: Row = dict(state="matched", debit=-entry["amount"], second=entry["time"])
+    record_debit(identity, data, i, evidence, now)
+    row["manual_debit"] = True
+    return evidence["debit"]

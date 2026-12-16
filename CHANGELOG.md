@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Allow local reconciliation of one verified storyboard shot after an interrupted activity check. Recovery never submits a shot.
+
 - Bundle the project-bound Chrome commands as `gflow web`, with `gflow-web`
   as a compatibility entry point. Existing standalone users should migrate
   their private binding using [the setup guide](docs/CHROME_EXTENSION.md).

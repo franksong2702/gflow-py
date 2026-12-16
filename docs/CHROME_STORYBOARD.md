@@ -131,3 +131,24 @@ in order. Each observation contains from and until (epoch milliseconds),
 before and after (integer balance), and entries (one object with time in epoch
 milliseconds, category Google Flow, and negative integer amount). Supply only
 observed data. If the timestamp or attribution is unclear, stop.
+
+### Recover one interrupted full-board activity check
+
+If a file was verified but its debit was not, generation stays stopped.
+Only a non-null `recovery_shot` from `gflow web story-status PLAN --key KEY`
+allows this local procedure. After independent human verification and approval,
+run `gflow web story-check PLAN --key KEY --activity FILE` with a private
+JSON object containing exactly these fields.
+
+- `schema` is `gflow.activity-recovery/1`.
+- `shot` is the one-based recovery shot number.
+- `sha256` is the verified original's hash from that shot.
+- `observation` is one observation in the format above. The entry time is
+  epoch milliseconds at whole-second precision. Use actual observed balances
+  and a window containing the dispatch and debit. Do not infer missing values.
+
+Stop if the amount, attribution or account state is unclear. This operation
+only records local evidence. Check status again for `manual_debit` on that
+shot. Reconfirm the selected activity tab and project before any separately
+authorized continuation with the same plan, key, approval, cap and output.
+Never retry a submission to repair billing.

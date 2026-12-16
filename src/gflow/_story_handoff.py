@@ -16,6 +16,8 @@ def _line(board: Board, i: int) -> Row:
     price = data["prices"][i] if "prices" in data else None
     line = dict(step=video["step"], seconds=video["duration"], frames=len(video["assets"]),
                 quoted=price, reserved=0, state="unstarted")
+    if row.get("manual_debit"):
+        line["manual_debit"] = True
     store = BatchStore(board.profile, board.project, digest([board.identity, i]), source="cli")
     record = store.load()
     if not record:
@@ -52,10 +54,14 @@ def _snapshot(board: Board, key: str) -> Row:
     if paused or pending or uncertain:
         state = "stop"
     matched = len(data.get("activity_hashes", []))
+    recoverable = None
     if data.get("final_output") and matched != len(verified):
+        if (state != "stop" and matched + 1 == len(verified)
+                and not any(data["shots"][len(verified):])):
+            recoverable = len(verified)
         state = "stop"
     return dict(schema="gflow.story/1", activity_matches=matched, state=state, submitted=False, retry=False, paused=paused,
-                project_pending=pending, shots=lines, cap=data.get("cap"), billing="observations_matched" if matched == len(lines) else "unknown",
+                recovery_shot=recoverable, project_pending=pending, shots=lines, cap=data.get("cap"), billing="observations_matched" if matched == len(lines) else "unknown",
                 quoted_total=sum(prices) if prices is not None else None,
                 reserved_total=sum(line["reserved"] for line in lines))
 
@@ -67,13 +73,13 @@ def handoff(profile: str, plan: Path, key: str) -> Row:
         with exclusive(board.path), exclusive(board.path.parent / "web-profile"):
             board.load()
             return _snapshot(board, key)
-    except (OSError, TypeError, KeyError, IndexError, ValueError, AttributeError) as exc:
+    except (OSError, TypeError, KeyError, IndexError, ValueError, AttributeError, RecursionError) as exc:
         raise ValidationError("Cannot verify storyboard. Stop and reconcile.") from exc
 
 
 def check_activity(profile: str, plan: Path, key: str, activity: Path) -> Row:
     """Record local evidence digests without ever advancing the board."""
-    from ._story_billing import reconcile
+    from ._story_billing import reconcile, recover_debit
 
     try:
         project, sources, videos = parse(plan)
@@ -81,6 +87,13 @@ def check_activity(profile: str, plan: Path, key: str, activity: Path) -> Row:
         with exclusive(board.path), exclusive(board.path.parent / "web-profile"):
             board.load()
             snap = _snapshot(board, key)
+            if board.data.get("final_output"):
+                count = board._completed_prefix()
+                require(snap["recovery_shot"] == count, "No single outstanding debit to verify.")
+                cost = recover_debit(board.identity, board.data, activity, count)
+                board.save()
+                return dict(submitted=False, retry=False, matched=count, recovered_shot=count,
+                            observed_debit=cost, status="observations_matched")
             require(snap["state"] in ("review_budget", "files_verified"), "Stop and inspect the board.")
             count = board._completed_prefix()
             require(count, "No verified files to match.")
@@ -88,5 +101,5 @@ def check_activity(profile: str, plan: Path, key: str, activity: Path) -> Row:
             board.save()
             return dict(submitted=False, retry=False, matched=count, observed_total=sum(costs),
                         status="observations_matched")
-    except (OSError, TypeError, KeyError, IndexError, ValueError, AttributeError) as exc:
+    except (OSError, TypeError, KeyError, IndexError, ValueError, AttributeError, RecursionError) as exc:
         raise ValidationError("Cannot verify local evidence. Stop.") from exc

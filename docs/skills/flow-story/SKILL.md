@@ -24,6 +24,12 @@ gflow web story-status "$PLAN" --key "$KEY"
 - `files_verified` 表示已核对各镜头文件哈希和本地记录。仍需核对内容、镜头顺序及账单。交付记录包含镜头编号、计划中的相对输出路径、秒数、SHA-256 与审核结论。
 - `submitted=false` 只描述本次查询。`billing=unknown` 表示没有完整的流水匹配证据。`observations_matched` 只表示记录一致。`quoted_total` 和 `reserved_total` 都不能当成实际扣点。禁止复制报价冒充实扣。
 
+## 整单中断后的人工核账
+
+仅当 `story-status` 返回明确的 `recovery_shot` 时，才允许在人工独立核实该镜流水并授权后执行本地 `gflow web story-check PLAN --key KEY --activity FILE`。文件使用 `gflow.activity-recovery/1`，包含从 1 开始的镜号 `shot`、该镜原件的 `sha256` 和单条 `observation`。具体格式见仓库 docs/CHROME_STORYBOARD.md。不得从报价反推流水。无法明确归属、金额冲突或存在验证提示时保持停止。
+
+补账不会生成。再次检查本地状态和 `manual_debit` 标记。续作需要明确授权，重新核对活动页、原项目和预算，沿用原计划、KEY 和输出位置。禁止自动重跑。
+
 ## 操作边界
 
 仅使用平台明确允许的方式。能登录、能读网页或能操作按钮不证明获准自动提交。未经确认只允许离线整理。遇到验证、限制、账户异常、断线、归属或扣点不明确时立刻停止，等待人工核对。不得绕过验证或尝试替代入口。不要外发项目地址、报价编号、提示词、素材或账号信息。

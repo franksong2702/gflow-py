@@ -329,6 +329,7 @@ class Board:
             validate_shot(self.task(i, cap))
         completed = self._completed_prefix()
         from ._story_billing import reconcile
+        require(not activity or not self.data.get("final_output"), "Use story-check for full-board billing recovery.")
         settled = reconcile(self.data, activity, completed) if activity else ()
         if 0 < completed < len(self.videos):
             require(len(settled) == completed, "Stop. Verify the previous charges before another shot.")

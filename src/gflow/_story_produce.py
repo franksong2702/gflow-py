@@ -12,6 +12,7 @@ from ._batch_lock import exclusive
 from ._extension_generation import uncertain, validate_shot
 from ._mcp_pause import check_profile
 from ._storyboard import Board, download_dir, parse, require
+from ._story_billing import record_debit
 from ._story_export import export_story
 from ._web_batch import check_new_batch
 from .exceptions import GFlowError
@@ -25,17 +26,11 @@ def _paid(board: Board, i: int) -> None:
     nonce = secrets.token_hex(16)
     require(board.control("billing-start", nonce=nonce)["state"] == "baseline")
     board.advance_checked(i)
-    row = board.data["shots"][i]
     try:
         check_profile(board.profile, render=True)
         evidence = board.control("billing-end", nonce=nonce)
         now = time.time_ns() // 1_000_000
-        second = evidence["second"]
-        require(evidence["state"] == "matched" and evidence["debit"] == board.data["prices"][i])
-        require(row["dispatch_ms"] // 1000 <= second // 1000 <= now // 1000)
-        require(not i or second > board.data["shots"][i-1]["debit_second"])
-        row["debit_second"] = second
-        board.data["activity_hashes"].append(digest([board.identity, i, row["media"], row["hash"], evidence]))
+        record_debit(board.identity, board.data, i, evidence, now)
         board.save()
     except GFlowError as exc:
         exc.details.update(shot=i+1, completed=i+1)
