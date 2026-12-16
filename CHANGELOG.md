@@ -9,6 +9,20 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-16
+
+### Upgrade notes
+
+- Use the bundled `gflow web` CLI and Flow Quote 0.2.3 together. Finish or
+  reconcile pending work before disconnecting. Reload the unpacked extension
+  after upgrading. Plain extension upgrades disable generation by default.
+- Keep existing storyboard keys on their original commands. For new projects,
+  see the [reviewed production guide](https://github.com/franksong2702/gflow-py/blob/v0.12.0/docs/PRODUCTION.md).
+  This preview was tested offline. Image originals and producer decisions
+  require independent verification. A quote alone never authorizes spending.
+
+### Production and recovery
+
 - Add opt-in `gflow web production` for versioned frame selection, shot review,
   cumulative budget approval, interrupted take recovery and local export.
   Existing storyboard checkpoints stay on their original commands.
@@ -27,6 +41,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   reading local `extension story-status` first and supplying independently
   verified observations for prior shots. Stop on a missing receipt,
   changed price, repeated original, account warning or uncertain submission.
+
+### Chrome workflow changes during development
 
 - Flow Quote 0.2.2 adds explicit whole-board approval, opt-in Google One activity comparison and offline MP4 assembly.
 
@@ -468,7 +484,8 @@ First tagged release. It covers everything merged since the initial `0.1.0` code
 - Split `cli/main.py`, `_proto.py` and `mcp/server.py` into feature modules with no
   behaviour change (#22, #23, #24).
 
-[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.11.2...HEAD
+[Unreleased]: https://github.com/franksong2702/gflow-py/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/franksong2702/gflow-py/compare/v0.11.2...v0.12.0
 [0.11.2]: https://github.com/franksong2702/gflow-py/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/franksong2702/gflow-py/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/franksong2702/gflow-py/compare/v0.10.0...v0.11.0
