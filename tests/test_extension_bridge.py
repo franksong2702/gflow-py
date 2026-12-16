@@ -689,8 +689,15 @@ def test_storyboard_six_shot_resume(home, monkeypatch):
         assert reviewed["prices"] == [18, 12, 9, 12, 9, 9]
         args += ["--confirm", reviewed["approval"], "--max-credits"]
         call(*args, "68", ok=False)
-        future = pool.submit(call, *args, "69", ok=False)
+        import time
+        settled = []
+        activity = home/"activity.json"
+        history = []
+        balance = 100
         for i in range(6):
+            if i:
+                call(*args, "69", ok=False)
+            future = pool.submit(call, *args, "69", *settled, ok=i != 4)
             quote()
             msg = job()
             assert msg["track"] and msg["prompt"].startswith(f"inert {i}\n[Shot ID: ")
@@ -705,7 +712,7 @@ def test_storyboard_six_shot_resume(home, monkeypatch):
                 send(p, dict(id=watch["id"], error="unverified"))
                 future.result(5)
                 call(*args, "70", ok=False)
-                future = pool.submit(call, *args, "69")
+                future = pool.submit(call, *args, "69", *settled)
                 watch = job()
                 assert watch["action"] == "watch" and watch["media"] == media
             send(p, dict(id=watch["id"], media=media, state="ready"))
@@ -714,7 +721,21 @@ def test_storyboard_six_shot_resume(home, monkeypatch):
             originals.append(i)
             (downloads / (media+".mp4")).write_text(media)
             send(p, dict(id=msg["id"], media=media, state="requested"))
-        assert future.result(5)["status"] == "completed"
+            result = future.result(5)
+            assert result["status"] == "verify_billing" and result["verified"] == i+1
+            assert result["estimated_committed"] == sum(reviewed["prices"][:i+1])
+            assert not select.select([p.stdout], [], [], 0)[0]
+            stamp = time.time_ns() // 1_000_000
+            cost = reviewed["prices"][i]
+            data = board.Board("demo", PROJECT, "six", *board.parse(plan)[1:])
+            data.load()
+            history.append({"from":data.data["shots"][i]["dispatch_ms"], "until":stamp,
+                            "before":balance, "after":balance-cost,
+                            "entries":[dict(time=stamp, category="Google Flow", amount=-cost)]})
+            balance -= cost
+            activity.write_text(json.dumps(dict(schema="gflow.activity/1", observations=history)))
+            settled = ["--activity", str(activity)]
+            assert call("extension", "story-check", str(plan), "--key", "six", *settled)["matched"] == i+1
     assert clicks == originals == list(range(6))
     assert call(*args, "69")["estimated_committed"] == 69
     assert [(home / f"{i}.mp4").read_text() for i in range(6)] == [str(UUID(int=100+i)) for i in range(6)]

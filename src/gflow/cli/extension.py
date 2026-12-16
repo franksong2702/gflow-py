@@ -16,7 +16,7 @@ from ..exceptions import GFlowError, ValidationError
 from ..paths import STORAGE_ENV, _atomic_write_json, get_active_profile, get_home_dir, load_context
 from ._common import CliState, _emit_json, _run, cli
 
-FILES = ("manifest.json", "worker.js", "quote.js", "original.js", "story.js", "editor.js")
+FILES = ("manifest.json", "worker.js", "activity.js", "quote.js", "original.js", "story.js", "editor.js")
 
 
 def _source() -> Path:
@@ -217,10 +217,12 @@ def shot_status(state: CliState, project: str, key: str) -> None:
 @click.option("--prepare", is_flag=True, help="Upload PNG inputs and collect web prices without submitting.")
 @click.option("--confirm", "approval", help="Approval digest from --prepare. Enables paid submission.")
 @click.option("--max-credits", "cap", type=click.IntRange(min=0))
+@click.option("--activity", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Independent activity observations for all previously verified shots.")
 @click.pass_obj
 def storyboard(state: CliState, plan: Path, key: str, prepare: bool, approval: str | None, cap: int | None,
-               tagged: bool, retry_files: bool) -> None:
-    """Validate locally by default. Use identical arguments to resume an approved plan."""
+               tagged: bool, retry_files: bool, activity: Path | None) -> None:
+    """Validate locally by default. Advance at most one approved shot."""
     from .._storyboard import execute
 
     async def run() -> dict:
@@ -229,7 +231,7 @@ def storyboard(state: CliState, plan: Path, key: str, prepare: bool, approval: s
             if state.storage or os.environ.get(STORAGE_ENV) or state.headed is False:
                 raise ValidationError("Use the registered Chrome profile.")
         return execute(get_active_profile(state.profile), plan, key, prepare=prepare, approval=approval, cap=cap,
-                       tagged=tagged, retry_files=retry_files)
+                       tagged=tagged, retry_files=retry_files, activity=activity)
     _emit_json(_run(run()))
 
 
@@ -258,4 +260,66 @@ def review_story(state: CliState, plan: Path, key: str, shot: int, click_id: str
                 return adopt(board, shot, click_id, media_id, original)
         except (OSError, TypeError, KeyError, ValueError) as exc:
             raise ValidationError("Check storyboard, original and checkpoint.") from exc
+    _emit_json(_run(run()))
+
+
+@extension.command("story-status")
+@click.argument("plan", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--key", required=True)
+@click.pass_obj
+def story_status(state: CliState, plan: Path, key: str) -> None:
+    """Read local reservations and verified outputs without connecting to Chrome."""
+    from .._story_handoff import handoff
+
+    async def run() -> dict:
+        return handoff(get_active_profile(state.profile), plan, key)
+    _emit_json(_run(run()))
+
+
+@extension.command("story-export")
+@click.argument("plan", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--key", required=True)
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), required=True)
+@click.pass_obj
+def story_export(state: CliState, plan: Path, key: str, output: Path) -> None:
+    """Assemble verified originals locally, retaining order and audio."""
+    from .._story_export import export_story
+
+    async def run() -> dict:
+        return export_story(get_active_profile(state.profile), plan, key, output)
+    _emit_json(_run(run()))
+
+
+@extension.command("story-check")
+@click.argument("plan", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--key", required=True)
+@click.option("--activity", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@click.pass_obj
+def story_check(state: CliState, plan: Path, key: str, activity: Path) -> None:
+    """Match local activity evidence. Never submit or contact Google."""
+    from .._story_handoff import check_activity
+
+    async def run() -> dict:
+        return check_activity(get_active_profile(state.profile), plan, key, activity)
+    _emit_json(_run(run()))
+
+
+@extension.command("story-produce")
+@click.argument("plan", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--key", required=True)
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), required=True)
+@click.option("--confirm", required=True, help="Approved storyboard digest. May spend credits.")
+@click.option("--max-credits", type=click.IntRange(min=1), required=True)
+@click.option("--approve-all", is_flag=True, required=True, help="Explicitly authorize the entire priced board.")
+@click.pass_obj
+def story_produce(state: CliState, plan: Path, key: str, output: Path, confirm: str,
+                  max_credits: int, approve_all: bool) -> None:
+    """Paid. Stop at the first unknown charge, receipt, file, price or account state."""
+    from .._story_produce import produce
+
+    async def run() -> dict:
+        state.check_write(render=True)
+        if not approve_all or state.storage or os.environ.get(STORAGE_ENV) or state.headed is False:
+            raise ValidationError("Use the approved Chrome profile and explicit board approval.")
+        return produce(get_active_profile(state.profile), plan, key, confirm, max_credits, output)
     _emit_json(_run(run()))

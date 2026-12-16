@@ -25,6 +25,10 @@ def envelope(task: Row, profile: str, project: str, token: str) -> Row:
         raise ValidationError("Wrong project or disabled extension.")
     action = task.get("action")
     message: Row = dict(id=token, project=project, op="story", action=action)
+    if action == "billing-check":
+        return message
+    if action in ("billing-start", "billing-end") and re.fullmatch("[a-f0-9]{32}", str(task.get("nonce"))):
+        return dict(message, nonce=task["nonce"])
     if action in ("references", "find", "editor-download"):
         return _editor_message(task, message)
     if action in ("upload", "lookup") and re.fullmatch("[a-f0-9]{64}", str(task.get("sha"))):
@@ -56,6 +60,10 @@ def transfer(conn: socket, size: int, message: Row, send) -> None:
 def receipt(message: Row, reply: Row) -> Row:
     action = message["action"]
     state, media = reply.get("state"), reply.get("media")
+    if action == "billing-check" and not reply.get("error") and state == "readable":
+        return dict(state="readable", submitted=False)
+    if action in ("billing-start", "billing-end"):
+        return _billing_receipt(action, reply)
     if not reply.get("error"):
         if action in ("references", "find", "editor-download"):
             return _editor_receipt(message, reply)
@@ -75,6 +83,10 @@ def _editor_message(task: Row, message: Row) -> Row:
     if message["action"] == "find":
         prompt = task.get("prompt")
         if isinstance(prompt, str) and re.search(r"\n\[Shot ID: [0-9a-f]{32}\]\Z", prompt):
+            if "media" in task:
+                if not _valid_id(task["media"]):
+                    raise ValidationError("Invalid verified media ID.")
+                return dict(message, prompt=prompt, media=task["media"])
             return dict(message, prompt=prompt)
     if message["action"] == "editor-download":
         title = task.get("title")
@@ -100,3 +112,14 @@ def _editor_receipt(message: Row, reply: Row) -> Row:
             if (editor, title) == (message["editor"], message["title"]):
                 return dict(state="requested")
     raise ValidationError("Unverified editor response.")
+
+def _billing_receipt(action: str, reply: Row) -> Row:
+    if not reply.get("error"):
+        if action == "billing-start" and reply.get("state") == "baseline":
+            return dict(state="baseline")
+        debit, second = reply.get("debit"), reply.get("second")
+        if (action == "billing-end" and reply.get("state") == "matched" and type(debit) is int
+                and 0 < debit < 2**53 and type(second) is int and second > 0 and second % 1000 == 0):
+            return dict(state="matched", debit=debit, second=second)
+    raise ValidationError("Cannot verify activity. Stop and reconcile.", retriable=False,
+                          charged="maybe", next_action="reconcile")

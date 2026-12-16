@@ -40,6 +40,8 @@ function composer(duration, price, options={}) {
     if(sel==="a,[role=link]") reads++;
     if(sel==='img[alt="素材图片"]' && duringAnimation-->0) return [...selected,...gallery];
     const controls = {
+      '[role="status"],[aria-live="assertive"]':options.notice?[el("",undefined,{innerText:options.notice})]:[],
+      'dialog[open],[role="dialog"]':options.dialog?[el("",undefined,{innerText:options.dialog})]:[],
       '[role="alert"],[role="alertdialog"]':options.alert?[el("",undefined,{innerText:options.alert})]:[],
       'button,[role="button"]':selected.length?[...buttons,clear]:buttons,
       '[role="radio"],input[type=radio]':radios,
@@ -73,13 +75,14 @@ for (const [duration,n,price] of [[null,2,0],[13,1,47],[10,2,33]]) {
   });
 }
 for (const options of [{duplicate:true},{draft:"writing"},{alert:"RISK_CHALLENGED"},
-  {alert:"错误"},{unstable:true},{seconds:6},{model:"other"}]) {
+  {alert:"错误"},{notice:"积分不足"},{notice:"Too many requests"},{dialog:"验证您的身份"},
+  {dialog:"Sign in again"},{notice:"账号异常"},{unstable:true},{seconds:6},{model:"other"}]) {
   test("stop on "+Object.keys(options)[0]+JSON.stringify(options),async()=>{
     const page=composer(8,17,options);
     const reply=await page.run(1);
     assert.equal(reply.error,options.alert==="RISK_CHALLENGED"?"risk":options.seconds?"slider":"unverified");
     assert(!page.clicks.includes("开始生成") && !page.clicks.includes("清除提示"));
-    if(options.draft || options.alert) assert.equal(page.clicks.length,0);
+    if(options.draft || options.alert || options.notice || options.dialog) assert.equal(page.clicks.length,0);
   });
 }
 
@@ -317,3 +320,25 @@ test("PNG chunks only enter the opted-in active document for their own upload",a
     }else assert.equal(runs.length,0,mode);
   }
 });
+
+for (const [file, fn] of [["story","story"],["editor","editorTrip"],["original","original"]]) {
+  test(file+" stops on visible account notices before sending any action", async()=>{
+    const source=(await load(file)).replace("export ","");
+    const expectedURL=origin+pathname+(file==="original"?"/edit/"+project:"");
+    for (const notice of ["账号异常","Verify your identity","Too many requests","异常活动"]) {
+      let observed=false;
+      const document={visibilityState:"visible",querySelectorAll(sel){
+        if (!sel.includes('role="status"')) return [];
+        observed=true;
+        return [{innerText:notice,getClientRects:()=>[1]}];
+      }};
+      const input=file==="original"?"expectedURL":"{expectedURL,project,action:'watch'}";
+      const reply=await vm.runInNewContext(source+"\n"+fn+"("+input+")",{
+        expectedURL, project, document, location:{origin,href:expectedURL,pathname},
+        getComputedStyle:()=>({visibility:"visible"})
+      });
+      assert(observed);
+      assert.equal(reply.error,notice==="异常活动"?"risk":"unverified");
+    }
+  });
+}

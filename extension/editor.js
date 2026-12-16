@@ -1,6 +1,6 @@
 // Shared by the production worker and the existing-originals-only acceptance build.
 // Stay in the same SPA document. Never edit, submit or request an upscale.
-export async function editorTrip({expectedURL, title, editor, expectedDigest, prompt, download=false, id, names}) {
+export async function editorTrip({expectedURL, title, editor, expectedDigest, prompt, download=false, id, names, baseline}) {
   let stage="project", attempted=false;
   const stop=()=>{throw Error("unverified");};
   const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility==="visible";
@@ -18,6 +18,9 @@ export async function editorTrip({expectedURL, title, editor, expectedDigest, pr
   function guard(){
     if(!/^https:\/\/flow\.google\.com\/(?:u\/\d+\/)?project\/[a-f0-9-]{36}$/.test(expectedURL) ||
        (!project()&&!current()) || document.visibilityState!=="visible")stop();
+    const notices = all('[role="status"],[aria-live="assertive"]');
+    if(notices.some(e=>/异常活动|unusual activity|RISK_CHALLENGED/i.test(e.innerText))) throw Error("risk");
+    if(notices.some(e=>/验证|登录已过期|重新登录|账号异常|请求过多|积分不足|达到.{0,8}限制|verify|sign in again|session expired|too many requests|quota exceeded|insufficient credits|account (?:restricted|suspended)/i.test(e.innerText))) stop();
     const warnings=all('[role=alert],[role=alertdialog],dialog[open],[role=dialog]');
     if(warnings.some(e=>/异常活动|unusual activity|RISK_CHALLENGED/i.test(e.innerText)))throw Error("risk");
     if(warnings.length)stop();
@@ -151,6 +154,13 @@ export async function editorTrip({expectedURL, title, editor, expectedDigest, pr
     const snapshot=()=>videos().map(label).sort();
     const candidates=snapshot();
     if(new Set(candidates).size!==candidates.length)stop();
+    if(baseline){
+      const fresh=candidates.filter(n=>!baseline.includes(n));
+      if(fresh.length!==1)stop();
+      const match=await visit(fresh[0]);
+      if(!match || JSON.stringify(snapshot())!==JSON.stringify(candidates))stop();
+      return match;
+    }
     let found=null;
     for(const n of candidates){
       const result=await visit(n);

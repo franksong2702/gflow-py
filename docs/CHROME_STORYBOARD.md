@@ -1,4 +1,4 @@
-# Chrome storyboard preview · extension 0.2.0
+# Chrome storyboard preview · unreleased agent handoff
 
 Offline development build. The extension and the native host must match. The
 existing CLI batch and MCP tools still use their own execution paths. Never
@@ -8,6 +8,10 @@ Use one active, empty Chinese Flow project tab with Omni 1.2 Flash selected.
 The opt-in generation launcher also allows trusted local processes to send PNGs
 and request original downloads. Chrome permissions are unchanged. Only use this
 mode on a trusted computer. Leave it disabled for normal inspection.
+
+Read the [portable handoff skill](skills/flow-story/SKILL.md) first. Use only
+where platform authorization has been established. Local access is not proof
+of platform permission. Stop on account issues or any uncertain action.
 
 ## Plan and approvals
 
@@ -41,8 +45,10 @@ ordered frames, prompts, durations, destinations and prices are fixed per key.
 3. Review prices, tracking mode and total. After separate approval to spend,
    use the same base command with `--confirm APPROVAL --max-credits CAP`
    instead of preparation flags. Each shot requires an unchanged fresh
-   browser price and ordered gallery IDs. The CLI waits for the current shot
-   before advancing. Use the identical command to resume. The budget is fixed.
+   browser price and ordered gallery IDs. The CLI advances at most one shot per invocation.
+   Stop at `verify_billing`. Before authorizing the next shot, supply a local
+   `--activity FILE` with independent observations in chronological order. The CLI checks the amounts against the
+   frozen quote. It cannot authenticate billing evidence. The cap stays fixed.
    A displayed price is an estimate, not a receipt of the actual charge.
 
 ## Recovery and evidence
@@ -58,8 +64,7 @@ and a new MP4 containing the exact media UUID in its filename in ~/Downloads
 (or GFLOW_CHROME_DOWNLOADS). Install FFmpeg and ffprobe before execution.
 The CLI verifies portrait 720 by 1280, duration and SHA-256 before publishing
 without overwrite. Keep original downloads for recovery. To retry an interrupted
-file transfer, add `--retry-files` to preparation or approved resume. Approved
-resume can continue to subsequent paid shots. It never resubmits a reserved shot.
+file transfer, add `--retry-files` to preparation or approved resume. File recovery cannot start a fresh generation.
 
 If the browser omits IDs or uses a different filename, review the project,
 shot and original manually. For an existing attempt only, use
@@ -105,7 +110,24 @@ The badge counts browser requests. Verify each new download separately with
 verify.py against previously approved originals before treating it as a match.
 
 The user supplying gallery_id must check the image contents. The visible
-filename and UUID do not prove byte equality with a local file. Tagged recovery
-checks every visible eligible card, and stops on duplicate matches, changing
-gallery contents, a missing match, or an expired bridge request. Cards hidden
-by filters or virtualization are outside this evidence.
+filename and UUID do not prove byte equality with a local file. A missing
+receipt blocks automatic gallery search even when the prompt was tagged.
+
+
+## 0.2.2 candidate
+
+Only `story-produce` with `--approve-all`, a tagged plan, the approval digest,
+a new MP4 destination and the exact total can advance the entire plan.
+Select the original project's Google One activity tab with the toolbar action,
+then return to the project. The tab must show the Chinese first page. The
+extension reads the baseline and refreshes once after each verified file.
+Balances stay in the worker session. A single matching debit, unchanged
+history and matching balance delta are required. Never infer a receipt from
+a balance change. See the portable skill for operation and recovery.
+
+For manual inspection, `story-check` can compare independent local observations
+without submitting. Supply JSON with schema `gflow.activity/1` and observations
+in order. Each observation contains from and until (epoch milliseconds),
+before and after (integer balance), and entries (one object with time in epoch
+milliseconds, category Google Flow, and negative integer amount). Supply only
+observed data. If the timestamp or attribution is unclear, stop.

@@ -1,3 +1,4 @@
+import { readActivity, delta } from "./activity.js";
 import { editorTrip } from "./editor.js";
 import { story } from "./story.js";
 import { original } from "./original.js";
@@ -40,6 +41,7 @@ function stop(current, reason) {
 
 chrome.tabs.onRemoved.addListener(id => {
   forgetOriginal(id);
+  if (session?.activity?.id===id) session.activity=undefined;
   if (session?.id === id) stop(session);
 });
 function allowedURL(current,url) {
@@ -47,6 +49,7 @@ function allowedURL(current,url) {
     url.startsWith(current.url+"/edit/") && /^[a-f0-9-]{36}$/.test(url.slice(current.url.length+6)));
 }
 chrome.tabs.onUpdated.addListener((id, change) => {
+  if(session?.activity?.id===id && change.url && change.url!==session.activity.url)session.activity=undefined;
   if (change.status === "loading" || change.url) forgetOriginal(id);
   if(session?.id===id && ((change.url && !allowedURL(session,change.url)) ||
       (change.status==="loading" && !session.trip))) stop(session);
@@ -140,13 +143,26 @@ async function handle(current, msg) {
     const tab = await chrome.tabs.get(current.id);
     if (current.busy!==msg.id) return;
     if (!tab.active || tab.url !== current.url || session !== current) throw Error();
+    if(msg.op==="story" && ["billing-check","billing-start","billing-end"].includes(msg.action)){
+      const result=await activityRead(current,msg);
+      if(session===current && (current.busy===msg.id || result.error==="risk"))
+        current.port.postMessage({id:msg.id,...result});
+      return;
+    }
+    const tracking = msg.op==="story" && msg.action==="find" && msg.media;
+    if(tracking && (!current.receipt || current.receipt.media!==msg.media))throw Error();
     const [response] = await chrome.scripting.executeScript({
       target: {tabId: current.id, documentIds: [current.documentId]},
-      func: current.trip?editorTrip:msg.op==="story"?story:quote, args: [{...msg, ...(msg.op==="story" && png?.id===msg.id ? {chunks:png.chunks}:{}), expectedURL:current.url}]
+      func: current.trip?editorTrip:msg.op==="story"?story:quote, args: [{...msg, collectBaseline:current.render, ...(tracking?{baseline:current.receipt.baseline}:{}), ...(msg.op==="story" && png?.id===msg.id ? {chunks:png.chunks}:{}), expectedURL:current.url}]
     });
     if (session !== current || response.documentId !== current.documentId) return;
     if(current.trip && (await chrome.tabs.get(current.id)).url!==current.url && response.result?.error!=="risk")
       return stop(current,"项目地址已变化，检查页面后重新连接");
+    if(current.render && current.busy===msg.id && response.result?.baseline){
+      const {media,baseline}=response.result;
+      current.receipt={media,baseline};
+      delete response.result.baseline;
+    }
     if (current.busy===msg.id || response.result?.error==="risk") {
       current.port.postMessage({id:msg.id, ...response.result});
     }
@@ -160,6 +176,16 @@ async function handle(current, msg) {
 
 chrome.action.onClicked.addListener(async tab => {
   if (reading) return;
+  if(session && /^https:\/\/one\.google\.com\/(?:u\/\d+\/)?ai\/activity\/?(?:\?[^#]*)?$/.test(tab.url||"")){
+    if(session.busy || session.paused || !session.enabled || session.activity?.before)return;
+    const slot=address=>address.match(/^https:\/\/[^/]+\/u\/(\d+)\//)?.[1];
+    if(!slot(session.url) || slot(session.url)!==slot(tab.url)){
+      session.activity=undefined;
+      return badge("!", "请从当前项目打开原账号的点数记录");
+    }
+    session.activity={id:tab.id,url:tab.url};
+    return badge("G","已连接 · 已选定只读点数页");
+  }
   if (session) return stop(session);
   if (selection && selection.tabId!==tab.id) forgetOriginal(selection.tabId);
   if (/^https:\/\/flow\.google\.com\/(?:u\/\d+\/)?project\/[a-f0-9-]{36}\/edit\/[a-f0-9-]{36}$/.test(tab.url||"")) return existing(tab);
@@ -236,5 +262,52 @@ async function existing(tab) {
     badge("!", "无法核实原件，请检查页面和下载记录，未自动重试");
   } finally {
     reading=false;
+  }
+}
+
+// The selected activity tab stays bound to this connection only.
+async function activityRead(current, msg) {
+  const pair=current.activity;
+  const check=async()=>{
+    if(!pair || current.activity!==pair || session!==current || current.paused || current.busy!==msg.id)
+      throw Error("disconnected");
+    const tab=await chrome.tabs.get(pair.id);
+    if(tab.url!==pair.url || tab.pendingUrl || tab.status!=="complete")throw Error("changed");
+    const [doc]=await chrome.scripting.executeScript({target:{tabId:pair.id},func:readActivity,args:[pair.url]});
+    if(doc?.result?.error==="risk")throw Error("risk");
+    if(!doc?.documentId || !doc.result?.entries || current.activity!==pair || session!==current ||
+       current.paused || current.busy!==msg.id)throw Error("unverified");
+    return doc;
+  };
+  try {
+    const prev=await check();
+    if(msg.action==="billing-check")return {state:"readable"};
+    if(msg.action==="billing-start"){
+      if(pair.before) throw Error("unresolved");
+      pair.before=prev.result;
+      pair.nonce=msg.nonce;
+      return {state:"baseline"};
+    }
+    if(!pair.before || pair.nonce!==msg.nonce)throw Error("missing");
+    // One explicit refresh after a verified result. Never poll or retry the page.
+    await new Promise((resolve,reject)=>{
+      const done=ok=>{clearTimeout(timer);chrome.tabs.onUpdated.removeListener(listener);ok?resolve():reject(Error("timeout"));};
+      const listener=(id,change)=>{
+        if(id!==pair.id)return;
+        if(change.url && change.url!==pair.url)done(false);
+        else if(change.status==="complete")done(true);
+      };
+      const timer=setTimeout(()=>done(false),12000);
+      chrome.tabs.onUpdated.addListener(listener);
+      chrome.tabs.reload(pair.id).catch(()=>done(false));
+    });
+    const next=await check();
+    if(next.documentId===prev.documentId)throw Error("stale");
+    const result=delta(pair.before,next.result);
+    delete pair.before;
+    return {state:"matched",...result};
+  }catch(e){
+    current.activity=undefined;
+    return {error:e.message==="risk"?"risk":"unverified"};
   }
 }

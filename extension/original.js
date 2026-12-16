@@ -10,6 +10,9 @@ export async function original(url, approved) {
   function identify() {
     if (location.href!==url || document.visibilityState!=="visible" ||
         !/^https:\/\/flow\.google\.com\/(?:u\/\d+\/)?project\/[a-f0-9-]{36}\/edit\/[a-f0-9-]{36}$/.test(url)) stop();
+    const notices = all('[role="status"],[aria-live="assertive"]');
+    if(notices.some(e=>/异常活动|unusual activity|RISK_CHALLENGED/i.test(e.innerText))) throw Error("risk");
+    if(notices.some(e=>/验证|登录已过期|重新登录|账号异常|请求过多|积分不足|达到.{0,8}限制|verify|sign in again|session expired|too many requests|quota exceeded|insufficient credits|account (?:restricted|suspended)/i.test(e.innerText))) stop();
     const warnings=all('[role=alert],[role=alertdialog],dialog[open],[role=dialog]');
     if (warnings.some(e=>/异常活动|unusual activity|RISK_CHALLENGED/i.test(e.innerText))) throw Error("risk");
     if (warnings.length) stop();

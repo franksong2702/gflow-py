@@ -71,6 +71,6 @@ jobs:
         if: matrix.python == '3.12'
         env:
           GFLOW_TEST_EXTENSION_DOM: "1"
-        run: uv run --python ${{ matrix.python }} pytest -q tests/test_extension_page.py
+        run: uv run --python ${{ matrix.python }} pytest -q tests/test_extension_page.py tests/test_editor_trip.py
       - name: Pytest
         run: uv run --python ${{ matrix.python }} pytest -q -rs

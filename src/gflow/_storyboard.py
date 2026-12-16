@@ -17,7 +17,7 @@ from ._batch_lock import exclusive
 from ._extension_generation import Shot, uncertain, validate_shot
 from ._mcp_pause import check_profile
 from ._story_bridge import MAX_PNG, png_digest
-from ._web_batch import _finish, _owner, _valid_id, _verify
+from ._web_batch import _finish, _owner, _valid_id, _verify, check_new_batch
 from .exceptions import GFlowError, ValidationError
 from .paths import _atomic_write_json
 
@@ -175,6 +175,8 @@ class Board:
         ids = [self.data["uploads"][h] for h in v["hashes"]]
         q = bridge.request(self.profile, self.project, v["assets"], v["duration"], story_ids=ids)
         require(q.get("quote_id"), "Missing stable gallery IDs.")
+        price = q.get("estimated_credits")
+        require(type(price) is int and 0 <= price < 2**53, "Invalid web price.")
         return q
 
     def prepare(self, tagged: bool = False) -> Row:
@@ -184,6 +186,7 @@ class Board:
         require(bool(self.data["tags"]) == tagged, "Cannot change tracking mode. Check --tag-prompts.")
         for i in range(len(self.videos)):
             require(len(self.prompt(i).encode()) <= 4096, "Prompt with tracking ID exceeds 4096 bytes.")
+        check_new_batch(BatchStore(self.profile, self.project, self.identity))
         self.upload()
         if "prices" not in self.data:
             self.data["prices"] = [self.quote(v)["estimated_credits"] for v in self.videos]
@@ -213,14 +216,20 @@ class Board:
         if shot.store.load():
             shot.status(True)
             return
+        require(not self.retry_files, "File recovery cannot start a new generation.")
         require(not row, "Submission checkpoint missing. Inspect the shot before continuing.")
         quote = self.quote(self.videos[index])
         require(quote["estimated_credits"] == task["credits"], "Web price changed. No click authorized.")
-        # Shot.reserve durably records the attempt before issuing the permit.
-        # No second pre-permit checkpoint: a crash here can safely use the same key.
-        bridge.generate(self.profile, quote_id=quote["quote_id"], **task)
-        row["intent"] = True
+        # A lost native reply can precede any observable host checkpoint.
+        row.update(intent=True, dispatch_ms=time.time_ns() // 1_000_000)
         self.save()
+        try:
+            bridge.generate(self.profile, quote_id=quote["quote_id"], **task)
+        except ValidationError as error:
+            if error.charged == "no" and not shot.store.load():
+                row.clear()
+                self.save()
+            raise
 
     def wait(self, media: str) -> None:
         for _ in range(120):
@@ -228,6 +237,20 @@ class Board:
                 return
             time.sleep(5)
         raise ValidationError("Result still pending. Resume this board.")
+
+    def _find_editor(self, index: int, media: str) -> None:
+        for _ in range(90):
+            reply = self.control("find", prompt=self.prompt(index), media=media)
+            if reply["state"] == "pending":
+                time.sleep(8)
+                continue
+            require(reply["state"] == "found" and reply.get("media") in (None, media),
+                    "Result does not match the submitted shot.")
+            require(reply["editor"] not in [r.get("editor") for r in self.data["shots"][:index]])
+            self.data["shots"][index].update(title=reply["title"], editor=reply["editor"])
+            self.save()
+            return
+        raise uncertain()
 
     def download(self, index: int, media: str) -> None:
         row, v = self.data["shots"][index], self.videos[index]
@@ -247,36 +270,11 @@ class Board:
         src = original(media, row["since"], row.get("title", ""))
         checksum = file_hash(src)
         require(row.get("hash", checksum) == checksum)
+        require(checksum not in [r.get("hash") for r in self.data["shots"][:index]], "Duplicate original.")
         _verify(src, v["duration"])
         row["hash"] = checksum
         self.save()
         publish(src, target, v["duration"], checksum)
-
-    def locate(self, index: int, record: Row, shot: Shot) -> None:
-        row = record["steps"][0]
-        if not (shot.tagged and row.get("click_reported") and row["phase"] == "reconcile"):
-            return
-        require(_owner(shot.store) == [shot.store.identity, row["click_id"]])
-        for _ in range(60):
-            result = self.control("find", prompt=self.prompt(index))
-            if result["state"] == "not-found":
-                raise ValidationError("No unique tagged result in the visible gallery. Inspect this shot.",
-                                      details={"click_id": row["click_id"]}, charged="maybe", next_action="reconcile")
-            if result["state"] == "pending":
-                time.sleep(10)
-                continue
-            state = self.data["shots"][index]
-            require(result["editor"] not in [r.get("editor") for r in self.data["shots"][:index]])
-            state.update(editor=result["editor"], title=result["title"])
-            self.save()
-            media = result.get("media") or ""
-            if not _valid_id(media) or media in self.data["uploads"].values():
-                error = uncertain()
-                error.details.update(editor_id=state["editor"], click_id=row["click_id"])
-                raise error
-            row.update(status="running", phase="awaiting_result", media_ids=[media])
-            shot.store.save(record)
-            return
 
     def advance(self, index: int) -> None:
         task = self.task(index)
@@ -287,16 +285,19 @@ class Board:
             record = store.load()
             if not record or record.get("cancelled"):
                 raise uncertain()
-            self.locate(index, record, shot)
+            # Never start further browser work to guess a missing receipt.
             row = record["steps"][0]
             if row["phase"] not in ("awaiting_result", "verified") or len(row["media_ids"]) != 1:
                 error = uncertain()
                 error.details.update(click_id=row["click_id"], candidate=row.get("candidate"))
                 raise error
             media = row["media_ids"][0]
+            require(media not in self.data["uploads"].values(), "Input cannot be a result.")
             require(media not in [r.get("media") for r in self.data["shots"][:index]], "Reused result ID.")
             if row["phase"] != "verified":
                 require(_owner(store) == [store.identity, row["click_id"]], "Missing shot guard.")
+            if self.data.get("final_output") and not self.data["shots"][index].get("editor"):
+                self._find_editor(index, media)
             self.download(index, media)
             row.update(status="completed", phase="verified")
             store.save(record)
@@ -317,7 +318,7 @@ class Board:
                 err.next_action = "reconcile"
             raise err from None
 
-    def run(self, approval: str, cap: int) -> Row:
+    def run(self, approval: str, cap: int, activity: Path | None = None) -> Row:
         require("prices" in self.data, "Prepare and approve this storyboard first.")
         summary = self.summary()
         require(approval == summary["approval"] and summary["total"] <= cap == self.data.get("cap", cap),
@@ -326,16 +327,42 @@ class Board:
         require(download_dir().is_dir(), "Check the Chrome Downloads directory.")
         for i in range(len(self.videos)):
             validate_shot(self.task(i, cap))
+        completed = self._completed_prefix()
+        from ._story_billing import reconcile
+        settled = reconcile(self.data, activity, completed) if activity else ()
+        if 0 < completed < len(self.videos):
+            require(len(settled) == completed, "Stop. Verify the previous charges before another shot.")
         self.data["cap"] = cap
         self.save()
-        for i in range(len(self.videos)):
-            self.advance_checked(i)
-        return dict(status="completed", shots=len(self.videos), estimated_committed=summary["total"])
+        if completed < len(self.videos):
+            self.advance_checked(completed)
+            completed += 1
+        return dict(status="verify_billing" if len(settled) < completed else "files_verified",
+                    verified=completed, shots=len(self.videos), retriable=False,
+                    estimated_committed=sum(summary["prices"][:completed]))
+
+    def _completed_prefix(self) -> int:
+        media, hashes = set(), set()
+        for i, row in enumerate(self.data["shots"]):
+            if not row.get("media"):
+                require(not any(self.data["shots"][i+1:]), "Non-contiguous checkpoints.")
+                return i
+            require(row["media"] not in self.data["uploads"].values())
+            require(row["media"] not in media and row["hash"] not in hashes, "Duplicate result.")
+            require(Path(self.videos[i]["output"]).is_file(), "Restore the verified original before continuing.")
+            shot = Shot(self.profile, self.task(i))
+            require(shot.status(True)["phase"] == "verified")
+            record = shot.store.load()
+            require(record and record["steps"][0]["media_ids"] == [row["media"]])
+            media.add(row["media"])
+            hashes.add(row["hash"])
+        return len(media)
 
 
 def execute(profile: str, plan: Path, key: str, *, prepare: bool, approval: str | None, cap: int | None,
-            tagged: bool = False, retry_files: bool = False) -> Row:
+            tagged: bool = False, retry_files: bool = False, activity: Path | None = None) -> Row:
     try:
+        require(not activity or approval is not None)
         require(not tagged or prepare, "Use --tag-prompts only with --prepare.")
         require(not retry_files or prepare or approval is not None, "Specify prepare or resume.")
         project, sources, videos = parse(plan)
@@ -349,7 +376,7 @@ def execute(profile: str, plan: Path, key: str, *, prepare: bool, approval: str 
         with exclusive(board.path):
             board.load()
             board.retry_files = retry_files
-            return board.prepare(tagged) if prepare else board.run(str(approval), int(cap or 0))
+            return board.prepare(tagged) if prepare else board.run(str(approval), int(cap or 0), activity)
     except (OSError, TypeError, KeyError, ValueError, AttributeError) as exc:
         raise ValidationError("Cannot verify plan, checkpoint or local file. Inspect before continuing.") from exc
 
@@ -370,6 +397,7 @@ def adopt(board: Board, number: int, click: str, media: str, source: Path) -> Ro
             raise uncertain()
         row = record["steps"][0]
         require(row["click_id"] == click and row["phase"] in ("reconcile", "closed_by_operator", "awaiting_result"))
+        require(row.get("candidate", media) == media, "Conflicting candidate. Stop and reconcile.")
         require(not row["media_ids"] or row["media_ids"] == [media], "Different receipt already recorded.")
         owner = _owner(store)
         require(owner == (None if row["phase"] == "closed_by_operator" else [store.identity, click]))

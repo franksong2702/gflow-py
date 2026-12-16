@@ -9,6 +9,13 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Chrome storyboard preview defaults to one shot per invocation. Migrate by
+  reading local `extension story-status` first and supplying independently
+  verified observations for prior shots. Stop on a missing receipt,
+  changed price, repeated original, account warning or uncertain submission.
+
+- Flow Quote 0.2.2 adds explicit whole-board approval, opt-in Google One activity comparison and offline MP4 assembly.
+
 - Remove the Chrome bridge’s 15-minute connection limit. Quotes still expire after five minutes and each generation still needs explicit approval.
 
 - Check visible gallery IDs and allow a separate video end-frame thumbnail URL only after exact local pixel comparison. Scene Check 0.2.1 can isolate the start/end pair.

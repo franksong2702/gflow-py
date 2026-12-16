@@ -1,5 +1,5 @@
 // Chrome serializes this function. Keep every operation packaged and self-contained.
-export async function quote({op="quote", project, assets, kind, duration, expectedURL, id, prompt, credits:approved, expectedIds, track=false}, fixture) {
+export async function quote({op="quote", project, assets, kind, duration, expectedURL, id, prompt, credits:approved, expectedIds, track=false,collectBaseline=false}, fixture) {
   let stage = "project", clicked = false, stoppedBeforeClick = false;
   const stop = () => { throw Error("unverified"); };
   const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
@@ -25,8 +25,10 @@ export async function quote({op="quote", project, assets, kind, duration, expect
   function checkWarnings() {
     const alerts=all('[role="alert"],[role="alertdialog"]');
     const dialogs=all('dialog[open],[role="dialog"]');
-    if([...alerts,...dialogs].some(el=>/RISK_CHALLENGED|unusual activity|异常活动/i.test(text(el))))
+    const notices = all('[role="status"],[aria-live="assertive"]');
+    if([...alerts,...dialogs,...notices].some(el=>/RISK_CHALLENGED|unusual activity|异常活动/i.test(text(el))))
       throw Error("risk");
+    if([...notices,...dialogs].some(el=>/验证|登录已过期|重新登录|账号异常|请求过多|积分不足|达到.{0,8}限制|verify|sign in again|session expired|too many requests|quota exceeded|insufficient credits|account (?:restricted|suspended)/i.test(text(el)))) stop();
     if(alerts.length || ((stage==="ready" || stage==="watch") && dialogs.length)) stop();
   }
   function guard() {
@@ -335,6 +337,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       await until(ready);
       const submit=ready();
       // BEGIN paid dispatch
+      const baseline=track && collectBaseline ? all('[role=group]')
+        .filter(e=>e.querySelector('button[aria-label="重复使用提示"]')).map(label) : null;
       const previous=new Set();
       const matches=new Set();
       function observeReceipt(baseline=false) {
@@ -383,7 +387,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
         observer.disconnect();
         clearTimeout(timer);
       }
-      return matches.size===1 ? {clicked:true,media:[...matches][0]} : {clicked:true};
+      return matches.size===1 ? {clicked:true,media:[...matches][0],...(baseline?{baseline}:{})} : {clicked:true};
       // END paid dispatch
     }
     // Only the isolated driver can supply a function-valued fixture.
