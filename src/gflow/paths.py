@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -140,13 +142,31 @@ def list_profiles() -> list[str]:
     )
 
 
-def _atomic_write_json(path: Path, payload: Any, *, mode: int = 0o600) -> None:
+def _atomic_write_json(path: Path, payload: Any, *, mode: int = 0o600, durable: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
     raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".tmp.")
     try:
-        os.write(fd, raw)
+        try:
+            if mode != 0o600:
+                os.chmod(tmp, mode)
+            if os.write(fd, raw) != len(raw):
+                raise OSError("Incomplete JSON checkpoint write.")
+            if durable:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+        if durable and os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            except OSError as exc:
+                # Some filesystems do not implement directory sync. File sync
+                # above is mandatory, and genuine storage failures propagate.
+                if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                    raise
+            finally:
+                os.close(directory)
     finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        Path(tmp).unlink(missing_ok=True)

@@ -142,6 +142,7 @@ class BatchStore:
             raise ValidationError("Provide an explicit project_id and nonempty batch_key.")
         self.profile = profile
         self.source = source
+        self.project_id = project_id
         self.identity = digest([profile, project_id, batch_key])
         self.path = get_profile_dir(profile, create=False) / "batches" / (self.identity + ".json")
 
@@ -170,7 +171,8 @@ class BatchStore:
         }
 
     def save(self, record: Row, *, start: bool = False, resolution: bool = False) -> None:
-        _atomic_write_json(self.path, {"record": record, "checksum": digest([self.identity, record])})
+        payload = {"record": record, "checksum": digest([self.identity, record])}
+        _atomic_write_json(self.path, payload, durable=bool(record.get("executor")))
 
         state = next((s["status"] for s in record["steps"] if s["status"] != "completed"), "completed")
         # The existing workflows.mcp cohort counts logical named plans across transports.

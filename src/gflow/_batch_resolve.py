@@ -61,6 +61,8 @@ async def resolve(
     record = store.load()
     if not record:
         raise NotFoundError("No batch for this profile, project and key.")
+    if record.get("executor"):
+        raise ValidationError("Cannot resolve a web batch through the SDK.")
     if record.get("cancelled"):
         raise ValidationError("Reopen the cancelled batch before resolving.")
     row = _blocked(record, step_id, expected_revision)

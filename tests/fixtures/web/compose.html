@@ -1,0 +1,72 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>离线验证 · 模拟创作页</title>
+<style>body{font:18px system-ui;margin:5% auto;max-width:800px}label,button,select{margin:8px;font:inherit}textarea{display:block;width:80%;height:50px}article{padding:10px}</style>
+<h1 data-project="project">离线模拟 · 项目 A</h1><label><input type=checkbox checked>Flow 智能体</label>
+<div id="form" hidden></div><section aria-label="任务"><article>历史任务</article></section>
+<p role="alert" hidden>操作已停止</p>
+<script>{
+const scenario='@CASE@', form=document.querySelector('#form'), agent=document.querySelector('input');
+agent.onchange=()=>{form.hidden=agent.checked};
+let fields=[['类型','图片','视频'],['视频类型','素材','帧'],['宽高比','16:9','9:16'],['分辨率','360p','720p'],['输出数量','x2','x1']];
+for(const [title,...values] of fields){
+ form.insertAdjacentHTML('beforeend','<fieldset><legend>'+title+'</legend>'+values.map((x,i)=>'<label><input type="radio" name="'+title+'" '+(i==0?'checked':'')+'>'+x+'</label>').join('')+'</fieldset>');
+}
+form.insertAdjacentHTML('beforeend','<label>模型系列<select><option>其他</option><option value="omni">Omni 1.2 Flash</option></select></label><label>时长<input type="range" min="3" max="10" value="8"></label>');
+for(const kind of ['第一帧','最后一帧']){
+ form.insertAdjacentHTML('beforeend','<label>'+kind+'<select><option>请选择</option><option value="@START@">A.png</option><option value="@END@">B.png</option>'+(scenario=='duplicate'?'<option>A.png</option>':'')+'</select></label>');
+}
+form.insertAdjacentHTML('beforeend','<label>提示词<textarea></textarea></label><p id="price" role="note">48 个点数</p><button>开始生成</button>');
+const [model,first,last]=form.querySelectorAll('select'), slider=form.querySelector('[type=range]'), promptBox=form.querySelector('textarea'), price=document.querySelector('#price');
+function update(){
+ let n=slider.value*3*(form.querySelectorAll('fieldset')[4].querySelectorAll('input')[1].checked?1:2);
+ price.textContent=scenario=='unknown'?'待定':n+' 个点数';
+}
+form.oninput=update;
+promptBox.onchange=()=>{
+ if(scenario=='swap')first.selectedOptions[0].value=last.value;
+ if(scenario=='project')document.querySelector('h1').dataset.project='other';
+ if(scenario=='reset')model.selectedIndex=0;
+ if(scenario=='price')price.textContent='31 个点数';
+ if(scenario=='risk_before')document.querySelector('[role=alert]').hidden=false;
+};
+// Only the simulated submit callback can issue a receipt. Cards never do.
+const area=document.querySelector('section');
+function appendResult(id) {
+  const card=document.createElement('article');
+  card.dataset.media=id;
+  card.textContent='生成中';
+  area.append(card);
+  setTimeout(()=>{
+    const a=document.createElement('a');
+    a.href=id==='@MID@'?'data:video/mp4;base64,@VIDEO@':'data:video/mp4;base64,@OTHER_VIDEO@';
+    a.download='original.mp4';
+    a.textContent='下载 720p 原始尺寸';
+    if(scenario==='foreign_download')a.onclick=event=>{
+      event.preventDefault();
+      const unrelated=document.createElement('a');
+      unrelated.href='data:video/mp4;base64,@OTHER_VIDEO@';
+      unrelated.download=a.download;
+      unrelated.click();
+    };
+    card.replaceChildren(a);
+  },80);
+}
+form.querySelector('button').onclick=()=>{
+  console.log('clicked');
+  if(scenario=='risk_after'){document.querySelector('[role=alert]').hidden=false;return}
+  if(scenario=='lost')return;
+  if(scenario=='foreign'){
+    document.dispatchEvent(new CustomEvent('mock-receipt',{detail:'@OTHER@'}));
+    setTimeout(()=>appendResult('@OTHER@'),0);
+    return;
+  }
+  if(scenario=='two')appendResult('@OTHER@');
+  const submit=form.querySelector('button');
+  const detail={attempt:submit.dataset.attempt, project:document.querySelector('h1').dataset.project, id:'@MID@'};
+  if(scenario==='stale')detail.attempt='old';
+  const ack=()=>submit.dispatchEvent(new CustomEvent('mock-receipt',{detail}));
+  ack();
+  if(scenario=='duplicate_ack')ack();
+  appendResult('@MID@');
+  if(scenario=='duplicate_result')appendResult('@MID@');
+};
+}</script></html>
