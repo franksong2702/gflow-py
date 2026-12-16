@@ -579,3 +579,49 @@ def test_quote_expired_before_reservation(home):
     with pytest.raises(ValidationError, match="expired"):
         shot.run(lambda: shot.reserve(30))
     assert not shot.store.load() and not shot.granted
+
+
+def test_connection_survives_idle_and_active_time_until_chrome_closes(home, monkeypatch):
+    """Advance only the host clock. Exercise real local ping and pause handling."""
+    import socket
+    from types import SimpleNamespace
+
+    clock = 0
+    messages = []
+    replies = []
+    times = iter([901, 1802, 86400, 86401])
+    pending = []
+    server = SimpleNamespace(accept=lambda: (pending.pop(), None))
+
+    def poll(*_):
+        nonlocal clock
+        clock = next(times)
+        if clock == 901:
+            bridge._QUOTE.update(expires=clock + bridge.QUOTE_TTL)
+            return [], [], []  # Idle past the old cutoff, no page operation.
+        if clock == 86401:
+            return [sys.stdin], [], []
+        if clock == 86400:
+            PauseStore("demo").record("risk")
+        reader, writer = socket.socketpair()
+        replies.append(reader)
+        pending.append(writer)
+        reader.sendall(json.dumps(dict(op="ping", profile="demo", expected_project=PROJECT)).encode() + b"\n")
+        return [server], [], []
+
+    def disconnect():
+        raise EOFError
+
+    monkeypatch.setattr(bridge, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(bridge, "select", SimpleNamespace(select=poll))
+    monkeypatch.setattr(bridge, "_send", messages.append)
+    monkeypatch.setattr(bridge, "_native_read", disconnect)
+    try:
+        bridge._serve(server, "demo", PROJECT)
+        assert clock == 86401 and not bridge._QUOTE
+        assert len(replies) == 2 and not pending
+        assert [bridge._line(r)["paused_reason"] for r in replies] == [None, "RISK_CHALLENGED"]
+        assert len(messages) == 2 and all(m.get("ready") for m in messages)
+    finally:
+        for sock in replies + pending:
+            sock.close()

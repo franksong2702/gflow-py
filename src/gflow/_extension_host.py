@@ -359,7 +359,6 @@ def _client(conn: socket.socket, profile: str, project: str, notify: Callable[[]
 
 def _serve(server: socket.socket, profile: str, project: str) -> None:
     _QUOTE.clear()
-    deadline = time.monotonic() + 900
     previous: object = object()
 
     def notify() -> None:
@@ -375,7 +374,10 @@ def _serve(server: socket.socket, profile: str, project: str) -> None:
             _send(dict(ready=True, version=VERSION, paused_reason=label, **({"generation": True} if os.getenv("GFLOW_EXTENSION_GENERATE") == "1" else {})))
             previous = reason
 
-    while time.monotonic() < deadline:
+    # Chrome owns the port lifetime. Expire the quote without dropping the connection.
+    while True:
+        if _QUOTE and time.monotonic() >= _QUOTE["expires"]:
+            _QUOTE.clear()
         notify()
         ready = select.select([server, sys.stdin], [], [], 1)[0]
         if sys.stdin in ready:
@@ -386,7 +388,7 @@ def _serve(server: socket.socket, profile: str, project: str) -> None:
             if late.get("error") == "risk":
                 persist_risk(profile, RiskChallengedError("Flow reported unusual activity."))
             continue
-        if server not in ready or time.monotonic() >= deadline:
+        if server not in ready:
             continue
         with server.accept()[0] as conn:
             _client(conn, profile, project, notify)

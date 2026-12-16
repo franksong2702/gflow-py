@@ -9,6 +9,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Remove the Chrome bridge’s 15-minute connection limit. Quotes still expire after five minutes and each generation still needs explicit approval.
+
 - Check visible gallery IDs and allow a separate video end-frame thumbnail URL only after exact local pixel comparison. Scene Check 0.2.1 can isolate the start/end pair.
 
 - Search the Flow picker by image name, scope selected thumbnails to the composer and verify refreshed gallery sources in order. Add a standalone three-scene check with no submission command.

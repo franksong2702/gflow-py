@@ -172,7 +172,10 @@ The extension uses activeTab, scripting and nativeMessaging. It targets the clic
 project document, does not request cookie access and does not open a TCP listener.
 Local processes running as your OS user can request quotes while connected.
 Click again to disconnect. Navigation or closing the tab disconnects the bridge.
-It stops accepting new requests after 15 minutes. There is no automatic fallback.
+There is no fixed connection lifetime. While idle, the host checks local pause
+state and expires cached quotes without sending requests to Flow. Closing Chrome,
+reloading the page or losing the native port ends the connection. Reconnect from
+the intended project and obtain a fresh quote. There is no automatic fallback.
 Omitting `--extension` uses the separate Playwright path.
 
 After upgrading the Python package, disconnect, run `gflow -p NAME extension upgrade`

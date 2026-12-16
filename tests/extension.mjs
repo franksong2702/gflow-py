@@ -126,6 +126,17 @@ test("only a clicked project document receives quotes, navigation disconnects",a
   port.onDisconnect.fire();
   assert.equal(badges.at(-1),"OFF");
   assert.match(titles.at(-1),/not found/);
+  chrome.runtime.lastError=undefined;
+  await chrome.action.onClicked.fire(tab);
+  port.onDisconnect.fire();
+  assert.match(titles.at(-1),/本地连接已断开/);
+  for(const end of [()=>chrome.action.onClicked.fire(tab),()=>chrome.tabs.onRemoved.fire(tab.id),
+      ()=>chrome.tabs.onUpdated.fire(tab.id,{url:tab.url+"/edit"})]){
+    port.closed=false;
+    await chrome.action.onClicked.fire(tab);
+    await end();
+    assert(port.closed);
+  }
 });
 
 test("custom duration reads back each displayed step in both directions",async()=>{

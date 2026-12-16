@@ -157,7 +157,7 @@ chrome.action.onClicked.addListener(async tab => {
       if (session === current) {
         session = undefined;
         cancel(current);
-        badge("OFF", reason || "连接已结束或已超过 15 分钟");
+        badge("OFF", reason || "本地连接已断开，点击扩展可重新连接");
       }
     });
     port.onMessage.addListener(msg => handle(current,msg));
