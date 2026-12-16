@@ -237,3 +237,85 @@ for _name in (
     "story-produce",
 ):
     _register(_name, extension.commands[_name])
+
+
+@web.command("production")
+@click.argument(
+    "action",
+    type=click.Choice(
+        [
+            "status",
+            "quote",
+            "authorize",
+            "run",
+            "archive",
+            "void",
+            "approve",
+            "retake",
+            "select",
+            "reconcile",
+            "export",
+        ]
+    ),
+)
+@click.argument("plan", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--key", required=True)
+@click.option(
+    "--revision", type=click.IntRange(min=0), help="Latest production revision, required except status."
+)
+@click.option("--step", help="Explicit next step or review target.")
+@click.option("--allow-upload", is_flag=True, help="Allow uploading approved PNGs during video quotes.")
+@click.option("--tag-prompts", is_flag=True, help="Approve visible tracking suffixes for this quote.")
+@click.option("--confirm", "approval", help="Approved stage digest. A run can spend credits.")
+@click.option(
+    "--max-credits", "cap", type=click.IntRange(min=0), help="Exact cumulative ceiling including retakes."
+)
+@click.option("--reviewer", type=click.Choice(["agent", "producer"]))
+@click.option("--note", help="Record the review decision without private account data.")
+@click.option("--take", type=click.IntRange(min=1), help="Previously archived frame version to select.")
+@click.option("--prompt-file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--original", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--confirm-no-charge", is_flag=True, help="Producer verified no submission or debit.")
+@click.option("--click-id")
+@click.option("--media-id", "media")
+@click.option(
+    "--confirm-original", is_flag=True, help="Attest to the original file and receipt after review."
+)
+@click.option("--activity", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path))
+@click.pass_obj
+def production(
+    state: CliState,
+    action: str,
+    plan: Path,
+    key: str,
+    revision: int | None,
+    prompt_file: Path | None,
+    **args: Any,
+) -> None:
+    """Review-gated image and video production. Each run authorizes at most one click."""
+    from .._production import execute
+
+    try:
+        profile, project = _binding(state)
+        if action in ("quote", "run"):
+            _guard(profile, project, render=True)
+        if prompt_file:
+            if action != "retake":
+                _stop("RETAKE_ONLY")
+            args["prompt"] = prompt_file.read_text(encoding="utf-8").strip()
+        _emit_json(execute(profile, project, plan, key, action, revision, **args))
+    except GFlowError as exc:
+        _emit_json(
+            dict(
+                ok=False,
+                error_code=exc.error_code,
+                message=str(exc),
+                retriable=False,
+                next_action="stop",
+                charged="maybe" if action == "run" else "unknown",
+            )
+        )
+        raise click.exceptions.Exit(2) from None
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, IndexError, RecursionError):
+        _stop("CHECK_PRODUCTION_STATE")

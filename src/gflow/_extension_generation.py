@@ -55,13 +55,7 @@ class Shot:
         self.granted = False
         self.quote_deadline = float("inf")
 
-    def reserve(self, observed: Any) -> None:
-        if time.monotonic() >= self.quote_deadline:
-            raise ValidationError("Quote expired. Review a new web quote.")
-        if self.reserved or type(observed) is not int or observed != self.cost:
-            raise ValidationError("Invalid or repeated generation authorization.")
-        check_profile(self.store.profile, render=True)
-        check_new_batch(self.store)
+    def initial_record(self) -> Row:
         attempt = str(uuid4())
         row = dict(step_id="shot", count=1, fingerprint=self.fingerprint, media_ids=[],
                    op="generate_video" if self.video else "generate_image",
@@ -70,6 +64,18 @@ class Shot:
         record: Row = dict(executor=EXECUTOR, revision=1, steps=[row])
         configure(record, self.cap, new=True)
         reserve_estimate(record, row, "omni" if self.video else "3", self.cost)
+        return record
+
+    def reserve(self, observed: Any) -> None:
+        if time.monotonic() >= self.quote_deadline:
+            raise ValidationError("Quote expired. Review a new web quote.")
+        if self.reserved or type(observed) is not int or observed != self.cost:
+            raise ValidationError("Invalid or repeated generation authorization.")
+        check_profile(self.store.profile, render=True)
+        check_new_batch(self.store)
+        record = self.initial_record()
+        row = record["steps"][0]
+        attempt = row["click_id"]
         self.store.save(record, start=True)
         _atomic_write_json(_pending(self.store), [self.store.identity, attempt], durable=True)
         # Only the earlier, durable state proves a permit could not have left.

@@ -16,6 +16,8 @@ For a project bound to a Chrome tab, use **`gflow web`**. Existing
 `gflow-web` scripts call the same commands and share progress. Start with
 [setup and binding](docs/CHROME_EXTENSION.md), then follow the
 [storyboard handoff guide](docs/skills/flow-story/SKILL.md).
+For a new project requiring keyframe selection, review stops and retakes, see
+[reviewed production plans](docs/PRODUCTION.md) (offline-tested preview).
 `gflow web doctor` reports the package and extension versions separately.
 Regular CLI and MCP generation use a different execution path. Never switch
 paths to retry a stopped or uncertain submission.

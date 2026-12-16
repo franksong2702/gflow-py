@@ -7,6 +7,12 @@ description: Read local gflow storyboard progress, verify file ownership and han
 
 使用 gflow-py 的 `gflow web` 命令和 Flow Quote 扩展。旧命令 `gflow-web` 是同一入口的兼容别名。任何 Agent 都使用同一受信执行环境、同一档案、同一份计划和原始素材、同一 KEY、同一 GFLOW_HOME 和输出目录。一次只允许一个操作者。不同机器或容器只有计划文件时无法判断上一镜是否已提交。停止并请原环境的操作者核对，不创建新 KEY。不要复制登录信息。
 
+## 有选片和审片停点的新计划
+
+仅当计划声明 `gflow.production/1` 时，先运行 `gflow web production status PLAN --key KEY`，按随包的 PRODUCTION.md（仓库 docs/PRODUCTION.md）操作。下文的 story 命令只适用于旧计划。不可换 KEY 或切换执行路径续跑。
+
+每次只做当前获准的一步。图片原件需独立核实并归档，只有选中且审核通过的版本才能用于视频。审片时检查动作因果，例如手接触球后球才能移动。制作人停点必须等本人决定，不得代签。退回后列出保留的镜头、已花和待花积分，重新取得累计预算批准。遇到验证、风控、结果或费用不明立即停止，不自动重交。
+
 ## 从本地状态开始
 
 先确认项目已绑定且授权范围明确。缺少所需命令就停止，不切换到普通 CLI 或 MCP 生成。先执行以下只读检查。

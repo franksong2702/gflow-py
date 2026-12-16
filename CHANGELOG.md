@@ -9,6 +9,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+- Add opt-in `gflow web production` for versioned frame selection, shot review,
+  cumulative budget approval, interrupted take recovery and local export.
+  Existing storyboard checkpoints stay on their original commands.
+
 - Allow local reconciliation of one verified storyboard shot after an interrupted activity check. Recovery never submits a shot.
 
 - Bundle the project-bound Chrome commands as `gflow web`, with `gflow-web`

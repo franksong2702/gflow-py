@@ -11,6 +11,10 @@ description: >-
 
 # Google Flow (`gflow`) Agent Skill
 
+For `gflow.production/1` plans, start with `gflow web production status PLAN --key KEY`
+and follow `flow-story/PRODUCTION.md`. Keep the original key. Stop for producer
+decisions and fresh budget approval after any retake. Never sign on the producer's behalf.
+
 For a Chrome-bound project, use **`gflow web`** exclusively. The compatibility
 name `gflow-web` runs the same commands. Read `gflow web story-status PLAN --key KEY`
 first for an existing board. Follow the bundled `flow-story` guide. Stop on a
