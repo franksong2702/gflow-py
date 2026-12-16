@@ -503,3 +503,29 @@ def test_challenge_preserves_signal_pause_and_commitment(job):
     with pytest.raises(RiskChallengedError):
         run(job, approved, "pose")
     assert len(job.clicks) == 1
+
+
+def test_pause_during_cleanup_reports_durable_void(job, monkeypatch):
+    approved = offer(job)
+    with monkeypatch.context() as m:
+
+        def disconnect(*args, **kwargs):
+            raise OSError
+
+        m.setattr(io.bridge, "generate", disconnect)
+        with pytest.raises(GFlowError):
+            run(job, approved, "pose")
+
+    def paused(profile, project, action, **kwargs):
+        assert action == "billing-cancel"
+        PauseStore(profile).record("risk")
+        raise RiskChallengedError("Paused")
+
+    monkeypatch.setattr(io.bridge, "control", paused)
+    with pytest.raises(RiskChallengedError, match="already recorded as not_submitted"):
+        job.call("void", step="pose", reviewer="producer", note="verified", confirm_no_charge=True)
+    snap = job.call()
+    assert snap["state"] == "stop" and snap["paused"]
+    assert snap["attempts"][-1]["state"] == "not_submitted"
+    assert snap["attempts"][-1]["billing_reset_required"] and not snap["committed"]
+    assert not job.clicks

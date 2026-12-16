@@ -436,8 +436,13 @@ def _release(p: Production, shot: Shot, note: str) -> None:
 def _clear_baseline(p: Production, row: Row) -> None:
     try:
         reply = bridge.control(p.profile, p.project, "billing-cancel", nonce=row["nonce"])
-    except RiskChallengedError:
-        raise
+    except RiskChallengedError as exc:
+        raise RiskChallengedError(
+            "Paused during billing cleanup. Take already recorded as not_submitted. "
+            "Stop and check status. Do not repeat void.",
+            next_action="stop",
+            details=exc.details,
+        ) from exc
     except (GFlowError, OSError):
         return  # Disconnected. Leave the durable operator notice intact.
     if reply.get("state") == "cleared":
