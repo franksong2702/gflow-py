@@ -456,7 +456,9 @@ def main() -> int:
         server.bind(str(path))
         try:
             path.chmod(0o600)
-            server.listen(1)
+            # macOS keeps an abandoned peer queued until accept. Leave room
+            # for its successor. _serve still processes one client at a time.
+            server.listen(2)
             _serve(server, profile, project)
         finally:
             path.unlink(missing_ok=True)

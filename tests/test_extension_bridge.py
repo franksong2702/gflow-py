@@ -880,3 +880,27 @@ def test_bound_web_handoff(home, monkeypatch):
         assert not select.select([proc.stdout], [], [], 0)[0]
     assert run("status", "--key", "demo", alias=True)["click_reported"]
     assert run(*status)["project_pending"] and run(*status)["state"] == "stop"
+
+
+def test_disconnected_client_does_not_exclude_next_before_accept(home, monkeypatch):
+    """macOS counts a disconnected peer until the host accepts it."""
+    import socket
+
+    def queued(server, profile, project):
+        with socket.socket(socket.AF_UNIX) as abandoned:
+            abandoned.connect(str(bridge.address()))
+        with socket.socket(socket.AF_UNIX) as current:
+            current.settimeout(2)
+            current.connect(str(bridge.address()))
+            current.sendall(b'{"profile":"demo","op":"status"}\n')
+            server.settimeout(2)
+            with server.accept()[0] as first:
+                assert first.recv(1) == b""
+            with server.accept()[0] as second:
+                second.settimeout(2)
+                assert bridge._line(second)["profile"] == profile
+
+    monkeypatch.setattr(sys, "argv", ["host", "demo", bridge.ORIGIN])
+    monkeypatch.setattr(bridge, "_native_read", lambda: dict(project=PROJECT, version=bridge.VERSION))
+    monkeypatch.setattr(bridge, "_serve", queued)
+    assert bridge.main() == 0
