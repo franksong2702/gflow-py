@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "gflow-py · Flow Quote",
-  "description": "Inspect shot prices and request originals from an explicitly selected Flow editor. Optional single-shot generation.",
-  "version": "0.1.7",
+  "description": "Inspect shot prices and request originals from an explicitly selected Flow editor. Optional single-shot and storyboard generation.",
+  "version": "0.2.0",
   "minimum_chrome_version": "106",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApOPbqUoqFBTJ+WkExSK3XPRFsGDrGN++8YohO+gdNCav1Ezo3UGE52gvqAIa1FEUfeFZFJB9xmjSTRlmHIAH+a8WWY4E+F/Sp4IYnt0IL/IS5GCvemK+Fd+R/IfV0J52lebWy3pQRTGD6wVgMZf2Ta6uFCWOHn/lJcnZnJPkPbQ79rhcse47XprtGA6o25P9nRTnLISmMOqLEz0NNdFPSImoQrIhb7PwKdmBB7vMeoVi0edoo7dS2CKpPCPhU81n0QQgXcYF8TcJMX0XVg4ykgg/YGvEoJQxdzVgVYvscUiCFyXX2C48ga488YpUxL5uwc5O3dXffxvg/eOi023JYQIDAQAB",
   "permissions": ["activeTab", "scripting", "nativeMessaging"],

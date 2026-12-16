@@ -11,7 +11,7 @@ from ._batch_budget import configure, reserve_estimate
 from ._batch_lock import exclusive
 from ._budget import resolve_max_credits
 from ._mcp_pause import capture_risk, check_profile
-from ._web_batch import EXECUTOR, _pending, check_new_batch
+from ._web_batch import EXECUTOR, _pending, _valid_id, check_new_batch
 from .exceptions import GFlowError, RiskChallengedError, ValidationError
 from .paths import _atomic_write_json
 
@@ -46,6 +46,9 @@ class Shot:
         self.video = task.get("duration") is not None
         self.fingerprint = digest(["extension-v1", task["prompt"], task["assets"],
                                    task.get("duration"), self.cost, self.cap])
+        self.inputs = task.get("story_ids")
+        if self.inputs is not None:
+            self.fingerprint = digest([self.fingerprint, self.inputs])
         self.reserved = False
         self.granted = False
         self.quote_deadline = float("inf")
@@ -85,6 +88,19 @@ class Shot:
                     row["click_reported"] = True
                 self.store.save(record)
 
+    def accept(self, reply: Row) -> None:
+        media = reply.get("media")
+        if not (self.inputs and self.granted and reply.get("clicked") is True
+                and not reply.get("error") and _valid_id(media or "") and media not in self.inputs):
+            return
+        record = self.store.status()
+        row = record["steps"][0]
+        if row.get("click_reported") and row["status"] == "uncertain":
+            row.update(status="running", phase="awaiting_result", media_ids=[media])
+            record.pop("status")
+            record.pop("current_step")
+            self.store.save(record)
+
     def status(self, replay: bool) -> Row:
         state = self.store.status()
         row = state["steps"][0]
@@ -106,6 +122,7 @@ class Shot:
             check_new_batch(store)
             try:
                 reply = exchange()
+                self.accept(reply)
             except RiskChallengedError as exc:
                 if self.reserved:
                     exc.charged, exc.next_action = "maybe", "reconcile"

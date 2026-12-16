@@ -1,3 +1,4 @@
+import { story } from "./story.js";
 import { original } from "./original.js";
 import { quote } from "./quote.js";
 
@@ -103,7 +104,18 @@ async function handle(current, msg) {
     else badge("ON", "已连接 · 可报价 · 点击断开");
     return;
   }
-  if (!(["inspect","quote"].includes(msg.op) || (current.enabled && msg.op==="generate")) || msg.project !== current.project || current.busy) return stop(current);
+  if (msg.op==="png") {
+    if(!current.enabled || current.paused || current.busy || msg.project!==current.project ||
+       msg.offset%393216!==0 || msg.offset>=12582912 || msg.data.length>524288) return stop(current);
+    if(msg.offset===0) current.png={id:msg.id,chunks:[]};
+    if(current.png?.id!==msg.id || current.png.chunks.length*393216!==msg.offset) return stop(current);
+    current.png.chunks.push(msg.data);
+    return;
+  }
+  const png=current.png;
+  current.png=undefined;
+  if (msg.op==="story" && msg.action==="upload" && png?.id!==msg.id) return stop(current);
+  if (!(["inspect","quote"].includes(msg.op) || (current.enabled && ["generate","story"].includes(msg.op))) || msg.project !== current.project || current.busy) return stop(current);
   if (current.paused !== false) {
     current.port.postMessage({id:msg.id,error:"blocked"});
     return;
@@ -122,7 +134,7 @@ async function handle(current, msg) {
     if (!tab.active || tab.url !== current.url || session !== current) throw Error();
     const [response] = await chrome.scripting.executeScript({
       target: {tabId: current.id, documentIds: [current.documentId]},
-      func: quote, args: [{...msg, expectedURL:current.url}]
+      func: msg.op==="story"?story:quote, args: [{...msg, ...(msg.op==="story" && png?.id===msg.id ? {chunks:png.chunks}:{}), expectedURL:current.url}]
     });
     if (session !== current || response.documentId !== current.documentId) return;
     if (current.busy===msg.id || response.result?.error==="risk") {

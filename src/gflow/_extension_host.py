@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import _story_bridge as story
 from ._batch_lock import exclusive
 from ._extension_generation import Shot, uncertain, validate_shot
 from ._mcp_pause import check_profile, persist_risk, risk_scope
@@ -24,7 +25,7 @@ from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.1.7"
+VERSION = "0.2.0"
 QUOTE_TIMEOUT = 26
 # One native host per document connection. Keep only its latest usable quote.
 # Neither filenames nor media IDs are persisted or returned to the CLI.
@@ -71,7 +72,7 @@ def _native_read() -> Row:
 
 def _send(data: Row) -> None:
     raw = json.dumps(data, ensure_ascii=False).encode()
-    if len(raw) > LIMIT:
+    if len(raw) > (600000 if data.get("op") == "png" else LIMIT):
         raise ValueError
     sys.stdout.buffer.write(struct.pack("=I", len(raw)) + raw)
     sys.stdout.buffer.flush()
@@ -116,7 +117,12 @@ def generate(profile: str, project: str, **kwargs: Any) -> Row:
     return _request(task)
 
 
-def _request(task: Row) -> Row:
+def control(profile: str, project: str, action: str, *, data: bytes = b"", **kwargs: Any) -> Row:
+    return _request(dict(profile=profile, project=project, op="story", action=action,
+                         size=len(data), **kwargs), data)
+
+
+def _request(task: Row, payload: bytes = b"") -> Row:
     render = task["op"] == "generate"
     data = json.dumps(task, ensure_ascii=False).encode() + b"\n"
     if len(data) > LIMIT:
@@ -128,6 +134,10 @@ def _request(task: Row) -> Row:
             conn.connect(str(address()))
             sent = True
             conn.sendall(data)
+            if payload:
+                if conn.recv(1) != b"+":
+                    raise ValueError
+                conn.sendall(payload)
             result = _line(conn)
     except (OSError, ValueError, AttributeError):
         if render and sent:
@@ -271,11 +281,15 @@ def _generate(task: Row, profile: str, project: str, conn: socket.socket, notify
                 or (profile, project, task["assets"], task.get("duration"), shot.cost) != _QUOTE["params"]):
             return {"stage": "quote_id"}
         ids = _QUOTE["media"]
+        if "story_ids" in task and task["story_ids"] != ids:
+            return {"stage": "attachments"}
         shot.quote_deadline = _QUOTE["expires"]
         _QUOTE.clear()
         token = secrets.token_hex(16)
         message: Row = dict(id=token, op="generate", project=project, assets=task["assets"], expectedIds=ids,
                             kind="video" if shot.video else "image", prompt=task["prompt"], credits=shot.cost)
+        if "story_ids" in task:
+            message["track"] = True
         if shot.video:
             message["duration"] = task["duration"]
         _send(message)
@@ -298,9 +312,23 @@ def _bind_quote(profile: str, project: str, names: list[str], seconds: int | Non
     return dict(quote_id=quote_id, valid_for_seconds=QUOTE_TTL)
 
 
+def _story(task: Row, profile: str, project: str, conn: socket.socket, notify) -> Row:
+    with risk_scope(profile):
+        token = secrets.token_hex(16)
+        message = story.envelope(task, profile, project, token)
+        if message["action"] == "upload":
+            conn.sendall(b"+")
+            story.transfer(conn, task.get("size", 0), message, _send)
+        _send(message)
+        reply = _wait_reply(conn, profile, token, notify)
+        return dict(version=VERSION, **story.receipt(message, reply))
+
+
 def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: Callable[[], None]) -> Row:
     if task.get("profile") != profile:
         return {"error": "profile"}
+    if task.get("op") == "story":
+        return _story(task, profile, project, conn, notify)
     if task.get("op") == "generate":
         return _generate(task, profile, project, conn, notify)
     if task.get("op") == "ping":
@@ -314,6 +342,10 @@ def _handle(task: Row, profile: str, project: str, conn: socket.socket, notify: 
             return _inventory(_wait_reply(conn, profile, token, notify), project)
     if task.get("op") != "quote" or task.get("project") != project:
         return {"error": "project"}
+    return _quote(task, profile, project, conn, notify)
+
+
+def _quote(task: Row, profile: str, project: str, conn: socket.socket, notify) -> Row:
     names, seconds = task.get("assets", []), task.get("duration")
     validate(project, names, seconds)
     _QUOTE.clear()

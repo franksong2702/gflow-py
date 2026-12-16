@@ -1,5 +1,5 @@
 // Chrome serializes this function. Keep every operation packaged and self-contained.
-export async function quote({op="quote", project, assets, kind, duration, expectedURL, id, prompt, credits:approved, expectedIds}, fixture) {
+export async function quote({op="quote", project, assets, kind, duration, expectedURL, id, prompt, credits:approved, expectedIds, track=false}, fixture) {
   let stage = "project", clicked = false, stoppedBeforeClick = false;
   const stop = () => { throw Error("unverified"); };
   const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
@@ -335,6 +335,20 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       await until(ready);
       const submit=ready();
       // BEGIN paid dispatch
+      const previous=new Set();
+      const matches=new Set();
+      function observeReceipt(baseline=false) {
+        if(!track) return;
+        for(const el of document.querySelectorAll("[data-media-id]")) {
+          const mid=el.dataset.mediaId;
+          if(baseline) { previous.add(mid); continue; }
+          if(previous.has(mid)) continue;
+          const card=el.closest('[role=group]');
+          if(!card || card.getAttribute("aria-label")!==prompt) continue;
+          if(card.getAttribute("aria-busy")==="true" || all('[role=progressbar]',card).length)
+            matches.add(mid);
+        }
+      }
       if(!submit || await chrome.runtime.sendMessage({op:"commit",id,credits})!==true) stop();
       stoppedBeforeClick=true;
       // The permit is single-use. Never wait or retry after this final check.
@@ -344,7 +358,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       let finish, warning, timer;
       const observed=new Promise(resolve=>{finish=resolve;});
       function inspectWarnings() {
-        try { checkWarnings(); }
+        try { checkWarnings(); observeReceipt(); }
         catch(e) {
           if(warning?.message!=="risk") warning=e;
           if(e.message==="risk") finish();
@@ -354,6 +368,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       const observer=new MutationObserver(inspectWarnings);
       observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true});
       try {
+        observeReceipt(true);
         stoppedBeforeClick=false;
         submit.click();
         clicked=true;
@@ -368,7 +383,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
         observer.disconnect();
         clearTimeout(timer);
       }
-      return {clicked:true};
+      return matches.size===1 ? {clicked:true,media:[...matches][0]} : {clicked:true};
       // END paid dispatch
     }
     // Only the isolated driver can supply a function-valued fixture.
