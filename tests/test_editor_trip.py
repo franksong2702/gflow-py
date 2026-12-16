@@ -54,6 +54,10 @@ async def test_editor_trip(scene, mode):
           button.setAttribute("aria-controls","m");
           button.setAttribute("aria-expanded","true");
           document.body.insertAdjacentHTML("beforeend",'<div role="menu" id="m"><button role="menuitem">4K</button><button role="menuitem" id="item">720p 原始尺寸</button></div>');
+          if(mode==="six"){
+            button.removeAttribute("aria-controls");
+            setTimeout(()=>button.setAttribute("aria-controls","m"),120);
+          }
           if(mode==="changed")location.href=expectedURL+"/edit/"+keys[2];
           if(mode==="risk")document.body.insertAdjacentHTML("beforeend",'<div role="alert">异常活动</div>');
           if(mode==="only-upscale")document.querySelector("#item").remove();

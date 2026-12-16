@@ -52,16 +52,31 @@ export async function editorTrip({expectedURL, title, editor, expectedDigest, pr
   async function original(name,key){
     stage="original";
     if(all('[role=menu]').length)stop();
-    const trigger=identify(name,key);
     await click(()=>identify(name,key));
-    await until(()=>all('[role=menu] button[role=menuitem]').length);
-    await click(()=>{
-      if(identify(name,key)!==trigger || trigger.getAttribute("aria-expanded")!=="true")stop();
-      const menu=only(all('[role=menu]'));
-      if(!menu.id || trigger.getAttribute("aria-controls")!==menu.id)stop();
-      const choice=only(all('button[role=menuitem]',menu).filter(e=>
-        e.innerText.trim().replace(/\s+/g," ")==="720p 原始尺寸"));
+    function ready(){
+      stage="editor-check";
+      const trigger=identify(name,key);
+      stage="expanded";
+      if(trigger.getAttribute("aria-expanded")!=="true")return null;
+      stage="menu";
+      const menus=all('[role=menu]');
+      if(!menus.length)return null;
+      const menu=only(menus);
+      if(!menu.id || trigger.getAttribute("aria-controls")!==menu.id)return null;
+      stage="720p";
+      const items=all('button[role=menuitem]',menu).filter(e=>
+        e.innerText.trim().replace(/\s+/g," ")==="720p 原始尺寸");
+      if(!items.length)return null;
+      const choice=only(items);
       if(choice.closest('[role=menu]')!==menu)stop();
+      if(!choice.disabled && !choice.closest('[inert],[aria-hidden=true]'))return choice;
+      return null;
+    }
+    const choice=await until(ready);
+    await new Promise(r=>setTimeout(r,200));
+    await click(()=>{
+      if(ready()!==choice)stop();
+      stage="download";
       attempted=true;
       return choice;
     });
