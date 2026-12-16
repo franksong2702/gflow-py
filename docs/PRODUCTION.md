@@ -120,8 +120,14 @@ This is limited to a request with no child record or guard, a durable
 An unacknowledged permit alone is ambiguous and blocks release. Missing files
 after deleting or moving state are never proof of non-submission. The old
 request key is closed under the host locks. A later request requires a fresh
-quote and approval. If billing had started, reselect the activity tab after
-confirming no charge and verify readiness before proceeding.
+quote and approval. After proven non-submission the host asks the worker to
+clear this take's matching baseline locally, without reading either web page.
+If `billing_reset_required` is true, or after manual reconciliation without
+automatic settlement, the extension may still hold a baseline.
+Reselecting the activity tab alone cannot replace it. Only after resolving the
+previous outcome and verifying no other work is pending, disconnect and reconnect
+the extension on the same project, then select the same activity tab and check
+readiness. Never disconnect to bypass a challenge or unresolved charge.
 
 ## Two-shot trial criteria
 

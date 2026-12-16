@@ -21,7 +21,7 @@ from ._story_billing import record_debit, recover_debit
 from ._story_bridge import png_digest
 from ._storyboard import Board, download_dir, file_hash, publish, read_png, require
 from ._web_batch import _finish, _guard, _owner, _valid_id, _verify, check_new_batch
-from .exceptions import GFlowError, ValidationError
+from .exceptions import GFlowError, RiskChallengedError, ValidationError
 
 if TYPE_CHECKING:
     from ._production import Production
@@ -257,6 +257,9 @@ def dispatch(p: Production, entry: Row, approval: str, cap: int) -> None:
                 p.save()
             elif row["seconds"]:
                 _settle(p, row)
+        except RiskChallengedError as exc:
+            exc.charged, exc.next_action = "maybe", "stop"
+            raise
         except (OSError, GFlowError, KeyError, TypeError, ValueError) as exc:
             if row["state"] == "not_submitted":
                 raise
@@ -419,8 +422,26 @@ def _release(p: Production, shot: Shot, note: str) -> None:
             store.save(record, resolution=True)
         _finish(store, record)
         require(not _owner(store))
-        p.latest().update(state="not_submitted", path=None, release_note=note)
+        row = p.latest()
+        row.update(
+            state="not_submitted", path=None, release_note=note, billing_reset_required=bool(row["price"])
+        )
         p.data.update(current=None, approved=None, offer=None, prepared=[])
+        p.save()
+    # Release host locks before sending a local-only message to the worker.
+    if row["price"]:
+        _clear_baseline(p, row)
+
+
+def _clear_baseline(p: Production, row: Row) -> None:
+    try:
+        reply = bridge.control(p.profile, p.project, "billing-cancel", nonce=row["nonce"])
+    except RiskChallengedError:
+        raise
+    except (GFlowError, OSError):
+        return  # Disconnected. Leave the durable operator notice intact.
+    if reply.get("state") == "cleared":
+        row["billing_reset_required"] = False
         p.save()
 
 

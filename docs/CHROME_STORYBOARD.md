@@ -114,7 +114,7 @@ filename and UUID do not prove byte equality with a local file. A missing
 receipt blocks automatic gallery search even when the prompt was tagged.
 
 
-## 0.2.2 candidate
+## Whole-board billing and recovery
 
 Only `story-produce` with `--approve-all`, a tagged plan, the approval digest,
 a new MP4 destination and the exact total can advance the entire plan.

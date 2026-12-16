@@ -16,7 +16,7 @@ from gflow._extension_generation import Shot
 from gflow._mcp_pause import PauseStore
 from gflow._production import execute, SCHEMA
 from gflow.cli.main import cli
-from gflow.exceptions import GFlowError, ValidationError
+from gflow.exceptions import GFlowError, RiskChallengedError, ValidationError
 
 PROJECT = str(UUID(int=123))
 
@@ -79,7 +79,13 @@ def job(tmp_path, monkeypatch):
         if action == "upload":
             return dict(media=media(200 + len(env.actions)))
         if action == "billing-start":
+            env.nonce = kw["nonce"]
             return dict(state="baseline")
+        if action == "billing-cancel":
+            assert kw["nonce"] == env.nonce
+            if env.fault == "offline":
+                raise OSError
+            return dict(state="cleared")
         if action == "billing-end":
             if env.fault == "billing":
                 raise ValidationError("ledger not readable")
@@ -106,6 +112,8 @@ def job(tmp_path, monkeypatch):
             if env.fault == "disconnect":
                 raise OSError
             s.note_click()
+            if env.fault == "challenge":
+                raise RiskChallengedError("Simulated challenge")
             return dict(clicked=True, media=media(len(env.clicks)))
 
         return s.run(send)
@@ -423,6 +431,7 @@ def test_proven_preclick_refusal_releases_only_unspent_reservation(job, monkeypa
         with pytest.raises(GFlowError):
             run(j, o, "pose")
     snap = j.call()
+    assert j.actions[-1] == "billing-cancel" and not snap["attempts"][-1]["billing_reset_required"]
     assert snap["committed"] == 0 and not snap["offer"] and not j.clicks
     with pytest.raises(GFlowError):
         run(j, o, "pose")
@@ -467,10 +476,30 @@ def test_void_only_before_submission(job, monkeypatch, phase):
     if phase in ("unknown", "clicked"):
         with pytest.raises(GFlowError):
             j.call("void", confirm_no_charge=True, **args)
+        assert "billing-cancel" not in j.actions
         assert j.call()["committed"] == 2 and j.call()["project_pending"]
         return
+    if phase == "missing":
+        j.fault = "offline"
     snap = j.call("void", confirm_no_charge=True, **args)
+    assert j.actions[-1] == "billing-cancel"
+    assert snap["attempts"][-1]["billing_reset_required"] == (phase == "missing")
+    j.fault = ""
     assert snap["state"] == "quote" and not snap["committed"] and not snap["project_pending"]
     assert shots[0].run(lambda: pytest.fail("late request executed"))["phase"] == "closed_by_operator"
     run(j, offer(j), "pose")
     assert len(j.clicks) == 1
+
+
+def test_challenge_preserves_signal_pause_and_commitment(job):
+    approved = offer(job)
+    job.fault = "challenge"
+    with pytest.raises(RiskChallengedError) as caught:
+        run(job, approved, "pose")
+    assert caught.value.charged == "maybe" and not caught.value.retriable
+    snap = job.call()
+    assert snap["state"] == "stop" and snap["paused"] == caught.value.error_code
+    assert snap["committed"] == 2 and snap["matched"] == 0
+    with pytest.raises(RiskChallengedError):
+        run(job, approved, "pose")
+    assert len(job.clicks) == 1
