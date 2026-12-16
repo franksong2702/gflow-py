@@ -27,7 +27,7 @@ def envelope(task: Row, profile: str, project: str, token: str) -> Row:
     message: Row = dict(id=token, project=project, op="story", action=action)
     if action == "billing-check":
         return message
-    if action in ("billing-start", "billing-end") and re.fullmatch("[a-f0-9]{32}", str(task.get("nonce"))):
+    if action in ("billing-start", "billing-end", "billing-cancel") and re.fullmatch("[a-f0-9]{32}", str(task.get("nonce"))):
         return dict(message, nonce=task["nonce"])
     if action in ("references", "find", "editor-download"):
         return _editor_message(task, message)
@@ -62,6 +62,8 @@ def receipt(message: Row, reply: Row) -> Row:
     state, media = reply.get("state"), reply.get("media")
     if action == "billing-check" and not reply.get("error") and state == "readable":
         return dict(state="readable", submitted=False)
+    if action == "billing-cancel" and not reply.get("error") and state == "cleared":
+        return dict(state="cleared")
     if action in ("billing-start", "billing-end"):
         return _billing_receipt(action, reply)
     if not reply.get("error"):

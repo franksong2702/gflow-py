@@ -140,6 +140,17 @@ async function handle(current, msg) {
   current.render=msg.op==="generate";
   current.spent=false;
   try {
+    if(msg.op==="story" && msg.action==="billing-cancel"){
+      // Local only. A delayed cleanup must never discard another take's baseline.
+      const pair=current.activity;
+      const matched=pair?.before && /^[a-f0-9]{32}$/.test(msg.nonce) && pair.nonce===msg.nonce;
+      if(matched){
+        delete pair.before;
+        delete pair.nonce;
+      }
+      current.port.postMessage({id:msg.id,...(matched?{state:"cleared"}:{error:"unverified"})});
+      return;
+    }
     const tab = await chrome.tabs.get(current.id);
     if (current.busy!==msg.id) return;
     if (!tab.active || tab.url !== current.url || session !== current) throw Error();

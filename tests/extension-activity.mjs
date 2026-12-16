@@ -42,18 +42,18 @@ test("only the paired activity page can supply one debit, no account fields leav
   const ledger={id:2,url,status:"complete"};
   const sent=[];
   const port={onDisconnect:event(),onMessage:event(),postMessage:m=>sent.push(m),disconnect(){throw Error("disconnect");}};
-  let reloads=0;
+  let reloads=0,scripts=0;
   const chrome={
     action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
     tabs:{onUpdated:event(),onRemoved:event(),get:id=>id===1?flow:ledger,
       async reload(id){assert.equal(id,2);reloads++;await this.onUpdated.fire(id,{status:"complete"});}},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.2.2"}),connectNative:()=>port},
-    scripting:{executeScript({target}){return target.tabId===1?[{documentId:"flow",result:flow.url}]:
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.2.3"}),connectNative:()=>port},
+    scripting:{executeScript({target}){scripts++;return target.tabId===1?[{documentId:"flow",result:flow.url}]:
       [{documentId:"doc"+reloads,result:reloads?read(["51","22","10"],91):read(["22","10"])}]}}
   };
   vm.runInNewContext(worker,{chrome,readActivity(){},delta,setTimeout,clearTimeout});
   await chrome.action.onClicked.fire(flow);
-  await port.onMessage.fire({ready:true,version:"0.2.2",paused_reason:null,generation:true});
+  await port.onMessage.fire({ready:true,version:"0.2.3",paused_reason:null,generation:true});
   const act=action=>port.onMessage.fire({op:"story",project,action,nonce:"a".repeat(32),id:action});
   await act("billing-start");
   assert.equal(sent.at(-1).error,"unverified");
@@ -63,6 +63,15 @@ test("only the paired activity page can supply one debit, no account fields leav
   await chrome.action.onClicked.fire(ledger);
   await act("billing-check");
   assert.equal(sent.at(-1).state,"readable");
+  assert.equal(reloads,0);
+  await act("billing-start");
+  assert.equal(sent.at(-1).state,"baseline");
+  const count=scripts;
+  await port.onMessage.fire({op:"story",project,action:"billing-cancel",nonce:"b".repeat(32),id:"wrong"});
+  assert.equal(sent.at(-1).error,"unverified");
+  await act("billing-cancel");
+  assert.equal(sent.at(-1).state,"cleared");
+  assert.equal(scripts,count);
   assert.equal(reloads,0);
   await act("billing-start");
   assert.equal(sent.at(-1).state,"baseline");

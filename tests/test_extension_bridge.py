@@ -904,3 +904,18 @@ def test_disconnected_client_does_not_exclude_next_before_accept(home, monkeypat
     monkeypatch.setattr(bridge, "_native_read", lambda: dict(project=PROJECT, version=bridge.VERSION))
     monkeypatch.setattr(bridge, "_serve", queued)
     assert bridge.main() == 0
+
+
+def test_production_cleanup_binds_nonce_and_accepts_only_cleared(home):
+    with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        nonce = "c" * 32
+        for state in ("baseline", "cleared"):
+            future = pool.submit(bridge.control, "demo", PROJECT, "billing-cancel", nonce=nonce)
+            msg = read(proc)
+            assert msg["op"] == "story" and msg["action"] == "billing-cancel" and msg["nonce"] == nonce
+            send(proc, dict(id=msg["id"], state=state))
+            if state == "baseline":
+                with pytest.raises(ValidationError):
+                    future.result(5)
+            else:
+                assert future.result(5)["state"] == "cleared"

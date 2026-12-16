@@ -246,7 +246,8 @@ test("image quotes need no duration and malformed video jobs never become stills
   assert.equal(draft.clicks.length,0);
 });
 
-test("commit permit is document scoped and single use",async()=>{
+for(const stopped of [false,true])
+test(stopped?"worker forwards a pre-click stop after permit":"commit permit is document scoped and single use",async()=>{
   const event=()=>({addListener(f){this.fire=f;}});
   const sent=[],decisions=[];
   const tab={id:7,url:origin+pathname,active:true};
@@ -277,6 +278,14 @@ test("commit permit is document scoped and single use",async()=>{
   commit(sender);
   assert.deepEqual(decisions,[false,true,false]);
   assert.equal(sent.filter(m=>m.op==="commit").length,1);
+  if(stopped){
+    finish([{documentId:"doc",result:{error:"unverified",stopped_before_click:true}}]);
+    await result;
+    assert.equal(sent.at(-1).stopped_before_click,true);
+    assert.equal(sent.at(-1).id,"q");
+    assert.ok(!sent.some(m=>m.clicked || m.op==="dispatched"));
+    return;
+  }
   const report=who=>chrome.runtime.onMessage.fire({op:"dispatched",id:"q"},who,()=>{});
   report({...sender,documentId:"other"});
   assert(!sent.some(m=>m.op==="dispatched"));
