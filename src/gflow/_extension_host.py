@@ -91,7 +91,7 @@ def _line(conn: socket.socket) -> Row:
 
 def request(profile: str, project: str | None = None, assets: list[str] | None = None,
             duration: int | None = None, *, expected_project: str | None = None,
-            inspect: bool = False) -> Row:
+            inspect: bool = False, story_ids: list[str] | None = None) -> Row:
     task: Row = dict(profile=profile, op="ping")
     if inspect:
         if project is not None or expected_project is not None or assets or duration is not None:
@@ -106,6 +106,8 @@ def request(profile: str, project: str | None = None, assets: list[str] | None =
         validate(project, assets or [], duration)
         check_profile(profile)
         task.update(op="quote", project=project, assets=assets, duration=duration)
+        if story_ids is not None:
+            task["story_ids"] = story_ids
     return _request(task)
 
 
@@ -317,8 +319,11 @@ def _story(task: Row, profile: str, project: str, conn: socket.socket, notify) -
         token = secrets.token_hex(16)
         message = story.envelope(task, profile, project, token)
         if message["action"] == "upload":
-            conn.sendall(b"+")
-            story.transfer(conn, task.get("size", 0), message, _send)
+            try:
+                conn.sendall(b"+")
+                story.transfer(conn, task.get("size", 0), message, _send)
+            except OSError:
+                return {"error": "client_closed"}
         _send(message)
         reply = _wait_reply(conn, profile, token, notify)
         return dict(version=VERSION, **story.receipt(message, reply))
@@ -364,6 +369,8 @@ def _quote(task: Row, profile: str, project: str, conn: socket.socket, notify) -
         price = reply.get("credits")
         if reply.get("error") or type(price) is not int or price < 0:
             return {"error": "unverified"}
+        if "story_ids" in task and task["story_ids"] != reply.get("mediaIds"):
+            return {"error": "unverified", "stage": "attachments"}
         binding = _bind_quote(profile, project, names, seconds, price, reply.get("mediaIds"))
         return dict(version=VERSION, source="flow_web_extension", submitted=False, **binding,
                     model="Omni 1.2 Flash" if seconds else "Nano Banana 3", duration=seconds,

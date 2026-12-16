@@ -2,7 +2,7 @@
 
 For desktop Google Chrome on macOS and Linux. This opt-in CLI path uses an existing
 Chinese Flow project tab. It changes composer settings and selects project images
-to read the displayed price. The native bridge defaults to inspection and quotes. Uploads and downloads are not native commands.
+to read the displayed price. The native bridge defaults to inspection and quotes. The optional [storyboard preview](CHROME_STORYBOARD.md) adds PNG upload and original download controls when generation is enabled.
 It does not change the default CLI or MCP execution path. Offline fixtures cover
 the protocol and page logic. Live Chrome compatibility and risk outcomes are unverified.
 

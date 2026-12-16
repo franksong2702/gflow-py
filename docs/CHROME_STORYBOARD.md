@@ -1,0 +1,83 @@
+# Chrome storyboard preview · extension 0.2.0
+
+Offline development build. The extension and the native host must match. The
+existing CLI batch and MCP tools still use their own execution paths. Never
+retry a failed web shot through another transport or a new plan key.
+
+Use one active, empty Chinese Flow project tab with Omni 1.2 Flash selected.
+The opt-in generation launcher also allows trusted local processes to send PNGs
+and request original downloads. Chrome permissions are unchanged. Only use this
+mode on a trusted computer. Leave it disabled for normal inspection.
+
+## Plan and approvals
+
+Use a JSON object with project_id and steps. Each upload has op upload_image,
+a unique step_id and a path to a PNG up to 12 MiB. Reference earlier uploads
+as $step_id. Files are relative to the plan unless absolute. Use separate
+existing output directories and new output filenames. A video step looks like
+
+```json
+{
+  "op": "generate_video", "step_id": "first", "model": "omni",
+  "aspect": "9:16", "resolution": "720p", "duration": 6, "count": 1,
+  "start_frame": "$a", "end_frame": "$b", "prompt": "Example motion",
+  "download": true, "wait": true, "output": "first.mp4"
+}
+```
+
+Omit end_frame for a start-only shot. Use distinct prompts. All inputs,
+ordered frames, prompts, durations, destinations and prices are fixed per key.
+
+1. Run `gflow -p NAME --json extension storyboard plan.json --key KEY` for
+   local validation. No browser operations occur. Existing outputs are counted,
+   never adopted implicitly. Do not replay completed legacy plans.
+2. With permission to upload, add `--prepare`. This sends referenced PNGs
+   through Chrome, assigns content-derived names, and reads each web price
+   without clicking Generate. Originals can contain private metadata.
+   The default preserves the supplied prompt. **Automatic matching requires
+   explicit approval to add `--tag-prompts` at preparation time.** This appends
+   a visible random line such as `[Shot ID: …]` to each prompt and may influence
+   the generated content. Do not copy those tagged prompts to another session.
+3. Review prices, tracking mode and total. After separate approval to spend,
+   use the same base command with `--confirm APPROVAL --max-credits CAP`
+   instead of preparation flags. Each shot requires an unchanged fresh
+   browser price and ordered gallery IDs. The CLI waits for the current shot
+   before advancing. Use the identical command to resume. The budget is fixed.
+   A displayed price is an estimate, not a receipt of the actual charge.
+
+## Recovery and evidence
+
+A matching prompt alone yields a candidate only. In tagged mode a unique new
+pending card with the exact tagged prompt and stable ID during the five-second
+window permits tracking. This is UI evidence, not a provider-signed receipt.
+Missing or ambiguous evidence stops the board. A stale permit never authorizes
+a replacement click. Keep the plan, source files, profile and checkpoints.
+
+Automatic download requires a unique result card, a scoped 720p original menu,
+and a new MP4 containing the exact media UUID in its filename in ~/Downloads
+(or GFLOW_CHROME_DOWNLOADS). Install FFmpeg and ffprobe before execution.
+The CLI verifies portrait 720 by 1280, duration and SHA-256 before publishing
+without overwrite. Keep original downloads for recovery. To retry an interrupted
+file transfer, add `--retry-files` to preparation or approved resume. Approved
+resume can continue to subsequent paid shots. It never resubmits a reserved shot.
+
+If the browser omits IDs or uses a different filename, review the project,
+shot and original manually. For an existing attempt only, use
+
+```sh
+gflow -p NAME --json extension story-review plan.json --key KEY --shot 1 \
+  --click-id ATTEMPT_UUID --media-id VERIFIED_MEDIA_UUID \
+  --original /path/to/reviewed.mp4 --confirm-reviewed
+```
+
+The shot number starts at one. Read click_id from the error or from
+`extension status PROJECT --key SHOT_KEY`. This local operation relies on
+the operator for project and content identity. It validates the attempt,
+original and output path, preserves the reservation and never contacts Flow.
+Use a separate source file. An unverified candidate is insufficient for approval.
+Stop on a challenge and inspect the saved state. Do not change profiles.
+
+Live compatibility remains unverified, especially upload input handling,
+gallery visibility, exact card labels, stable UUIDs and original filenames.
+Offline tests exercise a four-input, six-shot plan with durations 6/4/3/4/3/3,
+including interruption after dispatch of the fifth shot.

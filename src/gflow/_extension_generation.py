@@ -47,8 +47,10 @@ class Shot:
         self.fingerprint = digest(["extension-v1", task["prompt"], task["assets"],
                                    task.get("duration"), self.cost, self.cap])
         self.inputs = task.get("story_ids")
+        self.tagged = bool(re.fullmatch(r"[0-9a-f]{32}", str(task.get("story_tag")))
+                           and task["prompt"].endswith("\n[Shot ID: " + str(task.get("story_tag")) + "]"))
         if self.inputs is not None:
-            self.fingerprint = digest([self.fingerprint, self.inputs])
+            self.fingerprint = digest([self.fingerprint, self.inputs, self.tagged])
         self.reserved = False
         self.granted = False
         self.quote_deadline = float("inf")
@@ -93,12 +95,15 @@ class Shot:
         if not (self.inputs and self.granted and reply.get("clicked") is True
                 and not reply.get("error") and _valid_id(media or "") and media not in self.inputs):
             return
-        record = self.store.status()
+        record = self.store.load()
+        if not record:
+            raise uncertain()
         row = record["steps"][0]
         if row.get("click_reported") and row["status"] == "uncertain":
-            row.update(status="running", phase="awaiting_result", media_ids=[media])
-            record.pop("status")
-            record.pop("current_step")
+            if self.tagged:
+                row.update(status="running", phase="awaiting_result", media_ids=[media])
+            else:
+                row["candidate"] = media
             self.store.save(record)
 
     def status(self, replay: bool) -> Row:

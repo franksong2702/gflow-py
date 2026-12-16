@@ -51,7 +51,13 @@ def read(p):
     assert select.select([p.stdout], [], [], 6)[0]
     header = p.stdout.read(4)
     assert header, p.stderr.read()
-    return json.loads(p.stdout.read(struct.unpack("=I", header)[0]))
+    size, = struct.unpack("=I", header)
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = p.stdout.read(size - len(buf))
+        assert chunk
+        buf.extend(chunk)
+    return json.loads(buf)
 
 
 @contextmanager
@@ -625,3 +631,93 @@ def test_connection_survives_idle_and_active_time_until_chrome_closes(home, monk
     finally:
         for sock in replies + pending:
             sock.close()
+
+
+def test_storyboard_six_shot_resume(home, monkeypatch):
+    """Real CLI, native host, PNG framing and filesystem. Only Chrome and codec are inert."""
+    from gflow import _storyboard as board
+    from uuid import UUID
+
+    steps, frames = [], {}
+    downloads = home / "Downloads"
+    downloads.mkdir()
+    for i, (seconds, refs) in enumerate(zip([6, 4, 3, 4, 3, 3], ["ab", "bc", "cd", "d", "d", "c"])):
+        for name in refs:
+            if name not in frames:
+                data = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + name.encode()*900000
+                (home / (name+".png")).write_bytes(data)
+                frames[name] = data
+                steps.append(dict(step_id=name, op="upload_image", path=name+".png"))
+        steps.append(dict(op="generate_video", step_id=f"s{i}", duration=seconds, prompt=f"inert {i}",
+                          model="omni", aspect="9:16", resolution="720p", count=1, wait=True, download=True,
+                          output=f"{i}.mp4", start_frame="$"+refs[0], **({"end_frame":"$"+refs[1]} if len(refs)>1 else {})))
+    plan = home / "plan.json"
+    plan.write_text(json.dumps(dict(project_id=PROJECT, steps=steps)))
+    args = ["extension", "storyboard", str(plan), "--key", "six"]
+    assert call(*args)["frames"] == [2, 2, 2, 1, 1, 1]
+    ids, clicks, originals = {}, [], []
+    monkeypatch.setattr(board, "_verify", lambda p, sec: str(UUID(p.read_text())))
+    with connected(render=True) as p, ThreadPoolExecutor(1) as pool:
+        def job():
+            if not select.select([p.stdout], [], [], 4)[0] and future.done():
+                pytest.fail(str(future.result()))
+            msg = read(p)
+            assert msg.get("id"), msg
+            return msg
+
+        def quote():
+            msg = job()
+            assert msg["op"] == "quote"
+            send(p, dict(id=msg["id"], credits=msg["duration"]*3, mediaIds=[ids[n] for n in msg["assets"]]))
+
+        future = pool.submit(call, *args, "--prepare", "--tag-prompts")
+        for i, data in enumerate(frames.values()):
+            buf = bytearray()
+            msg = job()
+            while msg["op"] == "png":
+                assert msg["offset"] == len(buf)
+                buf.extend(base64.b64decode(msg["data"]))
+                msg = job()
+            assert msg["action"] == "upload" and data == buf and msg["size"] == len(data)
+            assert msg["sha"] == hashlib.sha256(data).hexdigest()
+            mid = str(UUID(int=i+1))
+            ids["gf-"+msg["sha"][:24]+".png"] = mid
+            send(p, dict(id=msg["id"], state="found", media=mid))
+        for _ in range(6):
+            quote()
+        reviewed = future.result(5)
+        assert reviewed["prices"] == [18, 12, 9, 12, 9, 9]
+        args += ["--confirm", reviewed["approval"], "--max-credits"]
+        call(*args, "68", ok=False)
+        future = pool.submit(call, *args, "69", ok=False)
+        for i in range(6):
+            quote()
+            msg = job()
+            assert msg["track"] and msg["prompt"].startswith(f"inert {i}\n[Shot ID: ")
+            token, media = msg["id"], str(UUID(int=100+i))
+            send(p, dict(id=token, op="commit", credits=msg["credits"]))
+            assert read(p)["op"] == "commit_permit"
+            clicks.append(i)
+            send(p, dict(id=token, clicked=True, media=media))
+            watch = job()
+            assert watch["action"] == "watch" and watch["media"] == media
+            if i == 4:
+                send(p, dict(id=watch["id"], error="unverified"))
+                future.result(5)
+                call(*args, "70", ok=False)
+                future = pool.submit(call, *args, "69")
+                watch = job()
+                assert watch["action"] == "watch" and watch["media"] == media
+            send(p, dict(id=watch["id"], media=media, state="ready"))
+            msg = job()
+            assert msg["action"] == "original" and msg["media"] == media
+            originals.append(i)
+            (downloads / (media+".mp4")).write_text(media)
+            send(p, dict(id=msg["id"], media=media, state="requested"))
+        assert future.result(5)["status"] == "completed"
+    assert clicks == originals == list(range(6))
+    assert call(*args, "69")["estimated_committed"] == 69
+    assert [(home / f"{i}.mp4").read_text() for i in range(6)] == [str(UUID(int=100+i)) for i in range(6)]
+    (home / "4.mp4").write_text("foreign")
+    call(*args, "69", ok=False)
+    assert (home / "4.mp4").read_text() == "foreign"

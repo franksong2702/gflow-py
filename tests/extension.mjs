@@ -285,3 +285,35 @@ test("commit permit is document scoped and single use",async()=>{
   finish([{documentId:"doc",result:{clicked:true}}]);
   await result;
 });
+
+test("PNG chunks only enter the opted-in active document for their own upload",async()=>{
+  for(const mode of ["normal","paused","disabled","wrong-id","wrong-project","gap"]){
+    const event=()=>({addListener(f){this.fire=f;}});
+    const sent=[],runs=[];
+    const tab={id:7,url:origin+pathname,active:true};
+    const port={onMessage:event(),onDisconnect:event(),postMessage:m=>sent.push(m),disconnect(){}};
+    const story=()=>{};
+    const chrome={
+      action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
+      tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab},
+      runtime:{onMessage:event(),getManifest:()=>({version:"0.2.0"}),connectNative:()=>port},
+      scripting:{executeScript({args,func}){
+        if(!args)return [{documentId:"doc",result:tab.url}];
+        runs.push({args,func});
+        return [{documentId:"doc",result:{state:"found"}}];
+      }}
+    };
+    vm.runInNewContext(worker,{chrome,story,quote(){}});
+    await chrome.action.onClicked.fire(tab);
+    await port.onMessage.fire({ready:true,version:"0.2.0",paused_reason:mode==="paused"?"pause":null,generation:mode!=="disabled"});
+    await port.onMessage.fire({op:"png",id:"first",project:mode==="wrong-project"?"other":project,
+      offset:mode==="gap"?393216:0,data:"YWJj"});
+    await port.onMessage.fire({op:"story",project,id:mode==="wrong-id"?"other":"first",action:"upload",size:3});
+    if(mode==="normal"){
+      assert.equal(runs.length,1);
+      assert.equal(runs[0].func,story);
+      assert.deepEqual(Array.from(runs[0].args[0].chunks),["YWJj"]);
+      assert.equal(sent.at(-1).state,"found");
+    }else assert.equal(runs.length,0,mode);
+  }
+});

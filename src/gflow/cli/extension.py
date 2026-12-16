@@ -203,6 +203,7 @@ def shot_status(state: CliState, project: str, key: str) -> None:
             raise ValidationError("Not an extension shot.")
         return dict(status=record["status"], phase=row["phase"], revision=record["revision"],
                     click_id=row["click_id"], click_reported=row.get("click_reported", False),
+                    **({"candidate": row["candidate"]} if row.get("candidate") else {}),
                     stopped_before_click=row.get("stopped_before_click", False),
                     estimated_committed=record["budget"]["estimated_committed"], retriable=False)
     _emit_json(_run(execute()))
@@ -211,11 +212,14 @@ def shot_status(state: CliState, project: str, key: str) -> None:
 @extension.command("storyboard")
 @click.argument("plan", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--key", required=True)
+@click.option("--tag-prompts", "tagged", is_flag=True, help="Append visible random shot IDs for automatic matching.")
+@click.option("--retry-files", is_flag=True, help="Re-request missing file transfers, never repeat a paid click.")
 @click.option("--prepare", is_flag=True, help="Upload PNG inputs and collect web prices without submitting.")
 @click.option("--confirm", "approval", help="Approval digest from --prepare. Enables paid submission.")
 @click.option("--max-credits", "cap", type=click.IntRange(min=0))
 @click.pass_obj
-def storyboard(state: CliState, plan: Path, key: str, prepare: bool, approval: str | None, cap: int | None) -> None:
+def storyboard(state: CliState, plan: Path, key: str, prepare: bool, approval: str | None, cap: int | None,
+               tagged: bool, retry_files: bool) -> None:
     """Validate locally by default. Use identical arguments to resume an approved plan."""
     from .._storyboard import execute
 
@@ -224,5 +228,34 @@ def storyboard(state: CliState, plan: Path, key: str, prepare: bool, approval: s
             state.check_write(render=True)
             if state.storage or os.environ.get(STORAGE_ENV) or state.headed is False:
                 raise ValidationError("Use the registered Chrome profile.")
-        return execute(get_active_profile(state.profile), plan, key, prepare=prepare, approval=approval, cap=cap)
+        return execute(get_active_profile(state.profile), plan, key, prepare=prepare, approval=approval, cap=cap,
+                       tagged=tagged, retry_files=retry_files)
+    _emit_json(_run(run()))
+
+
+@extension.command("story-review")
+@click.argument("plan", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--key", required=True)
+@click.option("--shot", type=click.IntRange(min=1), required=True)
+@click.option("--click-id", required=True)
+@click.option("--media-id", required=True)
+@click.option("--original", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@click.option("--confirm-reviewed", is_flag=True, required=True)
+@click.pass_obj
+def review_story(state: CliState, plan: Path, key: str, shot: int, click_id: str, media_id: str,
+                 original: Path, confirm_reviewed: bool) -> None:
+    """Record a human-verified original for one attempt. Local only, no submission."""
+    from .._storyboard import Board, adopt, parse
+
+    async def run() -> dict:
+        if not confirm_reviewed:
+            raise ValidationError("Review required.")
+        try:
+            project, sources, videos = parse(plan)
+            board = Board(get_active_profile(state.profile), project, key, sources, videos)
+            with exclusive(board.path):
+                board.load()
+                return adopt(board, shot, click_id, media_id, original)
+        except (OSError, TypeError, KeyError, ValueError) as exc:
+            raise ValidationError("Check storyboard, original and checkpoint.") from exc
     _emit_json(_run(run()))

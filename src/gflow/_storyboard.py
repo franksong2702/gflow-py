@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import tempfile
 import time
@@ -17,7 +18,7 @@ from ._extension_generation import Shot, uncertain, validate_shot
 from ._mcp_pause import check_profile
 from ._story_bridge import MAX_PNG, png_digest
 from ._web_batch import _finish, _owner, _valid_id, _verify
-from .exceptions import ValidationError
+from .exceptions import GFlowError, ValidationError
 from .paths import _atomic_write_json
 
 
@@ -40,6 +41,7 @@ def _video(step: Row, inputs: dict, base: Path, project: str) -> Row:
     require(all(r in inputs for r in refs))
     hashes = [inputs[r][0] for r in refs]
     names = ["gf-" + h[:24] + ".png" for h in hashes]
+    require(type(step["duration"]) is int, "A video requires an explicit duration.")
     bridge.validate(project, names, step["duration"])
     validate_shot(dict(key=step["step_id"], assets=names, confirm=True, credits=0, cap=0, prompt=step["prompt"]))
     output = (base / step["output"]).absolute()
@@ -90,9 +92,13 @@ def publish(source: Path, target: Path, seconds: int, expected: str) -> None:
         os.link(staged, target)
 
 
+def download_dir() -> Path:
+    return Path(os.environ.get("GFLOW_CHROME_DOWNLOADS") or Path.home() / "Downloads").expanduser()
+
+
 def original(media: str, since: int) -> Path:
     # Never guess based on download order, titles or file size.
-    folder = Path.home() / "Downloads"
+    folder = download_dir()
     pattern = re.compile(r"(?<![a-z0-9])" + re.escape(media) + r"(?![a-z0-9])", re.I)
     for _ in range(90):
         files = [p for p in folder.glob("*.mp4") if pattern.search(p.stem)
@@ -108,6 +114,7 @@ class Board:
     def __init__(self, profile: str, project: str, key: str, sources: dict, videos: list[Row]):
         require(re.fullmatch("[A-Za-z0-9_-]{1,96}", key))
         self.profile, self.project = profile, project
+        self.retry_files = False
         self.sources, self.videos = sources, videos
         self.identity = digest(["story-v1", profile, project, key])
         self.path = BatchStore(profile, project, key).path.parent / (self.identity + ".story")
@@ -134,7 +141,7 @@ class Board:
     def upload(self) -> None:
         table = self.data["uploads"]
         for sha, path in self.sources.items():
-            if sha not in table:
+            if sha not in table or (self.retry_files and not table[sha]):
                 data = read_png(path)
                 require(png_digest(data) == sha)
                 table[sha] = None
@@ -149,24 +156,41 @@ class Board:
             self.save()
 
     def quote(self, v: Row) -> Row:
-        q = bridge.request(self.profile, self.project, v["assets"], v["duration"])
+        ids = [self.data["uploads"][h] for h in v["hashes"]]
+        q = bridge.request(self.profile, self.project, v["assets"], v["duration"], story_ids=ids)
         require(q.get("quote_id"), "Missing stable gallery IDs.")
         return q
 
-    def prepare(self) -> Row:
+    def prepare(self, tagged: bool = False) -> Row:
+        if "tags" not in self.data:
+            self.data["tags"] = [secrets.token_hex(16) for _ in self.videos] if tagged else []
+            self.save()
+        require(bool(self.data["tags"]) == tagged, "Cannot change tracking mode. Check --tag-prompts.")
+        for i in range(len(self.videos)):
+            require(len(self.prompt(i).encode()) <= 4096, "Prompt with tracking ID exceeds 4096 bytes.")
         self.upload()
         if "prices" not in self.data:
             self.data["prices"] = [self.quote(v)["estimated_credits"] for v in self.videos]
             self.save()
-        prices = self.data["prices"]
-        approval = digest([self.identity, self.data["plan"], self.data["uploads"], prices])
-        return dict(prices=prices, total=sum(prices), approval=approval, submitted=False)
+        return self.summary()
 
-    def task(self, index: int) -> Row:
+    def summary(self) -> Row:
+        prices = self.data["prices"]
+        approval = digest([self.identity, self.data["plan"], self.data["uploads"], prices, self.data["tags"]])
+        return dict(prices=prices, total=sum(prices), approval=approval, tagged=bool(self.data["tags"]), submitted=False)
+
+    def prompt(self, index: int) -> str:
+        text = self.videos[index]["prompt"]
+        if self.data.get("tags"):
+            return text + "\n[Shot ID: " + self.data["tags"][index] + "]"
+        return text
+
+    def task(self, index: int, cap: int | None = None) -> Row:
         v = self.videos[index]
         return dict(project=self.project, key=digest([self.identity, index]), assets=v["assets"],
-                    story_ids=[self.data["uploads"][h] for h in v["hashes"]], prompt=v["prompt"],
-                    duration=v["duration"], credits=self.data["prices"][index], cap=self.data["cap"], confirm=True)
+                    story_ids=[self.data["uploads"][h] for h in v["hashes"]], prompt=self.prompt(index),
+                    story_tag=self.data["tags"][index] if self.data.get("tags") else None,
+                    duration=v["duration"], credits=self.data["prices"][index], cap=self.data["cap"] if cap is None else cap, confirm=True)
 
     def submit(self, index: int, task: Row, shot: Shot) -> None:
         row = self.data["shots"][index]
@@ -176,9 +200,11 @@ class Board:
         require(not row, "Submission checkpoint missing. Inspect the shot before continuing.")
         quote = self.quote(self.videos[index])
         require(quote["estimated_credits"] == task["credits"], "Web price changed. No click authorized.")
+        # Shot.reserve durably records the attempt before issuing the permit.
+        # No second pre-permit checkpoint: a crash here can safely use the same key.
+        bridge.generate(self.profile, quote_id=quote["quote_id"], **task)
         row["intent"] = True
         self.save()
-        bridge.generate(self.profile, quote_id=quote["quote_id"], **task)
 
     def wait(self, media: str) -> None:
         for _ in range(120):
@@ -193,7 +219,7 @@ class Board:
         if target.exists():
             require(row.get("hash") and file_hash(target) == row["hash"])
             return
-        if "since" not in row:
+        if "since" not in row or self.retry_files:
             self.wait(media)
             row["since"] = time.time_ns()
             self.save()
@@ -217,7 +243,9 @@ class Board:
                 raise uncertain()
             row = record["steps"][0]
             if row["phase"] not in ("awaiting_result", "verified") or len(row["media_ids"]) != 1:
-                raise uncertain()
+                error = uncertain()
+                error.details.update(click_id=row["click_id"], candidate=row.get("candidate"))
+                raise error
             media = row["media_ids"][0]
             require(media not in [r.get("media") for r in self.data["shots"][:index]], "Reused result ID.")
             if row["phase"] != "verified":
@@ -229,21 +257,40 @@ class Board:
             self.data["shots"][index]["media"] = media
             self.save()
 
+    def advance_checked(self, i: int) -> None:
+        try:
+            check_profile(self.profile, render=True)
+            self.advance(i)
+        except (OSError, GFlowError) as cause:
+            err = cause if isinstance(cause, GFlowError) else uncertain()
+            err.details.update(shot=i+1, shot_key=digest([self.identity, i]), completed=i)
+            if self.data["shots"][i].get("intent"):
+                err.charged = "maybe"
+                err.retriable = False
+                err.next_action = "reconcile"
+            raise err from None
+
     def run(self, approval: str, cap: int) -> Row:
         require("prices" in self.data, "Prepare and approve this storyboard first.")
-        summary = self.prepare()
+        summary = self.summary()
         require(approval == summary["approval"] and summary["total"] <= cap == self.data.get("cap", cap),
                 "Approval or cumulative budget mismatch.")
+        require(shutil.which("ffprobe") and shutil.which("ffmpeg"), "Install FFmpeg before starting.")
+        require(download_dir().is_dir(), "Check the Chrome Downloads directory.")
+        for i in range(len(self.videos)):
+            validate_shot(self.task(i, cap))
         self.data["cap"] = cap
         self.save()
         for i in range(len(self.videos)):
-            check_profile(self.profile, render=True)
-            self.advance(i)
+            self.advance_checked(i)
         return dict(status="completed", shots=len(self.videos), estimated_committed=summary["total"])
 
 
-def execute(profile: str, plan: Path, key: str, *, prepare: bool, approval: str | None, cap: int | None) -> Row:
+def execute(profile: str, plan: Path, key: str, *, prepare: bool, approval: str | None, cap: int | None,
+            tagged: bool = False, retry_files: bool = False) -> Row:
     try:
+        require(not tagged or prepare, "Use --tag-prompts only with --prepare.")
+        require(not retry_files or prepare or approval is not None, "Specify prepare or resume.")
         project, sources, videos = parse(plan)
         if not prepare and approval is None and cap is None:
             return dict(uploads=len(sources), durations=[v["duration"] for v in videos],
@@ -254,6 +301,52 @@ def execute(profile: str, plan: Path, key: str, *, prepare: bool, approval: str 
         board = Board(profile, project, key, sources, videos)
         with exclusive(board.path):
             board.load()
-            return board.prepare() if prepare else board.run(str(approval), int(cap or 0))
+            board.retry_files = retry_files
+            return board.prepare(tagged) if prepare else board.run(str(approval), int(cap or 0))
     except (OSError, TypeError, KeyError, ValueError, AttributeError) as exc:
         raise ValidationError("Cannot verify plan, checkpoint or local file. Inspect before continuing.") from exc
+
+
+def adopt(board: Board, number: int, click: str, media: str, source: Path) -> Row:
+    """Explicit human review only. Never issue a browser command or refund a reservation."""
+    require(_valid_id(media) and _valid_id(click) and 1 <= number <= len(board.videos))
+    i = number - 1
+    require("cap" in board.data and media not in board.data["uploads"].values())
+    require(all(r.get("media") for r in board.data["shots"][:i]))
+    require(media not in [r.get("media") for r in board.data["shots"]])
+    shot = Shot(board.profile, board.task(i))
+    store = shot.store
+    with exclusive(store.path), exclusive(store.path.parent / "web-profile"):
+        shot.status(True)
+        record = store.load()
+        if not record or record.get("cancelled"):
+            raise uncertain()
+        row = record["steps"][0]
+        require(row["click_id"] == click and row["phase"] in ("reconcile", "closed_by_operator", "awaiting_result"))
+        require(not row["media_ids"] or row["media_ids"] == [media], "Different receipt already recorded.")
+        owner = _owner(store)
+        require(owner == (None if row["phase"] == "closed_by_operator" else [store.identity, click]))
+        _adopt_file(board, i, source, media)
+        row.update(status="completed", phase="verified", media_ids=[media], reviewed=True)
+        record["revision"] += 1
+        store.save(record, resolution=True)
+        _finish(store, record)
+        board.data["shots"][i]["media"] = media
+        board.save()
+        return dict(shot=number, status="reviewed", submitted=False)
+
+
+def _adopt_file(board: Board, i: int, source: Path, media: str) -> None:
+    v, state = board.videos[i], board.data["shots"][i]
+    target = Path(v["output"])
+    require(source.suffix.lower() == ".mp4" and source.resolve() != target)
+    checksum = file_hash(source)
+    require(state.get("hash", checksum) == checksum and state.get("review_id", media) == media)
+    require(checksum not in [r.get("hash") for r in board.data["shots"][:i]])
+    _verify(source, v["duration"])
+    state.update(hash=checksum, review_id=media, intent=True)
+    board.save()
+    if target.exists():
+        require(file_hash(target) == checksum)
+    else:
+        publish(source, target, v["duration"], checksum)

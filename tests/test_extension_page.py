@@ -247,7 +247,7 @@ async def test_rich_text_editor_and_existing_gallery_id(scene):
 
 
 @pytest.mark.parametrize("duration,count,price,mode", [
-    (None, 1, 0, "slow-ready"), (10, 2, 30, "rename"), (None, 1, 0, "dialog"), (None, 1, 0, "late"),
+    (10, 2, 30, "tracked"), (10, 2, 30, "ambiguous"), (None, 1, 0, "slow-ready"), (10, 2, 30, "rename"), (None, 1, 0, "dialog"), (None, 1, 0, "late"),
     (None, 2, 0, "rich"), (13, 1, 48, "ok"), (10, 2, 30, "ok"),
     (None, 1, 1, "price"), (None, 1, 0, "deny"), (None, 1, 0, "risk"),
     (None, 1, 0, "stuck"), (10, 2, 30, "summary"), (13, 1, 48, "animation"),
@@ -283,7 +283,15 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
           },240);
         };
       }
+      if(mode==="tracked" || mode==="ambiguous"){
+        job.track=true;
+        document.body.insertAdjacentHTML("beforeend",'<div role="group" aria-busy="true" aria-label="offline only" data-media-id="old"></div>');
+      }
       document.querySelector("#send").onclick=()=>{
+        if(job.track) {
+          for(const mid of (mode==="tracked"?["new"]:["new","second"]))
+            document.body.insertAdjacentHTML("beforeend",'<div role="group" aria-busy="true" aria-label="offline only" data-media-id="'+mid+'"></div>');
+        }
         if(mode==="slow-ready") elapsed=18001;
         clicks.push(editor.tagName==="TEXTAREA"?editor.value:editor.innerText);
         if(mode==="late")setTimeout(()=>document.body.insertAdjacentHTML("beforeend",
@@ -309,7 +317,10 @@ async def test_live_entry_on_inert_page(scene, duration, count, price, mode):
       return {reply:await quote(job), commits, clicks};
     }""", [job, mode])
     assert result["commits"] == ([] if mode in ("price", "summary", "typing", "stuck", "rename") else [price]), result
-    if mode == "late":
+    if mode in ("tracked", "ambiguous"):
+        assert result["reply"] == ({"clicked": True, "media": "new"} if mode == "tracked" else {"clicked": True})
+        assert result["clicks"] == [job["prompt"]]
+    elif mode == "late":
         assert result["clicks"] == [job["prompt"]]
         assert result["reply"]["clicked"] and result["reply"]["error"] == "risk"
     elif mode == "alert":
@@ -461,3 +472,86 @@ async def test_scene_check(scene, mode, duration, count, price, tmp_path):
     reason = {"tail-pixel": "different", "tail-same": "ambiguous", "tail-blocked": "unreadable"}
     if mode in reason:
         assert result["reply"]["evidence"] == reason[mode]
+
+
+async def test_story_controls(scene):
+    tab, _ = scene
+    source = (Path(__file__).parents[1] / "extension/story.js").read_text().replace("export ", "", 1)
+    result = await tab.evaluate("""async sha=>{
+      const location=new URL("https://flow.google.com/project/project");
+      const chrome={runtime:{sendMessage:async m=>m.op==="attached"}};
+      // about:blank has no secure-context crypto. The bridge separately hashes every PNG.
+      const crypto={subtle:{digest:async()=>new Uint8Array(32)}};
+      const args={project:"project",expectedURL:location.href,id:"stub",sha,media:"clip"};
+      document.body.innerHTML='<input type="file" accept="image/png"><div role="group" data-media-id="clip" aria-busy="true"><video></video><button aria-label="下载媒体内容" aria-controls="menu">get</button></div>';
+      const input=document.querySelector("input"), card=document.querySelector("div");
+      let uploads=0, picks=0;
+      input.onchange=()=>{
+        uploads++;
+        document.body.insertAdjacentHTML("beforeend",'<div role="group" aria-label="'+input.files[0].name+'"><img alt="显示用户图片的图块" data-media-id="img"></div>');
+      };
+      const button=document.querySelector("button");
+      button.onclick=()=>{
+        button.setAttribute("aria-expanded","true");
+        document.body.insertAdjacentHTML("beforeend",'<div role="menu" id="menu"><button role="menuitem">720p 原始尺寸</button><button role="menuitem">4K</button></div>');
+        document.querySelector("[role=menuitem]").onclick=()=>picks++;
+      };
+    """ + source + """
+      const call=action=>story({...args,action,chunks:["YWJj"],size:3});
+      const found=await call("upload");
+      const again=await call("upload");
+      const pending=await call("watch");
+      card.setAttribute("aria-busy","false");
+      const ready=await call("watch");
+      const requested=await call("original");
+      card.after(card.cloneNode(true));
+      const duplicate=await call("watch");
+      document.body.insertAdjacentHTML("beforeend",'<div role="alert">unusual activity</div>');
+      const risk=await call("watch");
+      return {uploads,picks,found,again,pending,ready,requested,duplicate,risk};
+    }""", "0"*64)
+    assert result["uploads"] == result["picks"] == 1
+    assert result["found"] == result["again"] == {"state": "found", "media": "img"}
+    for key in ("pending", "ready", "requested"):
+        assert result[key] == {"state": key, "media": "clip"}
+    assert result["duplicate"] == {"error": "unverified"}
+    assert result["risk"] == {"error": "risk"}
+
+
+async def test_six_sequential_story_shots_in_one_document(scene):
+    from uuid import UUID
+    tab, _ = scene
+    source = (Path(__file__).parents[1] / "extension/quote.js").read_text().replace("export ", "", 1)
+    frames = [START, END, str(UUID(int=34)), str(UUID(int=35))]
+    await tab.evaluate("ids=>assets(ids)", frames[2:])
+    sequence = [(6, "01"), (4, "12"), (3, "23"), (4, "3"), (3, "3"), (3, "2")]
+    for i, (seconds, indexes) in enumerate(sequence):
+        ids = [frames[int(n)] for n in indexes]
+        job = dict(op="quote", project="project", expectedURL="https://flow.google.com/project/project",
+                   assets=[f"{n}.png" for n in ids], kind="video", duration=seconds, id="stub",
+                   prompt=f"offline fixture {i}\n[Shot ID: {i:032x}]")
+        media = str(UUID(int=500+i))
+        result = await tab.evaluate("""async ([job,media])=>{
+          const location=new URL(job.expectedURL), commits=[];
+          const chrome={runtime:{sendMessage:async m=>{
+            if(m.op==="commit") commits.push(m.credits);
+            return true;
+          }}};
+          const sendButton=document.querySelector("#send");
+          sendButton.onclick=()=>{
+            const card=document.createElement("div");
+            card.setAttribute("role","group");
+            card.setAttribute("aria-label",document.querySelector("textarea").value);
+            card.setAttribute("aria-busy","true");
+            card.dataset.mediaId=media;
+            document.body.append(card);
+            document.querySelector("#clear").click();
+          };
+        """ + source + """
+          const q=await quote(job);
+          const result=await quote({...job, op:"generate", track:true, credits:q.credits, expectedIds:q.mediaIds});
+          return {q,result,commits};
+        }""", [job, media])
+        assert result["q"] == {"credits": seconds*3, "mediaIds": ids}
+        assert result["commits"] == [seconds*3]
+        assert result["result"] == {"clicked": True, "media": media}
