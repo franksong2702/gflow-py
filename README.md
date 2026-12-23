@@ -199,9 +199,9 @@ allows reads. After operator review, clear the risk pause before logging in.
 
 **Pacing from v0.8.1.** MCP defaults to one pending output across images and videos
 (`GFLOW_MCP_MAX_PENDING_OUTPUTS=1`). Requests for multiple outputs need an explicit
-higher limit. Consecutive guarded writes from any local CLI, SDK or MCP process under the same
-`GFLOW_HOME` have a 30 s minimum
-gap plus 0–5 s jitter (`GFLOW_MIN_MUTATION_INTERVAL=30`). A new process also waits for the previous one. An interval of 0 turns this off, and a
+higher limit. Guarded writes from any local CLI, SDK or MCP process under the same
+`GFLOW_HOME` take turns, with a 30 s minimum gap between turns
+plus 0–5 s jitter (`GFLOW_MIN_MUTATION_INTERVAL=30`). A new process also waits for the previous one. Turns are taken right before sending, so a stalled browser can still send later than its turn. An interval of 0 turns this off, and a
 `RecaptchaTokenProvider` built without a profile only spaces its own writes.
 Automatic polling waits 10 s between the first checks, then 15 s, 22.5 s and at most
 30 s by default, shortened by the remaining wait budget. One-shot status checks stay

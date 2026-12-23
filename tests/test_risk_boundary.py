@@ -17,7 +17,6 @@ from gflow.cli.main import cli, CliState
 from gflow.client import FlowClient
 from gflow.exceptions import RiskChallengedError, ValidationError
 from gflow.mcp.server import _ClientManager, create_server
-from gflow.paths import get_profile_dir
 from gflow.types import MediaItem
 
 
@@ -54,7 +53,7 @@ def test_cli_persists_without_stats_and_blocks_mcp(monkeypatch):
     assert PauseStore("work").active() == "risk"
     assert PauseStore("other").owner("risk") == "work"
     assert _stats.report("work")["status"] == "disabled"
-    os.utime(get_profile_dir("work") / "mcp-risk.pause", (1, 1))
+    os.utime(PauseStore("work")._markers("risk")[0], (1, 1))
     monkeypatch.setattr(CliState, "make_client", lambda self: pytest.fail("replayed"))
     assert run("generate", "video", "test").exit_code == 6
     status = json.loads(run("mcp", "status").output)

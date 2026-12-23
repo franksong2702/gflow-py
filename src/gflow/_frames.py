@@ -20,10 +20,12 @@ def frames(rpc_id: str, body: str) -> Iterator[list[Any]]:
                 yield frame
 
 
-_RISK_NAME = re.compile(r"(?<![\w-])(PUBLIC_ERROR_)?(UNUSUAL_ACTIVITY(_TOO_MUCH_TRAFFIC)?|USER_BANNED)(?![\w-])", re.IGNORECASE)
+_RISK_CODES = {"UNUSUAL_ACTIVITY": 49, "UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC": 50, "USER_BANNED": 76}
+_RISK_NAME = re.compile(rf"(?<![\w-])(?:PUBLIC_ERROR_)?({'|'.join(_RISK_CODES)})(?![\w-])", re.IGNORECASE)
 
 
-def names_risk(detail: list) -> bool:
-    """A status message that carries the exact name. Unknown detail types are not evidence."""
-    message = detail[1] if len(detail) > 1 else None
-    return isinstance(message, str) and bool(_RISK_NAME.search(message))
+def named_risk(detail: Any) -> int | None:
+    """Public risk code whose exact name is in the status message. Unknown detail types are not evidence."""
+    message = detail[1] if isinstance(detail, list) and len(detail) > 1 else None
+    found = _RISK_NAME.search(message) if isinstance(message, str) else None
+    return _RISK_CODES[found[1].upper()] if found else None

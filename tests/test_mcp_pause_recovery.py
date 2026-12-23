@@ -32,7 +32,7 @@ async def test_operator_recovery_survives_restart_and_only_risk_is_shared(reason
     with pytest.raises(ToolError, match=signal.error_code):
         await (await first.get_tool("flow_generate_video")).fn(prompt="test", wait=False)
 
-    marker = PauseStore("work").directory / f"mcp-{reason}.pause"
+    [marker] = PauseStore("work")._markers(reason)
     assert "private" not in marker.read_text()
     assert json.loads(marker.read_text())["reason"] == reason
     os.utime(marker, (1_600_000_000, 1_600_000_000))
@@ -60,7 +60,8 @@ def test_operator_clear_is_reason_specific():
     store = PauseStore("work")
     store.record("risk")
     store.record("quota")
-    os.utime(store._path("risk"), (1, 1))
+    for marker in store._markers("risk"):
+        os.utime(marker, (1, 1))
     assert store.active() == "risk"
     result = CliRunner().invoke(cli, ["-p", "work", "mcp", "resume", "--reason", "risk", "--confirm"])
     assert result.exit_code == 0

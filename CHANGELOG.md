@@ -17,8 +17,9 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   Quota pauses stay per profile.
 - **Migration:** `gflow mcp resume --reason risk --confirm` is refused for 24 hours
   after the last risk signal. The operator can add `--before-cooldown`. Agents must not.
-- The 30 s gap between guarded writes is now stored on disk and shared by separate
-  CLI, SDK and MCP processes. Before this, every new process skipped it.
+- The 30 s gap between guarded write turns is now stored on disk and shared by separate
+  CLI, SDK and MCP processes. Before this, every new process skipped it. A turn is
+  taken right before sending. A browser that stalls afterwards can still send late.
 - `gflow --json mcp status` names the paused profile and the remaining cooldown.
 
 ### Fixed

@@ -66,7 +66,8 @@ def test_quota_blocks_only_renders_and_resume_reenables_cli(profile, monkeypatch
     assert run("create", "test", "--no-use").exit_code == 0
     assert run("list").exit_code == 0
     profile.record("risk")
-    os.utime(profile._path("risk"), (1, 1))
+    for marker in profile._markers("risk"):
+        os.utime(marker, (1, 1))
     for reason in ("risk", "quota"):
         assert run("mcp", "resume", "--reason", reason, "--confirm").exit_code == 0
     result = run("generate", "video", "test")

@@ -385,27 +385,28 @@ async def _read_browser_session(context: Any, dest_storage: Path, profile: str) 
     event(profile, "request_browser_verify")
     watch = BrowserWatch(context, profile)
     await watch.goto(page, f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
-    if _is_unauthenticated_flow_url(page.url):
+    with watch.guard():
+        if _is_unauthenticated_flow_url(page.url):
+            return None
+        for _ in range(15):
+            snlm0e = await page.evaluate(
+                "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
+            )
+            if snlm0e:
+                await asyncio.sleep(0.8)
+                dest_storage.parent.mkdir(parents=True, exist_ok=True)
+                watch.check()
+                await context.storage_state(path=str(dest_storage))
+                try:
+                    os.chmod(dest_storage, 0o600)
+                except OSError:
+                    pass
+                jar = load_cookies_from_storage(dest_storage)
+                # Do NOT RotateCookies here: an extra HTTP-side rotation immediately
+                # diverges storage_state.json from the browser_profile's native cookies.
+                return jar
+            await asyncio.sleep(0.4)
         return None
-    for _ in range(15):
-        snlm0e = await page.evaluate(
-            "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
-        )
-        if snlm0e:
-            await asyncio.sleep(0.8)
-            dest_storage.parent.mkdir(parents=True, exist_ok=True)
-            watch.check()
-            await context.storage_state(path=str(dest_storage))
-            try:
-                os.chmod(dest_storage, 0o600)
-            except OSError:
-                pass
-            jar = load_cookies_from_storage(dest_storage)
-            # Do NOT RotateCookies here: an extra HTTP-side rotation immediately
-            # diverges storage_state.json from the browser_profile's native cookies.
-            return jar
-        await asyncio.sleep(0.4)
-    return None
 
 
 async def _open_recovery_context(p: Any, browser_dir: Path, profile: str) -> Any:

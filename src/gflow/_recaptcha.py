@@ -46,7 +46,7 @@ BROWSER_ENGINE_ENV = "GFLOW_BROWSER_ENGINE"
 ALLOW_BUNDLED_CHROMIUM_ENV = "GFLOW_ALLOW_BUNDLED_CHROMIUM"
 DEFAULT_MIN_MUTATION_INTERVAL_SECONDS = 30.0
 DEFAULT_MUTATION_JITTER_SECONDS = 5.0
-MAX_SLOT_ROUNDS = 4
+MAX_SLOT_GAPS = 4  # give up on the shared write slot after this many gaps
 
 
 def _allow_bundled_chromium() -> bool:
@@ -236,10 +236,12 @@ class RecaptchaTokenProvider:
         if interval <= 0.0 or not self._profile:
             return await self._mint_unlocked(page, action)
         gap = interval + random.uniform(0.0, min(DEFAULT_MUTATION_JITTER_SECONDS, interval * 0.25))
-        for _ in range(MAX_SLOT_ROUNDS):
-            while (wait := _pacing.claim(gap, take=False)) > 0:
+        deadline = time.monotonic() + MAX_SLOT_GAPS * gap
+        while time.monotonic() < deadline:
+            if (wait := _pacing.claim(gap, take=False)) > 0:
                 await asyncio.sleep(wait)
                 self._check_risk_stop()
+                continue
             token = await self._mint_unlocked(page, action)
             if _pacing.claim(gap) <= 0:
                 return token
@@ -265,8 +267,7 @@ class RecaptchaTokenProvider:
             except Exception:
                 pass
             self._profile_lease = None
-        self._page = None
-        self._watch = None
+        self._page = None  # _watch stays, so callers can still read what it saw
         self._context = None
         self._browser = None
         self._pw = None
@@ -351,6 +352,7 @@ class RecaptchaTokenProvider:
                 return self._page
             await self._close_unlocked()
 
+        self._watch = None
         require_display()
         if self._browser_engine == "patchright":
             try:
@@ -600,15 +602,21 @@ class RecaptchaTokenProvider:
             for attempt in range(2):
                 try:
                     await self._pace_unlocked()
-                    self._check_risk_stop()
+                    self._begin()
                     page = await self._ensure_page(project_id=project_id)
                     tok = await self._mint_unlocked(page, action)
+                    self._check_watch()
                     self._last_mutation_ts = time.monotonic()
                     self._schedule_idle_close()
                     return tok
+                except RiskChallengedError:
+                    await self._close_unlocked()
+                    raise
                 except GFlowError:
+                    await self._prefer_risk()
                     raise
                 except Exception as exc:
+                    await self._prefer_risk()
                     await self._close_unlocked()
                     if attempt == 0:
                         await asyncio.sleep(1.0)
@@ -625,6 +633,19 @@ class RecaptchaTokenProvider:
     def _check_risk_stop(self) -> None:
         if self._profile:
             check_profile(self._profile)
+
+    def _begin(self) -> None:
+        self._check_risk_stop()
+        if self._profile and self._watch is not None:
+            self._watch.reset()
+
+    async def _prefer_risk(self, sent_rpc_id: str | None = None) -> None:
+        """A block the browser saw outranks the error that followed it."""
+        try:
+            self._check_watch(sent_rpc_id)
+        except RiskChallengedError:
+            await self._close_unlocked()
+            raise
 
     def _check_watch(self, sent_rpc_id: str | None = None) -> None:
         if self._watch is not None:
@@ -649,7 +670,7 @@ class RecaptchaTokenProvider:
                 sent_rpc_id: str | None = None
                 try:
                     await self._pace_unlocked()
-                    self._check_risk_stop()
+                    self._begin()
                     page = await self._ensure_page(project_id=project_id)
                     token = await self._token_in_slot(page, action)
                     rpc_id, payload = build_fn(token)
@@ -714,6 +735,7 @@ class RecaptchaTokenProvider:
                     await self._close_unlocked()  # nothing more to do here; free the browser profile
                     raise
                 except GFlowError as exc:
+                    await self._prefer_risk(sent_rpc_id if dispatched else None)
                     if dispatched:
                         if exc.charged == "maybe" and exc.next_action == "retry":
                             exc.retriable = False
@@ -726,10 +748,8 @@ class RecaptchaTokenProvider:
                         continue
                     raise
                 except Exception as exc:
-                    try:
-                        self._check_watch(sent_rpc_id if dispatched else None)
-                    finally:
-                        await self._close_unlocked()
+                    await self._prefer_risk(sent_rpc_id if dispatched else None)
+                    await self._close_unlocked()
                     if not dispatched and attempt == 0:
                         await asyncio.sleep(1.0)
                         continue

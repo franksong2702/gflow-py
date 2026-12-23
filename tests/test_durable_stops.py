@@ -133,13 +133,16 @@ def test_resume_needs_cooldown_and_new_signal_restarts_it():
     store = PauseStore("work")
     args = ["-p", "work", "mcp", "resume", "--reason", "risk", "--confirm"]
     store.record("risk")
-    os.utime(store._path("risk"), (time.time() - 23 * 3600,) * 2)
+    for marker in store._markers("risk"):
+        os.utime(marker, (time.time() - 23 * 3600,) * 2)
     refused = CliRunner().invoke(cli, args)
     assert refused.exit_code == 1 and "more hours" in refused.output and store.active() == "risk"
-    os.utime(store._path("risk"), (time.time() - 25 * 3600,) * 2)
+    for marker in store._markers("risk"):
+        os.utime(marker, (time.time() - 25 * 3600,) * 2)
     store.record("risk")
     assert CliRunner().invoke(cli, args).exit_code == 1
-    os.utime(store._path("risk"), (time.time() - 25 * 3600,) * 2)
+    for marker in store._markers("risk"):
+        os.utime(marker, (time.time() - 25 * 3600,) * 2)
     assert CliRunner().invoke(cli, args).exit_code == 0 and store.active() is None
 
 
@@ -296,16 +299,31 @@ def test_profile_path_that_is_a_file_fails_closed(home):
     check_profile("other")
 
 
-def test_new_signal_cannot_be_cleared_with_the_old_one(monkeypatch):
+def test_signal_during_a_clear_survives(monkeypatch):
     store = PauseStore("work")
     store.record("risk")
-    os.utime(store._path("risk"), (1, 1))
-    with store._exclusive():  # a recorder holds the lock while the operator clears
-        with pytest.raises(OSError):
-            with locked(store.directory.parent.parent / ".pause.lock"):
-                pytest.fail("clear could interleave with record")
-    store.record("risk")
-    assert store.clear_if_cooled("risk")[0] is False and store.active() == "risk"
+    for marker in store._markers("risk"):
+        os.utime(marker, (1, 1))
+    check = store._cooldown
+
+    def interleaved(*args):
+        wait = check(*args)
+        PauseStore("work").record("risk")
+        return wait
+
+    monkeypatch.setattr(store, "_cooldown", interleaved)
+    assert store.clear_if_cooled("risk") == (True, 0.0)
+    assert store.active() == "risk" and PauseStore("work").cooldown_remaining("risk") > 86000
+
+
+def test_marker_from_an_older_version_still_pauses_and_clears():
+    store = PauseStore("work")
+    store.directory.mkdir(parents=True)
+    old = store.directory / "mcp-risk.pause"
+    old.touch()
+    assert PauseStore("other").active() == "risk"
+    os.utime(old, (1, 1))
+    assert store.clear_if_cooled("risk") == (True, 0.0) and not old.exists()
 
 
 def test_symlinked_marker_is_replaced_not_followed(home):
@@ -313,7 +331,7 @@ def test_symlinked_marker_is_replaced_not_followed(home):
     store.directory.mkdir(parents=True)
     target = home / "unrelated"
     target.write_text("keep")
-    store._path("risk").symlink_to(target)
+    (store.directory / "mcp-risk.pause").symlink_to(target)
     store.record("risk")
     assert target.read_text() == "keep" and store.cooldown_remaining("risk") > 86000
 
@@ -444,14 +462,32 @@ async def test_unreadable_navigation_body_does_not_hide_the_event():
         await watch.goto(page, url)
 
 
-async def test_losing_the_slot_mints_again_and_gives_up_without_sending(monkeypatch, tmp_path):
+async def test_losing_the_slot_gives_up_without_sending(monkeypatch, tmp_path):
     clock = Clock(monkeypatch)
     provider, sent = guarded(monkeypatch, tmp_path, clock, "a")
-    monkeypatch.setattr(_pacing, "claim", lambda gap, take=True: 1.0 if take else 0.0)
+    monkeypatch.setattr(_pacing, "claim", lambda gap, take=True: 5.0 if take else 0.0)
+
+    monkeypatch.setattr(_recaptcha, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    async def mint(*args):
+        await clock.sleep(10)
+        return "token"
+
+    provider._mint_unlocked = mint
     with pytest.raises(GFlowError) as err:
         await submit(provider)
+    assert err.value.details["cause"] == "PACING_CONTENTION" and err.value.charged == "no" and not sent
+
+
+async def test_stuck_slot_lock_has_a_deadline(home, monkeypatch, tmp_path):
+    clock = Clock(monkeypatch)
+    provider, sent = guarded(monkeypatch, tmp_path, clock, "a")
+    monkeypatch.setattr(_recaptcha, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    provider._min_mutation_interval = 0.4
+    with locked(home / ".last-guarded-write.lock"), pytest.raises(GFlowError) as err:
+        await submit(provider)
     assert err.value.details["cause"] == "PACING_CONTENTION" and not sent
-    assert provider._mint_unlocked.await_count == _recaptcha.MAX_SLOT_ROUNDS
+    provider._mint_unlocked.assert_not_awaited()
 
 
 async def test_pause_during_the_wait_stops_before_minting(monkeypatch, tmp_path):
@@ -488,14 +524,6 @@ def test_readonly_profile_still_stops_other_processes(home):
         store.directory.chmod(0o700)
 
 
-def test_busy_pause_lock_never_loses_a_signal(home):
-    with locked(home / ".pause.lock"):
-        begun = time.monotonic()
-        PauseStore("work").record("risk")
-        assert time.monotonic() - begun < 2
-    assert PauseStore("work").active() == "risk"
-
-
 @pytest.mark.parametrize("status", [200, 401, 429])
 def test_named_risk_in_any_matching_frame_wins(status):
     def frame(code, text):
@@ -520,6 +548,87 @@ def test_block_form_variants():
     (None, False),
 ])
 def test_only_an_exact_name_in_the_status_message_is_risk(message, risk):
-    from gflow._frames import names_risk
+    from gflow._frames import named_risk
 
-    assert names_risk([7, message]) is risk
+    assert (named_risk([7, message]) is not None) is risk
+
+
+def test_risk_text_keeps_its_exact_code_and_does_not_override_a_rate_limit():
+    from gflow._rpc import _classify_rpc_error
+    from gflow.exceptions import RateLimitedError
+
+    err = _classify_rpc_error("mock", 8, [8, "PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC"])
+    assert isinstance(err, RiskChallengedError) and err.details["public_error_code"] == 50
+    limited = [8, None, [["PublicAitkError", [51]], ["unknown", ["USER_BANNED_EXTRA"]]]]
+    assert isinstance(_classify_rpc_error("mock", 8, limited), RateLimitedError)
+
+
+@pytest.mark.parametrize("form,blocked", [
+    ("<form class=a id=captcha-form>", True), ('<form data-id="captcha-form">', False),
+    ('<form id="captcha-form-preview">', False), ("<form id=captcha-form-preview>", False),
+])
+def test_only_the_exact_form_id_counts(form, blocked):
+    assert is_block_body(200, form) is blocked
+
+
+async def test_block_is_saved_the_moment_it_is_seen(monkeypatch, tmp_path):
+    provider, sent, block = watched(monkeypatch, tmp_path)
+    block()
+    assert PauseStore("other").active() == "risk"
+
+
+@pytest.mark.parametrize("error", [auth.AuthError("signed out"), RuntimeError("timeout")])
+@pytest.mark.parametrize("token_only", [False, True])
+async def test_block_outranks_a_later_preparation_error(monkeypatch, tmp_path, error, token_only):
+    provider, sent, block = watched(monkeypatch, tmp_path)
+    provider._context = context = AsyncMock()
+
+    async def page(**kwargs):
+        block()
+        await provider._close_unlocked()
+        raise error
+
+    provider._ensure_page = page
+    with pytest.raises(RiskChallengedError) as err:
+        await (provider.get_token("VIDEO_GENERATION") if token_only else submit(provider))
+    assert err.value.charged == "no" and not sent
+    context.close.assert_awaited()
+
+
+async def test_token_only_call_frees_the_browser_on_risk(monkeypatch, tmp_path):
+    provider, sent, block = watched(monkeypatch, tmp_path)
+    provider._context = context = AsyncMock()
+
+    async def mint(*args):
+        block()
+        return "token"
+
+    provider._mint_unlocked = mint
+    with pytest.raises(RiskChallengedError):
+        await provider.get_token("VIDEO_GENERATION")
+    context.close.assert_awaited_once()
+
+
+async def test_cleared_block_does_not_stop_the_next_call(monkeypatch, tmp_path):
+    provider, sent, block = watched(monkeypatch, tmp_path)
+    block()
+    PauseStore("a").clear("risk")
+    with pytest.raises(GFlowError) as err:  # the fake reply is not a real frame
+        await submit(provider)
+    assert len(sent) == 1 and not isinstance(err.value, RiskChallengedError)
+
+
+async def test_block_during_session_recovery_is_not_a_plain_failure(tmp_path, monkeypatch):
+    context = MagicMock()
+    page = AsyncMock(url="https://flow.google.com/")
+    page.goto.return_value = None
+    context.pages = [page]
+
+    async def evaluate(*args):
+        context.on.call_args.args[1](SimpleNamespace(url=SORRY, resource_type="xhr"))
+
+    page.evaluate = evaluate
+    monkeypatch.setattr(auth.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RiskChallengedError):
+        await auth._read_browser_session(context, tmp_path / "s.json", "work")
+    assert PauseStore("work").active() == "risk"

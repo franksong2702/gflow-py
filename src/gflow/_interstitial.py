@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable
-from typing import Any, NoReturn
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from ._mcp_pause import capture_risk
+from ._mcp_pause import capture_risk, persist_risk
 from .exceptions import RiskChallengedError
 
 _GOOGLE = ("google.com", "googleapis.com", "googleusercontent.com", "gstatic.com")
 # User text inside a Flow page is escaped, so this raw tag only occurs in the real form.
-_FORM = re.compile(r"""<form\b[^>]*\bid\s*=\s*["']?captcha-form\b""", re.IGNORECASE)
+_FORM = re.compile(
+    r"""<form\b[^>]*?\sid\s*=\s*(?:"captcha-form"|'captcha-form'|captcha-form(?=[\s/>]))""", re.IGNORECASE
+)
 _PHRASE = "unusual traffic from your computer network"
 
 
@@ -46,21 +49,18 @@ def is_block_body(status: int, text: str) -> bool:
     return bool(_FORM.search(text)) or (status >= 400 and _PHRASE in text)
 
 
-def _stop(profile: str | None, charged: str = "no") -> NoReturn:
-    with capture_risk(profile):
-        error = RiskChallengedError(
-            "Google returned a traffic block page. Stop automated calls and review the account manually.",
-            details={"cause": "TRAFFIC_BLOCK_PAGE"},
-        )
-        if charged == "maybe":
-            error.charged, error.next_action = "maybe", "reconcile"
-        raise error
+def _blocked() -> RiskChallengedError:
+    return RiskChallengedError(
+        "Google returned a traffic block page. Stop automated calls and review the account manually.",
+        details={"cause": "TRAFFIC_BLOCK_PAGE"},
+    )
 
 
 def stop_if_blocked(profile: str | None, url: str, *, status: int = 0, text: str = "") -> None:
     """Save a risk pause and raise when a response or page is a Google block page."""
     if is_block_url(url) or is_block_body(status, text):
-        _stop(profile)
+        with capture_risk(profile):
+            raise _blocked()
 
 
 def response_hook(profile: Callable[[], str | None]) -> Callable[[httpx.Response], Awaitable[None]]:
@@ -88,28 +88,45 @@ class BrowserWatch:
 
     A page's own ``fetch`` hides a cross-origin redirect behind a TypeError. The browser
     still reports the redirected request, so the stop does not depend on page script.
+    The pause is saved as soon as the block is seen, whatever the caller does next.
     """
 
     def __init__(self, context: Any, profile: str | None) -> None:
         self._profile = profile
-        self._seen = False
+        self._error: RiskChallengedError | None = None
         context.on("request", self._request)
 
     def _request(self, request: Any) -> None:
         # Images and scripts are not an answer to this client's navigation or submission.
         if request.resource_type in ("document", "fetch", "xhr") and is_block_url(str(request.url)):
-            self._seen = True
+            self._error = _blocked()
+            if self._profile:
+                persist_risk(self._profile, self._error)
+
+    def reset(self) -> None:
+        """Forget a block whose saved pause the operator has cleared since."""
+        self._error = None
 
     def check(self, *, charged: str = "no") -> None:
-        if self._seen:
-            _stop(self._profile, charged)
+        if self._error is not None:
+            if charged == "maybe":
+                self._error.charged, self._error.next_action = "maybe", "reconcile"
+            raise self._error
+
+    @contextmanager
+    def guard(self) -> Iterator[None]:
+        """A block outranks whatever result or error the guarded steps end with."""
+        try:
+            yield
+        except Exception:
+            self.check()
+            raise
+        self.check()
 
     async def goto(self, page: Any, url: str, **kwargs: Any) -> None:
         """Navigate, then look for a block before any login, readiness or retry logic runs."""
-        try:
+        with self.guard():
             response = await page.goto(url, **kwargs)
-        finally:
-            self.check()
         stop_if_blocked(self._profile, str(page.url))
         kind = (response.headers.get("content-type") or "").lower() if response is not None else ""
         if response is not None and (response.status >= 400 or "html" in kind) and is_google_url(str(response.url)):

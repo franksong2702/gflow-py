@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import os
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from ._file_lock import locked
 from ._stats import event
 from .exceptions import ERR_INTERNAL, GFlowError, QuotaExceededError, RiskChallengedError
 from .paths import _PROFILE_RE, _atomic_write_json, get_active_profile, get_home_dir, get_profile_dir
 
-# Independent markers keep a concurrent quota signal from replacing a risk stop.
 PAUSES = {"risk": RiskChallengedError, "quota": QuotaExceededError}
 # Two local profiles can hold the same Google account, and gflow cannot tell offline.
 # A risk stop therefore blocks every profile under this GFLOW_HOME. Quota stays per profile.
@@ -23,42 +22,38 @@ RISK_COOLDOWN_SECONDS = 24 * 3600.0
 _UNSAVED_RISK: set[Path] = set()
 
 
-def _exists(path: Path) -> bool:
-    """Absence must be certain. Any other error propagates and counts as unreadable state."""
+def _listed(directory: Path, reason: str) -> list[Path]:
+    """Every marker for ``reason``. An unreadable directory raises, it never looks empty."""
     try:
-        path.lstat()
+        names = sorted(os.listdir(directory))
     except FileNotFoundError:
-        return False
-    return True
+        return []
+    return [directory / n for n in names if n.startswith(f"mcp-{reason}.") and n.endswith(".pause")]
 
 
 class PauseStore:
+    """Each signal is its own file, so no lock is needed.
+
+    Clearing deletes only the files it has just checked. A signal that arrives meanwhile
+    has another name and survives.
+    """
+
     def __init__(self, profile: str):
         self.directory = get_profile_dir(profile, create=False)
 
-    def _path(self, reason: str) -> Path:
+    def _held(self, reason: str) -> list[Path]:
         if reason not in PAUSES:
             raise ValueError("Unknown MCP pause reason")
-        return self.directory / f"mcp-{reason}.pause"
+        return _listed(self.directory, reason)
 
-    def _fallback(self) -> Path:
-        """Used when the profile directory refuses the marker, so other processes still stop."""
-        return self.directory.parent.parent / "mcp-risk.pause"
-
-    def _held(self, reason: str) -> bool:
-        return _exists(self._path(reason))
-
-    @contextmanager
-    def _exclusive(self) -> Iterator[None]:
-        """Recording a signal and clearing an old one must not interleave."""
-        self.directory.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with locked(self.directory.parent.parent / ".pause.lock", wait=0.5):
-            yield
+    def _markers(self, reason: str) -> list[Path]:
+        """This profile's markers, plus shared ones saved in the home directory."""
+        return self._held(reason) + (_listed(self.directory.parent.parent, reason) if reason in SHARED else [])
 
     def owner(self, reason: str) -> str | None:
         """Profile holding the marker: this one first, then any sibling for shared reasons."""
         shared = reason in SHARED
-        if self._held(reason) or (shared and (self.directory.parent in _UNSAVED_RISK or _exists(self._fallback()))):
+        if self._markers(reason) or (shared and self.directory.parent in _UNSAVED_RISK):
             return self.directory.name
         if not shared:
             return None
@@ -83,50 +78,47 @@ class PauseStore:
     def record(self, reason: str, code: int | None = None) -> None:
         # Presence alone is authoritative, even for stale or empty files.
         # The content is a note for the operator. A repeated signal restarts the cooldown.
-        # Replacing the file also replaces a symlink instead of writing through it.
         note = {"recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "reason": reason, "public_error_code": code}
+        name = f"mcp-{reason}.{uuid.uuid4().hex}.pause"
         try:
-            with self._exclusive():
-                self._save(reason, note)
-        except BlockingIOError:
-            # Saving the stop matters more than the lock. The replacement itself is atomic.
-            self._save(reason, note)
-
-    def _save(self, reason: str, note: dict) -> None:
-        try:
-            _atomic_write_json(self._path(reason), note)
+            _atomic_write_json(self.directory / name, note)
         except OSError:
             if reason not in SHARED:
                 raise
-            _atomic_write_json(self._fallback(), note)
+            # The profile directory refuses it. Other processes must still see the stop.
+            _atomic_write_json(self.directory.parent.parent / name, note)
 
     def cooldown_remaining(self, reason: str) -> float:
-        """Seconds before this profile's own risk marker may be cleared without an override."""
-        if reason != "risk":
+        """Seconds before this profile's own risk markers may be cleared without an override."""
+        return self._cooldown(reason, self._markers(reason))
+
+    def _cooldown(self, reason: str, markers: list[Path]) -> float:
+        newest = None
+        for path in markers if reason == "risk" else []:
+            try:
+                at = path.lstat().st_mtime
+            except FileNotFoundError:
+                continue
+            newest = at if newest is None else max(newest, at)
+        if newest is None:
             return 0.0
-        ages = [time.time() - p.lstat().st_mtime for p in (self._path(reason), self._fallback()) if _exists(p)]
-        if not ages:
-            return 0.0
-        age = min(ages)
-        return min(RISK_COOLDOWN_SECONDS, max(0.0, RISK_COOLDOWN_SECONDS - age))
+        return min(RISK_COOLDOWN_SECONDS, max(0.0, RISK_COOLDOWN_SECONDS - (time.time() - newest)))
 
     def clear(self, reason: str) -> bool:
-        with self._exclusive():
-            return self._clear(reason)
+        return self._remove(reason, self._markers(reason))
 
     def clear_if_cooled(self, reason: str) -> tuple[bool, float]:
-        """Clear unless the marker is recent, checking and deleting under one lock."""
-        with self._exclusive():
-            wait = self.cooldown_remaining(reason)
-            return (False, wait) if wait > 0 else (self._clear(reason), 0.0)
+        """Clear unless a marker is recent. Only the markers whose age was checked are deleted."""
+        markers = self._markers(reason)
+        wait = self._cooldown(reason, markers)
+        return (False, wait) if wait > 0 else (self._remove(reason, markers), 0.0)
 
-    def _clear(self, reason: str) -> bool:
+    def _remove(self, reason: str, markers: list[Path]) -> bool:
         if reason in SHARED:
             _UNSAVED_RISK.discard(self.directory.parent)
-        held = [p for p in (self._path(reason), *([self._fallback()] if reason in SHARED else [])) if _exists(p)]
-        for path in held:
+        for path in markers:
             path.unlink(missing_ok=True)
-        return bool(held)
+        return bool(markers)
 
 
 PAUSE_STATE_UNREADABLE = "PAUSE_STATE_UNREADABLE"
