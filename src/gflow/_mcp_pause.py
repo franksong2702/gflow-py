@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from ._filelock import locked
+from ._file_lock import locked
 from ._stats import event
 from .exceptions import ERR_INTERNAL, GFlowError, QuotaExceededError, RiskChallengedError
 from .paths import _PROFILE_RE, _atomic_write_json, get_active_profile, get_home_dir, get_profile_dir
@@ -19,8 +19,17 @@ PAUSES = {"risk": RiskChallengedError, "quota": QuotaExceededError}
 # A risk stop therefore blocks every profile under this GFLOW_HOME. Quota stays per profile.
 SHARED = frozenset({"risk"})
 RISK_COOLDOWN_SECONDS = 24 * 3600.0
-# Homes whose risk marker could not be saved. This process must still stop.
+# Homes where neither the profile nor the shared marker could be saved. This process must still stop.
 _UNSAVED_RISK: set[Path] = set()
+
+
+def _exists(path: Path) -> bool:
+    """Absence must be certain. Any other error propagates and counts as unreadable state."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 class PauseStore:
@@ -32,25 +41,26 @@ class PauseStore:
             raise ValueError("Unknown MCP pause reason")
         return self.directory / f"mcp-{reason}.pause"
 
+    def _fallback(self) -> Path:
+        """Used when the profile directory refuses the marker, so other processes still stop."""
+        return self.directory.parent.parent / "mcp-risk.pause"
+
     def _held(self, reason: str) -> bool:
-        try:
-            self._path(reason).lstat()
-        except FileNotFoundError:
-            return False
-        return True
+        return _exists(self._path(reason))
 
     @contextmanager
     def _exclusive(self) -> Iterator[None]:
         """Recording a signal and clearing an old one must not interleave."""
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with locked(self.directory.parent / ".pause.lock", wait=5.0):
+        self.directory.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with locked(self.directory.parent.parent / ".pause.lock", wait=0.5):
             yield
 
     def owner(self, reason: str) -> str | None:
         """Profile holding the marker: this one first, then any sibling for shared reasons."""
-        if self._held(reason) or (reason in SHARED and self.directory.parent in _UNSAVED_RISK):
+        shared = reason in SHARED
+        if self._held(reason) or (shared and (self.directory.parent in _UNSAVED_RISK or _exists(self._fallback()))):
             return self.directory.name
-        if reason not in SHARED:
+        if not shared:
             return None
         try:
             names = sorted(os.listdir(self.directory.parent))
@@ -75,17 +85,29 @@ class PauseStore:
         # The content is a note for the operator. A repeated signal restarts the cooldown.
         # Replacing the file also replaces a symlink instead of writing through it.
         note = {"recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "reason": reason, "public_error_code": code}
-        with self._exclusive():
+        try:
+            with self._exclusive():
+                self._save(reason, note)
+        except BlockingIOError:
+            # Saving the stop matters more than the lock. The replacement itself is atomic.
+            self._save(reason, note)
+
+    def _save(self, reason: str, note: dict) -> None:
+        try:
             _atomic_write_json(self._path(reason), note)
+        except OSError:
+            if reason not in SHARED:
+                raise
+            _atomic_write_json(self._fallback(), note)
 
     def cooldown_remaining(self, reason: str) -> float:
         """Seconds before this profile's own risk marker may be cleared without an override."""
         if reason != "risk":
             return 0.0
-        try:
-            age = time.time() - self._path(reason).lstat().st_mtime
-        except FileNotFoundError:
+        ages = [time.time() - p.lstat().st_mtime for p in (self._path(reason), self._fallback()) if _exists(p)]
+        if not ages:
             return 0.0
+        age = min(ages)
         return min(RISK_COOLDOWN_SECONDS, max(0.0, RISK_COOLDOWN_SECONDS - age))
 
     def clear(self, reason: str) -> bool:
@@ -101,11 +123,10 @@ class PauseStore:
     def _clear(self, reason: str) -> bool:
         if reason in SHARED:
             _UNSAVED_RISK.discard(self.directory.parent)
-        try:
-            self._path(reason).unlink()
-        except FileNotFoundError:
-            return False
-        return True
+        held = [p for p in (self._path(reason), *([self._fallback()] if reason in SHARED else [])) if _exists(p)]
+        for path in held:
+            path.unlink(missing_ok=True)
+        return bool(held)
 
 
 PAUSE_STATE_UNREADABLE = "PAUSE_STATE_UNREADABLE"

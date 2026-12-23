@@ -237,6 +237,7 @@ Risk and quota stops survive MCP restarts. Each profile stores separate
 A risk marker in any profile blocks all profiles under that `GFLOW_HOME`, because
 two profiles can hold the same Google account. Quota markers stay per profile.
 A marker notes when it was recorded and the public error code, if any.
+If the profile directory refuses the marker, it is saved as `GFLOW_HOME/mcp-risk.pause`.
 They never expire automatically. A risk stop takes precedence when both exist.
 
 1. Inspect `flow_scheduler_status`. Stop automation and ask the operator to verify

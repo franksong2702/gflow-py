@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from ._frames import frames
+from ._frames import frames, names_risk
 from ._interstitial import response_hook
 from ._mcp_pause import capture_risk, check_profile
 from ._session_policy import auto_recover_enabled
@@ -276,14 +276,16 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     base_details: dict[str, Any] = {"rpc_id": rpc_id}
     if code is not None:
         base_details["upstream_code"] = code
+    # Upstream text is for local classification only, never for error payloads.
+    low = " | ".join((pub_name or "", err_reason or "", str(detail))).lower()
+    if pub_code not in _RISK_CHALLENGED_PUBLIC_CODES and ("unusual_activity" in low or "user_banned" in low):
+        pub_code = 76 if "user_banned" in low else 49
+        pub_name = PUBLIC_ERROR_CODE_MAP[pub_code]
     if pub_name is not None:
         base_details["public_error"] = pub_name
         base_details["public_error_code"] = pub_code
     if err_reason in _PUBLIC_ERROR_NAME_TO_CODE:
         base_details["error_reason"] = err_reason
-
-    # Upstream text is for local classification only, never for error payloads.
-    low = " | ".join((pub_name or "", err_reason or "", str(detail))).lower()
 
     # 1. Decode explicit Google Flow `PublicAitkError` (`_.pta`) first (authoritative when present)
     if pub_code is not None:
@@ -314,11 +316,6 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     # 2. Canonical gRPC status codes inside Boq `wrb.fr` error frames:
     #    3 = INVALID_ARGUMENT, 5 = NOT_FOUND, 7 = PERMISSION_DENIED,
     #    8 = RESOURCE_EXHAUSTED, 14 = UNAVAILABLE, 16 = UNAUTHENTICATED
-    if any(k in low for k in ("unusual_activity", "user_banned")):
-        return RiskChallengedError(
-            f"Google Flow blocked automated request due to unusual activity or risk policy ({rpc_id}).",
-            details=base_details,
-        )
     if code == 16 or "unauthenticated" in low:
         return AuthError(
             f"AUTH_EXPIRED: Google Flow rejected session credentials on RPC {rpc_id} (code=16). "
@@ -416,7 +413,7 @@ def checked_frame(rpc_id: str, body: str) -> list[Any] | None:
             continue
         detail = frame[5]
         public, _, _ = _extract_boq_error_signals(detail)
-        if public in _RISK_CHALLENGED_PUBLIC_CODES:
+        if public in _RISK_CHALLENGED_PUBLIC_CODES or names_risk(detail):
             code = detail[0] if detail and isinstance(detail[0], int) else None
             raise _classify_rpc_error(rpc_id, code, detail)
     return first

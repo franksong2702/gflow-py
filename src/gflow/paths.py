@@ -16,7 +16,7 @@ HOME_ENV = "GFLOW_HOME"
 PROFILE_ENV = "GFLOW_PROFILE"
 STORAGE_ENV = "GFLOW_STORAGE_STATE"
 
-_PROFILE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+_PROFILE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
 
 
 def get_home_dir(*, create: bool = True) -> Path:

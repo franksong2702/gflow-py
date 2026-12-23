@@ -179,6 +179,9 @@ The page watches visible risk alerts and dialogs for five seconds after the
 click. Explicit warnings reported over a live connection pause the profile.
 A late warning, disconnected page or different UI may escape detection.
 Check Flow manually. No result is automatically attributed or downloaded.
+If the project tab itself is sent to a Google block page, the extension cannot read
+the new address. The bridge disconnects and a dispatched attempt stays blocked for
+review, but no profile risk pause is saved. Treat an unexplained disconnect as a stop.
 If the host stopped while preparing the project guard, a durable pre-permit
 marker allows manual closure even if the guard was never written. A missing
 guard after possible dispatch still blocks closure.

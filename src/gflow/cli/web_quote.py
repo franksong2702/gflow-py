@@ -65,10 +65,14 @@ async def _quote(state: CliState, project: str, assets: tuple[str, ...], duratio
                 try:
                     check_profile(profile)
                     tab = await ctx.new_page()
+                    watch = BrowserWatch(ctx, profile)
                     tab.set_default_timeout(4500)
-                    await BrowserWatch(ctx, profile).goto(tab, url, wait_until="domcontentloaded", timeout=30000)
+                    await watch.goto(tab, url, wait_until="domcontentloaded", timeout=30000)
                     await tab.get_by_role("button", name="设置触发器", exact=True).wait_for(timeout=15000)
-                    return await inspect_quote(tab, url, assets, duration, profile)
+                    try:
+                        return await inspect_quote(tab, url, assets, duration, profile)
+                    finally:
+                        watch.check()
                 finally:
                     await ctx.close()
     except GFlowError:

@@ -2,6 +2,8 @@
 import json
 import multiprocessing
 import os
+import subprocess
+import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -12,7 +14,7 @@ from click.testing import CliRunner
 
 from gflow import _pacing, _recaptcha, auth
 from gflow._interstitial import BrowserWatch, is_block_body, is_block_url, response_hook
-from gflow._filelock import locked
+from gflow._file_lock import locked
 from gflow._mcp_pause import PauseStore, check_profile, persist_risk
 from gflow._rpc import FlowHttpRpc
 from gflow.cli.main import cli
@@ -153,7 +155,7 @@ class Clock:
     def __init__(self, monkeypatch):
         self.now, self.waits = 1000.0, []
         claim = _pacing.claim
-        monkeypatch.setattr(_pacing, "claim", lambda gap: claim(gap, clock=lambda: self.now))
+        monkeypatch.setattr(_pacing, "claim", lambda gap, **kw: claim(gap, clock=lambda: self.now, **kw))
         monkeypatch.setattr(_recaptcha, "asyncio", SimpleNamespace(
             sleep=self.sleep, Lock=_recaptcha.asyncio.Lock, get_running_loop=_recaptcha.asyncio.get_running_loop))
 
@@ -222,7 +224,7 @@ async def test_hidden_cross_origin_block_is_seen_through_browser_events(monkeypa
 
     async def evaluate(*args):
         sent.append(1)
-        seen(SimpleNamespace(url=SORRY))
+        seen(SimpleNamespace(url=SORRY, resource_type="fetch"))
         raise TypeError("Failed to fetch")
 
     provider._page.evaluate = evaluate
@@ -300,7 +302,7 @@ def test_new_signal_cannot_be_cleared_with_the_old_one(monkeypatch):
     os.utime(store._path("risk"), (1, 1))
     with store._exclusive():  # a recorder holds the lock while the operator clears
         with pytest.raises(OSError):
-            with locked(store.directory.parent / ".pause.lock"):
+            with locked(store.directory.parent.parent / ".pause.lock"):
                 pytest.fail("clear could interleave with record")
     store.record("risk")
     assert store.clear_if_cooled("risk")[0] is False and store.active() == "risk"
@@ -340,7 +342,7 @@ async def test_risk_outranks_other_failures_in_one_poll(monkeypatch, tmp_path):
     assert PauseStore("work").active() == "risk"
 
 
-@pytest.mark.parametrize("content", ["broken", "", '{"at": NaN}', '{"at": Infinity}', "[]", '{"at": 9e99}'])
+@pytest.mark.parametrize("content", ["broken", "", '{"at": 1' + "0" * 400 + "}", '{"at": NaN}', '{"at": Infinity}', "[]", '{"at": 9e99}'])
 def test_claim_recovers_from_damaged_state(home, content):
     (home / "last-guarded-write.json").write_text(content)
     assert _pacing.claim(30, clock=lambda: 1000) == 30
@@ -383,3 +385,141 @@ def test_first_claim_never_waits_for_any_gap(home):
     for step in range(200):
         (home / "last-guarded-write.json").unlink(missing_ok=True)
         assert _pacing.claim(30 + step / 41, clock=lambda: 1798033397.904085) == 0
+
+
+def watched(monkeypatch, tmp_path, **kw):
+    provider, sent = guarded(monkeypatch, tmp_path, Clock(monkeypatch), "a", **kw)
+    context = MagicMock()
+    provider._watch = BrowserWatch(context, "a")
+    return provider, sent, lambda kind="document": context.on.call_args.args[1](
+        SimpleNamespace(url=SORRY, resource_type=kind))
+
+
+async def test_block_seen_while_preparing_sends_nothing(monkeypatch, tmp_path):
+    provider, sent, block = watched(monkeypatch, tmp_path)
+
+    async def mint(*args):
+        block()
+        return "token"
+
+    provider._mint_unlocked = mint
+    with pytest.raises(RiskChallengedError) as err:
+        await submit(provider)
+    assert not sent and err.value.charged == "no" and PauseStore("a").active() == "risk"
+
+
+async def test_block_seen_beside_a_normal_reply_still_stops_and_frees_the_browser(monkeypatch, tmp_path):
+    provider, sent, block = watched(monkeypatch, tmp_path)
+    provider._context = context = AsyncMock()
+
+    async def evaluate(*args):
+        block("fetch")
+        return {"status": 200, "text": "ok"}
+
+    provider._page.evaluate = evaluate
+    with pytest.raises(RiskChallengedError) as err:
+        await submit(provider)
+    assert err.value.charged == "maybe"
+    context.close.assert_awaited_once()
+
+
+def test_blocked_image_request_is_not_an_answer_to_us():
+    context = MagicMock()
+    watch = BrowserWatch(context, "work")
+    context.on.call_args.args[1](SimpleNamespace(url=SORRY, resource_type="image"))
+    watch.check()
+
+
+async def test_unreadable_navigation_body_does_not_hide_the_event():
+    context, url = MagicMock(), "https://flow.google.com/"
+    page = AsyncMock(url=url)
+    watch = BrowserWatch(context, "work")
+
+    async def text():
+        context.on.call_args.args[1](SimpleNamespace(url=SORRY, resource_type="document"))
+        raise RuntimeError("body gone")
+
+    page.goto.return_value = SimpleNamespace(url=url, status=200, headers={"content-type": "text/html"}, text=text)
+    with pytest.raises(RiskChallengedError):
+        await watch.goto(page, url)
+
+
+async def test_losing_the_slot_mints_again_and_gives_up_without_sending(monkeypatch, tmp_path):
+    clock = Clock(monkeypatch)
+    provider, sent = guarded(monkeypatch, tmp_path, clock, "a")
+    monkeypatch.setattr(_pacing, "claim", lambda gap, take=True: 1.0 if take else 0.0)
+    with pytest.raises(GFlowError) as err:
+        await submit(provider)
+    assert err.value.details["cause"] == "PACING_CONTENTION" and not sent
+    assert provider._mint_unlocked.await_count == _recaptcha.MAX_SLOT_ROUNDS
+
+
+async def test_pause_during_the_wait_stops_before_minting(monkeypatch, tmp_path):
+    clock = Clock(monkeypatch)
+    provider, sent = guarded(monkeypatch, tmp_path, clock, "a")
+    _pacing.claim(30)
+    sleep = clock.sleep
+
+    async def paused(seconds):
+        PauseStore("other").record("risk")
+        await sleep(seconds)
+
+    monkeypatch.setattr(_recaptcha.asyncio, "sleep", paused)
+    with pytest.raises(RiskChallengedError):
+        await submit(provider)
+    provider._mint_unlocked.assert_not_awaited()
+    assert not sent
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_readonly_profile_still_stops_other_processes(home):
+    store = PauseStore("work")
+    store.directory.mkdir(parents=True)
+    store.directory.chmod(0o500)
+    try:
+        error = RiskChallengedError("stop")
+        persist_risk("work", error)
+        assert "pause_storage_error" not in error.details
+        code = "from gflow._mcp_pause import PauseStore; print(PauseStore('other').active())"
+        assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip() == "risk"
+        assert store.clear_if_cooled("risk")[1] > 86000 and store.clear("risk")
+        assert PauseStore("other").active() is None
+    finally:
+        store.directory.chmod(0o700)
+
+
+def test_busy_pause_lock_never_loses_a_signal(home):
+    with locked(home / ".pause.lock"):
+        begun = time.monotonic()
+        PauseStore("work").record("risk")
+        assert time.monotonic() - begun < 2
+    assert PauseStore("work").active() == "risk"
+
+
+@pytest.mark.parametrize("status", [200, 401, 429])
+def test_named_risk_in_any_matching_frame_wins(status):
+    def frame(code, text):
+        return ["wrb.fr", "eb1hJf", None, None, None, [code, text], "generic"]
+
+    body = json.dumps([frame(16, "UNAUTHENTICATED"), frame(8, "PUBLIC_ERROR_UNUSUAL_ACTIVITY")])
+    with pytest.raises(RiskChallengedError) as err:
+        _recaptcha._parse_mutation_response("eb1hJf", {"status": status, "text": body})
+    assert err.value.details["public_error_code"] == 49
+
+
+def test_block_form_variants():
+    assert is_block_body(200, "<html><form method=post id='captcha-form'>")
+    assert not is_block_body(200, '<html><script>x = \'id="captcha-form"\'</script>')
+
+
+@pytest.mark.parametrize("message,risk", [
+    ("PUBLIC_ERROR_USER_BANNED", True),
+    ("denied: unusual_activity.", True),
+    ("PUBLIC_ERROR_USER_BANNED-extra", False),
+    ("no unusual activity", False),
+    (None, False),
+])
+def test_only_an_exact_name_in_the_status_message_is_risk(message, risk):
+    from gflow._frames import names_risk
+
+    assert names_risk([7, message]) is risk

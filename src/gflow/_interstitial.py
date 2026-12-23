@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, NoReturn
 from urllib.parse import urljoin, urlsplit
@@ -12,8 +14,8 @@ from ._mcp_pause import capture_risk
 from .exceptions import RiskChallengedError
 
 _GOOGLE = ("google.com", "googleapis.com", "googleusercontent.com", "gstatic.com")
-# User text inside a Flow page is escaped, so this raw attribute only occurs in the real form.
-_FORM = 'id="captcha-form"'
+# User text inside a Flow page is escaped, so this raw tag only occurs in the real form.
+_FORM = re.compile(r"""<form\b[^>]*\bid\s*=\s*["']?captcha-form\b""", re.IGNORECASE)
 _PHRASE = "unusual traffic from your computer network"
 
 
@@ -41,7 +43,7 @@ def is_block_body(status: int, text: str) -> bool:
     """A captcha form counts at any status. The plain sentence counts only on an error page."""
     if text.lstrip()[:1] != "<":
         return False
-    return _FORM in text or (status >= 400 and _PHRASE in text)
+    return bool(_FORM.search(text)) or (status >= 400 and _PHRASE in text)
 
 
 def _stop(profile: str | None, charged: str = "no") -> NoReturn:
@@ -94,7 +96,8 @@ class BrowserWatch:
         context.on("request", self._request)
 
     def _request(self, request: Any) -> None:
-        if is_block_url(str(request.url)):
+        # Images and scripts are not an answer to this client's navigation or submission.
+        if request.resource_type in ("document", "fetch", "xhr") and is_block_url(str(request.url)):
             self._seen = True
 
     def check(self, *, charged: str = "no") -> None:
@@ -110,5 +113,10 @@ class BrowserWatch:
         stop_if_blocked(self._profile, str(page.url))
         kind = (response.headers.get("content-type") or "").lower() if response is not None else ""
         if response is not None and (response.status >= 400 or "html" in kind) and is_google_url(str(response.url)):
-            text = await response.text()
+            text = ""
+            try:
+                text = await asyncio.wait_for(response.text(), 10)
+            except Exception:  # a page that moved on can lose its body; the events still count
+                pass
+            self.check()
             stop_if_blocked(self._profile, str(response.url), status=response.status, text=text)

@@ -394,6 +394,7 @@ async def _read_browser_session(context: Any, dest_storage: Path, profile: str) 
         if snlm0e:
             await asyncio.sleep(0.8)
             dest_storage.parent.mkdir(parents=True, exist_ok=True)
+            watch.check()
             await context.storage_state(path=str(dest_storage))
             try:
                 os.chmod(dest_storage, 0o600)
@@ -701,6 +702,7 @@ async def login_via_browser(
                                 pass
                     if authenticated:
                         await asyncio.sleep(1.5)
+                        watch.check()
                         await context.storage_state(path=str(dest))
                         event(resolved_profile, "session_login")
                         try:
