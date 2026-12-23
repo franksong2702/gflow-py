@@ -243,7 +243,7 @@ class RecaptchaTokenProvider:
                 self._check_risk_stop()
                 continue
             token = await self._mint_unlocked(page, action)
-            if _pacing.claim(gap) <= 0:
+            if time.monotonic() < deadline and _pacing.claim(gap) <= 0:
                 return token
         raise GFlowError(
             "Other local gflow processes keep taking the write slot. Nothing was submitted.",
@@ -351,6 +351,9 @@ class RecaptchaTokenProvider:
                     await self._navigate_and_wait_gre(f"{FLOW_BASE_URL}/project/{project_id}")
                 return self._page
             await self._close_unlocked()
+            # Closing can deliver a last event. Look before the old watch is dropped.
+            self._check_watch()
+            self._check_risk_stop()
 
         self._watch = None
         require_display()
@@ -499,6 +502,7 @@ class RecaptchaTokenProvider:
             )
 
         for _ in range(30):
+            self._check_watch()
             if self._is_unauthenticated_url(self._page.url):
                 await self._close_unlocked()
                 raise AuthError(
@@ -573,6 +577,7 @@ class RecaptchaTokenProvider:
             )
 
     async def _mint_unlocked(self, page: Any, action: str) -> str | None:
+        self._check_watch()
         sitekey = self._sitekey or self._default_sitekey
         if not sitekey:
             logger.warning("No reCAPTCHA sitekey discovered on flow.google.com; proceeding without token")
@@ -616,8 +621,8 @@ class RecaptchaTokenProvider:
                     await self._prefer_risk()
                     raise
                 except Exception as exc:
-                    await self._prefer_risk()
                     await self._close_unlocked()
+                    self._check_watch()  # after closing, which can deliver a last event
                     if attempt == 0:
                         await asyncio.sleep(1.0)
                         continue
@@ -748,8 +753,8 @@ class RecaptchaTokenProvider:
                         continue
                     raise
                 except Exception as exc:
-                    await self._prefer_risk(sent_rpc_id if dispatched else None)
                     await self._close_unlocked()
+                    self._check_watch(sent_rpc_id if dispatched else None)
                     if not dispatched and attempt == 0:
                         await asyncio.sleep(1.0)
                         continue

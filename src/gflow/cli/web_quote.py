@@ -62,17 +62,17 @@ async def _quote(state: CliState, project: str, assets: tuple[str, ...], duratio
                 ctx = await pw.chromium.launch_persistent_context(
                     str(folder), channel="chrome", headless=False, locale="zh-CN", accept_downloads=False
                 )
-                try:
-                    check_profile(profile)
-                    tab = await ctx.new_page()
-                    watch = BrowserWatch(ctx, profile)
-                    tab.set_default_timeout(4500)
-                    await watch.goto(tab, url, wait_until="domcontentloaded", timeout=30000)
-                    with watch.guard():
+                watch = BrowserWatch(ctx, profile)
+                with watch.guard():  # also covers closing, which can deliver a last event or time out
+                    try:
+                        check_profile(profile)
+                        tab = await ctx.new_page()
+                        tab.set_default_timeout(4500)
+                        await watch.goto(tab, url, wait_until="domcontentloaded", timeout=30000)
                         await tab.get_by_role("button", name="设置触发器", exact=True).wait_for(timeout=15000)
                         return await inspect_quote(tab, url, assets, duration, profile)
-                finally:
-                    await ctx.close()
+                    finally:
+                        await ctx.close()
     except GFlowError:
         raise
     except Exception:

@@ -315,11 +315,6 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     # 2. Canonical gRPC status codes inside Boq `wrb.fr` error frames:
     #    3 = INVALID_ARGUMENT, 5 = NOT_FOUND, 7 = PERMISSION_DENIED,
     #    8 = RESOURCE_EXHAUSTED, 14 = UNAVAILABLE, 16 = UNAUTHENTICATED
-    if any(k in low for k in ("unusual_activity", "user_banned")):
-        return RiskChallengedError(
-            f"Google Flow blocked automated request due to unusual activity or risk policy ({rpc_id}).",
-            details=base_details,
-        )
     if code == 16 or "unauthenticated" in low:
         return AuthError(
             f"AUTH_EXPIRED: Google Flow rejected session credentials on RPC {rpc_id} (code=16). "
@@ -329,6 +324,11 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     if code == 5 or "not_found" in low or "not found" in low:
         return NotFoundError(
             f"Requested Google Flow resource not found ({rpc_id}).",
+            details=base_details,
+        )
+    if any(k in low for k in ("unusual_activity", "user_banned")):
+        return RiskChallengedError(
+            f"Google Flow blocked automated request due to unusual activity or risk policy ({rpc_id}).",
             details=base_details,
         )
     if code == 8:

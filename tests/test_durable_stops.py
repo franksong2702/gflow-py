@@ -632,3 +632,72 @@ async def test_block_during_session_recovery_is_not_a_plain_failure(tmp_path, mo
     with pytest.raises(RiskChallengedError):
         await auth._read_browser_session(context, tmp_path / "s.json", "work")
     assert PauseStore("work").active() == "risk"
+
+
+@pytest.mark.parametrize("token_only", [False, True])
+async def test_block_delivered_while_closing_a_signed_out_page_opens_nothing(monkeypatch, tmp_path, token_only):
+    provider, sent, block = watched(monkeypatch, tmp_path)
+    del provider._ensure_page  # use the real one
+    provider._page = MagicMock(url="https://accounts.google.com/x")
+    provider._page.is_closed.return_value = False
+    provider._context = SimpleNamespace(close=AsyncMock(side_effect=lambda: block()))
+    launched = MagicMock(side_effect=AssertionError("opened a browser"))
+    monkeypatch.setattr(_recaptcha, "require_display", launched)
+    with pytest.raises(RiskChallengedError):
+        await (provider.get_token("VIDEO_GENERATION") if token_only else submit(provider))
+    launched.assert_not_called()
+    assert not sent
+
+
+async def test_block_during_page_readiness_mints_no_token(monkeypatch, tmp_path):
+    provider, sent, block = watched(monkeypatch, tmp_path)
+    page = provider._page = AsyncMock(url="https://flow.google.com/")
+    page.goto.return_value = None
+
+    async def evaluate(*args):
+        block()
+        return {"ok": True, "sk": "k", "at": "a", "bl": "b"}
+
+    page.evaluate = AsyncMock(side_effect=evaluate)
+    await_nav = _recaptcha.RecaptchaTokenProvider._navigate_and_wait_gre
+
+    async def ensure(**kwargs):
+        await await_nav(provider, "https://flow.google.com/")
+        return page
+
+    provider._ensure_page = ensure
+    del provider._mint_unlocked
+    with pytest.raises(RiskChallengedError):
+        await provider.get_token("VIDEO_GENERATION")
+    assert not any("grecaptcha.enterprise.ready" in str(c) for c in page.evaluate.await_args_list)
+
+
+async def test_deadline_is_checked_again_after_minting(monkeypatch, tmp_path):
+    clock = Clock(monkeypatch)
+    provider, sent = guarded(monkeypatch, tmp_path, clock, "a")
+    monkeypatch.setattr(_recaptcha, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    async def mint(*args):
+        clock.now += 1000
+        return "token"
+
+    provider._mint_unlocked = mint
+    with pytest.raises(GFlowError) as err:
+        await submit(provider)
+    assert err.value.details["cause"] == "PACING_CONTENTION" and not sent
+
+
+def test_older_gflow_sees_the_stop_and_cannot_clear_it_for_us():
+    store = PauseStore("work")
+    store.record("risk")
+    fixed = store.directory / "mcp-risk.pause"  # the only name an older version knows
+    fixed.unlink()
+    assert store.active() == "risk"
+    store.record("risk")
+    assert fixed.exists()
+
+
+def test_similar_words_do_not_hide_an_auth_error():
+    from gflow._rpc import _classify_rpc_error
+
+    assert isinstance(_classify_rpc_error("mock", 16, [16, "user_banned-extra"]), auth.AuthError)

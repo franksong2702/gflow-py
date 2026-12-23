@@ -6,7 +6,7 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from ._stats import event
@@ -87,6 +87,10 @@ class PauseStore:
                 raise
             # The profile directory refuses it. Other processes must still see the stop.
             _atomic_write_json(self.directory.parent.parent / name, note)
+            return
+        # Processes still running an older gflow only look for this fixed name.
+        with suppress(OSError):
+            _atomic_write_json(self.directory / f"mcp-{reason}.pause", note)
 
     def cooldown_remaining(self, reason: str) -> float:
         """Seconds before this profile's own risk markers may be cleared without an override."""
