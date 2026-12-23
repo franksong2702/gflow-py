@@ -52,7 +52,7 @@ def test_cli_persists_without_stats_and_blocks_mcp(monkeypatch):
     server = create_server(profile="work", client_factory=factory)
     signal(monkeypatch)
     assert PauseStore("work").active() == "risk"
-    assert PauseStore("other").active() is None
+    assert PauseStore("other").owner("risk") == "work"
     assert _stats.report("work")["status"] == "disabled"
     os.utime(get_profile_dir("work") / "mcp-risk.pause", (1, 1))
     monkeypatch.setattr(CliState, "make_client", lambda self: pytest.fail("replayed"))

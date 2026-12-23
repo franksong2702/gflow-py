@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 
 from ._frames import frames
+from ._interstitial import response_hook
 from ._mcp_pause import capture_risk, check_profile
 from ._session_policy import auto_recover_enabled
 from ._request_trace import RequestTrace
@@ -450,7 +451,7 @@ class FlowHttpRpc:
         return httpx.AsyncClient(
             cookies=cookies,
             follow_redirects=True,
-            event_hooks={"request": [self._record_request]},
+            event_hooks={"request": [self._record_request], "response": [response_hook(lambda: self._profile)]},
             timeout=self._timeout,
             headers={
                 "User-Agent": self._user_agent,
@@ -762,7 +763,7 @@ class FlowHttpRpc:
                     f"AUTH_EXPIRED: Google Flow rejected session credentials during Scotty video upload (HTTP {resp.status_code})."
                 )
             if resp.status_code == 429:
-                raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
+                raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", resp.headers.get("Retry-After"))
             if resp.status_code in (400, 413, 415):
                 raise ValidationError(
                     f"Google Flow rejected uploaded video (HTTP {resp.status_code}).",

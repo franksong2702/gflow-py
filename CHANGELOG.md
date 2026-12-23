@@ -9,6 +9,25 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ## [Unreleased]
 
+### Changed
+
+- **Migration:** a risk pause in one local profile now blocks every profile under
+  the same `GFLOW_HOME`, since two profiles can hold one Google account. Separate
+  accounts that must stay independent need separate `GFLOW_HOME` directories.
+  Quota pauses stay per profile.
+- **Migration:** `gflow mcp resume --reason risk --confirm` is refused for 24 hours
+  after the last risk signal. The operator can add `--before-cooldown`. Agents must not.
+- The 30 s gap between guarded writes is now stored on disk and shared by separate
+  CLI, SDK and MCP processes. Before this, every new process skipped it.
+- `gflow --json mcp status` names the paused profile and the remaining cooldown.
+
+### Fixed
+
+- Google traffic block pages (`/sorry` redirects and captcha error pages) now cause a
+  saved risk pause. They were reported as `AUTH_EXPIRED` or `RATE_LIMITED`, so
+  automation could continue. A block after a generation request reports `charged=maybe`.
+- Video upload uses the `Retry-After` header of the response that was rate limited.
+
 ## [0.12.0] - 2026-12-16
 
 ### Upgrade notes

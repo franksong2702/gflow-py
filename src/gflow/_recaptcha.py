@@ -19,6 +19,8 @@ from ._request_trace import RequestTrace
 from ._stats import event
 from ._observe import guarded_write
 from ._mcp_pause import capture_risk, check_profile
+from . import _pacing
+from ._interstitial import stop_if_blocked
 from ._lease import ProfileLease
 from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc, checked_frame
 from .exceptions import (
@@ -200,6 +202,7 @@ def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
 def _decode_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
     status = int(resp["status"])
     body_text = str(resp["text"])
+    stop_if_blocked(None, str(resp.get("url") or ""), status=status, text=body_text)
     if status >= 400:
         checked_frame(rpc_id, body_text)
     if status in (401, 403):
@@ -270,12 +273,23 @@ class RecaptchaTokenProvider:
     async def _pace_unlocked(self) -> None:
         """Enforce polite spacing between back-to-back guarded mutations on the same session."""
         interval = self._min_mutation_interval
-        if interval <= 0.0 or self._last_mutation_ts is None:
+        if interval <= 0.0:
+            return
+        if self._profile:
+            await self._pace_shared(interval)
+            return
+        if self._last_mutation_ts is None:
             return
         target_gap = interval + random.uniform(0.0, min(DEFAULT_MUTATION_JITTER_SECONDS, interval * 0.25))
         elapsed = time.monotonic() - self._last_mutation_ts
         if elapsed < target_gap:
             await asyncio.sleep(target_gap - elapsed)
+
+    async def _pace_shared(self, interval: float) -> None:
+        """A new process must also wait for the previous one's write, including the first write."""
+        gap = interval + random.uniform(0.0, min(DEFAULT_MUTATION_JITTER_SECONDS, interval * 0.25))
+        while (wait := _pacing.claim(gap)) > 0:
+            await asyncio.sleep(wait)
 
     async def _close_unlocked(self) -> None:
         for obj, method in (
@@ -513,6 +527,7 @@ class RecaptchaTokenProvider:
         assert self._page is not None
         event(self._profile, "request_browser_navigation")
         await self._page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
+        stop_if_blocked(self._profile, self._page.url)
 
         if self._is_unauthenticated_url(self._page.url):
             await self._close_unlocked()
@@ -721,12 +736,14 @@ class RecaptchaTokenProvider:
                                     body,
                                     credentials: 'include',
                                 });
-                                return { status: r.status, text: await r.text(), retry_after: r.headers.get("Retry-After") };
+                                return { status: r.status, url: r.url, text: await r.text(), retry_after: r.headers.get("Retry-After") };
                             }""",
                             {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
                         )
                         trace.status = resp.get("status")
                         self._schedule_idle_close()
+                        if self._profile and self._min_mutation_interval > 0:
+                            _pacing.mark()
                         with capture_risk(self._profile):
                             return _parse_mutation_response(rpc_id, resp)
                 except GFlowError as exc:

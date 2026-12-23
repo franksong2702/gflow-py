@@ -25,7 +25,7 @@ def isolated_home(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("reason,signal", [("risk", RiskChallengedError), ("quota", QuotaExceededError)])
-async def test_operator_recovery_survives_restart_and_is_profile_scoped(reason, signal):
+async def test_operator_recovery_survives_restart_and_only_risk_is_shared(reason, signal):
     client = MagicMock()
     client.generate_video = AsyncMock(side_effect=signal("private upstream message"))
     first = create_server(profile="work", client_factory=lambda: client)
@@ -33,7 +33,8 @@ async def test_operator_recovery_survives_restart_and_is_profile_scoped(reason, 
         await (await first.get_tool("flow_generate_video")).fn(prompt="test", wait=False)
 
     marker = PauseStore("work").directory / f"mcp-{reason}.pause"
-    assert marker.read_bytes() == b""
+    assert "private" not in marker.read_text()
+    assert json.loads(marker.read_text())["reason"] == reason
     os.utime(marker, (1_600_000_000, 1_600_000_000))
     restarted = create_server(profile="work", client_factory=lambda: client)
     status = (await restarted.get_tool("flow_scheduler_status")).fn
@@ -42,7 +43,8 @@ async def test_operator_recovery_survives_restart_and_is_profile_scoped(reason, 
         await (await restarted.get_tool("flow_generate_video")).fn(prompt="test", wait=False)
     client.generate_video.assert_awaited_once()
     other = create_server(profile="other")
-    assert (await (await other.get_tool("flow_scheduler_status")).fn())["paused_reason"] is None
+    assert (await (await other.get_tool("flow_scheduler_status")).fn())["paused_reason"] == (
+        "RISK_CHALLENGED" if reason == "risk" else None)
     args = ["--json", "-p", "work", "mcp", "resume", "--reason", reason]
     runner = CliRunner()
     assert runner.invoke(cli, args).exit_code != 0
@@ -58,6 +60,7 @@ def test_operator_clear_is_reason_specific():
     store = PauseStore("work")
     store.record("risk")
     store.record("quota")
+    os.utime(store._path("risk"), (1, 1))
     assert store.active() == "risk"
     result = CliRunner().invoke(cli, ["-p", "work", "mcp", "resume", "--reason", "risk", "--confirm"])
     assert result.exit_code == 0

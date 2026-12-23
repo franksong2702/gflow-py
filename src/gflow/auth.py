@@ -15,13 +15,14 @@ from typing import Any
 
 import httpx
 
+from ._interstitial import response_hook, stop_if_blocked
 from ._lease import ProfileLease
 from ._mcp_pause import check_profile
 from ._session_policy import auto_recover_enabled, keepalive_enabled, request_hook
 from ._stats import event
 from ._recaptcha import _allow_bundled_chromium, _resolve_headless, persistent_launch_extras, require_display
 from ._rpc import FLOW_BASE_URL
-from .exceptions import AuthError, GFlowError, ProfileLockedError, RateLimitedError, RpcError
+from .exceptions import AuthError, GFlowError, ProfileLockedError, RateLimitedError, RiskChallengedError, RpcError
 from .paths import (
     _atomic_write_json,
     get_active_profile,
@@ -296,7 +297,7 @@ async def rotate_google_cookies(
     try:
         async with httpx.AsyncClient(
             cookies=fresh_jar,
-            event_hooks={"request": [request_hook(profile, "rotate")]},
+            event_hooks={"request": [request_hook(profile, "rotate")], "response": [response_hook(lambda: profile)]},
             follow_redirects=True,
             timeout=12.0,
         ) as client:
@@ -338,6 +339,8 @@ async def rotate_google_cookies(
             _merge_jar_into_storage_file(storage_path, rotated_jar)
             event(profile, "session_rotate")
             return load_cookies_from_storage(storage_path)
+    except RiskChallengedError:
+        raise
     except Exception as exc:
         logger.debug("RotateCookies attempt failed: %s", exc)
         return None
@@ -348,7 +351,7 @@ async def _verify_jar_against_flow(jar: httpx.Cookies, profile: str) -> bool:
     try:
         async with httpx.AsyncClient(
             cookies=jar,
-            event_hooks={"request": [request_hook(profile, "verify")]},
+            event_hooks={"request": [request_hook(profile, "verify")], "response": [response_hook(lambda: profile)]},
             follow_redirects=True,
             timeout=12.0,
         ) as client:
@@ -380,6 +383,7 @@ async def _read_browser_session(context: Any, dest_storage: Path, profile: str) 
     page = context.pages[0] if context.pages else await context.new_page()
     event(profile, "request_browser_verify")
     await page.goto(f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
+    stop_if_blocked(profile, page.url)
     if _is_unauthenticated_flow_url(page.url):
         return None
     for _ in range(15):
@@ -456,6 +460,8 @@ async def _remint_from_browser_profile(
     except ProfileLockedError as exc:
         logger.debug("Headed browser_profile re-mint skipped (profile locked): %s", exc)
         return None
+    except RiskChallengedError:
+        raise
     except Exception as exc:
         logger.debug("Headed browser_profile re-mint skipped/failed (%s): %s", browser_dir, exc)
         return None

@@ -66,7 +66,7 @@ async def test_read_stop_reaches_cli(method, name, kwargs):
     with pytest.raises(ToolError, match="RISK_CHALLENGED"):
         await (await server.get_tool("flow_" + name)).fn(**kwargs)
     assert PauseStore("work").active() == "risk"
-    assert PauseStore("other").active() is None
+    assert PauseStore("other").owner("risk") == "work"
     with patch.object(FlowClient, "from_storage") as factory:
         result = await asyncio.to_thread(CliRunner().invoke, cli, ["--json", "-p", "work", "usage"])
         assert result.exit_code == 6
@@ -115,7 +115,7 @@ async def test_signed_download_pauses_but_local_export_still_works():
     assert PauseStore("work").active() == "risk"
 
 
-async def test_temp_profile_risk_stays_with_target():
+async def test_temp_profile_risk_marker_belongs_to_target_and_blocks_siblings():
     server = create_server(profile="work", client_factory=MagicMock())
     fn = (await server.get_tool("flow_project_list")).fn
     with patch.object(FlowClient, "from_storage") as factory:
@@ -125,8 +125,8 @@ async def test_temp_profile_risk_stays_with_target():
             with pytest.raises(ToolError, match="RISK_CHALLENGED"):
                 await fn(profile="target")
         factory.assert_called_once_with(profile="target")
-    assert PauseStore("target").active() == "risk"
-    assert PauseStore("work").active() is None
+    assert PauseStore("target").owner("risk") == "target"
+    assert PauseStore("work").owner("risk") == "target"
 
 
 async def test_storage_failure_stops_warm_client_in_memory(monkeypatch):

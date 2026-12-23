@@ -232,8 +232,11 @@ reservations and timed cooldowns apply only within the running MCP server.
 
 ### Operator recovery after a risk or quota stop
 
-Risk and quota stops survive MCP restarts. Each profile stores separate empty
+Risk and quota stops survive MCP restarts. Each profile stores separate
 `mcp-risk.pause` and `mcp-quota.pause` markers under `GFLOW_HOME/profiles/<profile>/`.
+A risk marker in any profile blocks all profiles under that `GFLOW_HOME`, because
+two profiles can hold the same Google account. Quota markers stay per profile.
+A marker notes when it was recorded and the public error code, if any.
 They never expire automatically. A risk stop takes precedence when both exist.
 
 1. Inspect `flow_scheduler_status`. Stop automation and ask the operator to verify
@@ -242,6 +245,9 @@ They never expire automatically. A risk stop takes precedence when both exist.
    verifying recovery, the operator can run
    `gflow -p work mcp resume --reason risk --confirm` (replace `work` with the
    affected profile). Use `--reason quota` for a verified quota recovery.
+   Run it for the profile named by `paused_by_profile` in `gflow --json mcp status`.
+   A risk marker cannot be cleared for 24 hours after the last signal unless the
+   operator adds `--before-cooldown`. Agents must never add it.
 3. Check status again. Only the selected marker is cleared. No restart, network
    call or automatic submission occurs. No MCP tool clears a pause.
 
