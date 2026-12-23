@@ -213,7 +213,7 @@ async def test_scheduler_recovery_history():
         with scheduler.mutation():
             raise RiskChallengedError("secret")
     result = CliRunner().invoke(
-        cli, ["--profile", "work", "mcp", "resume", "--reason", "risk", "--confirm"]
+        cli, ["--profile", "work", "mcp", "resume", "--reason", "risk", "--confirm", "--before-cooldown"]
     )
     assert result.exit_code == 0
     r = settled_report("work")

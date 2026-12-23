@@ -15,13 +15,14 @@ from typing import Any
 
 import httpx
 
+from ._interstitial import BrowserWatch, response_hook
 from ._lease import ProfileLease
 from ._mcp_pause import check_profile
 from ._session_policy import auto_recover_enabled, keepalive_enabled, request_hook
 from ._stats import event
 from ._recaptcha import _allow_bundled_chromium, _resolve_headless, persistent_launch_extras, require_display
 from ._rpc import FLOW_BASE_URL
-from .exceptions import AuthError, GFlowError, ProfileLockedError, RateLimitedError, RpcError
+from .exceptions import AuthError, GFlowError, ProfileLockedError, RateLimitedError, RiskChallengedError, RpcError
 from .paths import (
     _atomic_write_json,
     get_active_profile,
@@ -269,6 +270,7 @@ async def rotate_google_cookies(
     """
     if not keepalive_enabled():
         return None
+    profile = get_active_profile(profile)  # a risk stop always needs somewhere to be saved
     cooldown_key = _storage_cooldown_key(storage_path)
     if respect_cooldown and get_rotation_cooldown_remaining(storage_path) > 0.0:
         return None
@@ -296,7 +298,7 @@ async def rotate_google_cookies(
     try:
         async with httpx.AsyncClient(
             cookies=fresh_jar,
-            event_hooks={"request": [request_hook(profile, "rotate")]},
+            event_hooks={"request": [request_hook(profile, "rotate")], "response": [response_hook(lambda: profile)]},
             follow_redirects=True,
             timeout=12.0,
         ) as client:
@@ -338,6 +340,8 @@ async def rotate_google_cookies(
             _merge_jar_into_storage_file(storage_path, rotated_jar)
             event(profile, "session_rotate")
             return load_cookies_from_storage(storage_path)
+    except RiskChallengedError:
+        raise
     except Exception as exc:
         logger.debug("RotateCookies attempt failed: %s", exc)
         return None
@@ -348,7 +352,7 @@ async def _verify_jar_against_flow(jar: httpx.Cookies, profile: str) -> bool:
     try:
         async with httpx.AsyncClient(
             cookies=jar,
-            event_hooks={"request": [request_hook(profile, "verify")]},
+            event_hooks={"request": [request_hook(profile, "verify")], "response": [response_hook(lambda: profile)]},
             follow_redirects=True,
             timeout=12.0,
         ) as client:
@@ -379,27 +383,30 @@ def _is_unauthenticated_flow_url(url: str) -> bool:
 async def _read_browser_session(context: Any, dest_storage: Path, profile: str) -> httpx.Cookies | None:
     page = context.pages[0] if context.pages else await context.new_page()
     event(profile, "request_browser_verify")
-    await page.goto(f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
-    if _is_unauthenticated_flow_url(page.url):
+    watch = BrowserWatch(context, profile)
+    await watch.goto(page, f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
+    with watch.guard():
+        if _is_unauthenticated_flow_url(page.url):
+            return None
+        for _ in range(15):
+            snlm0e = await page.evaluate(
+                "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
+            )
+            if snlm0e:
+                await asyncio.sleep(0.8)
+                dest_storage.parent.mkdir(parents=True, exist_ok=True)
+                watch.check()
+                await context.storage_state(path=str(dest_storage))
+                try:
+                    os.chmod(dest_storage, 0o600)
+                except OSError:
+                    pass
+                jar = load_cookies_from_storage(dest_storage)
+                # Do NOT RotateCookies here: an extra HTTP-side rotation immediately
+                # diverges storage_state.json from the browser_profile's native cookies.
+                return jar
+            await asyncio.sleep(0.4)
         return None
-    for _ in range(15):
-        snlm0e = await page.evaluate(
-            "() => (window.WIZ_global_data && window.WIZ_global_data.SNlM0e) || null"
-        )
-        if snlm0e:
-            await asyncio.sleep(0.8)
-            dest_storage.parent.mkdir(parents=True, exist_ok=True)
-            await context.storage_state(path=str(dest_storage))
-            try:
-                os.chmod(dest_storage, 0o600)
-            except OSError:
-                pass
-            jar = load_cookies_from_storage(dest_storage)
-            # Do NOT RotateCookies here: an extra HTTP-side rotation immediately
-            # diverges storage_state.json from the browser_profile's native cookies.
-            return jar
-        await asyncio.sleep(0.4)
-    return None
 
 
 async def _open_recovery_context(p: Any, browser_dir: Path, profile: str) -> Any:
@@ -456,6 +463,8 @@ async def _remint_from_browser_profile(
     except ProfileLockedError as exc:
         logger.debug("Headed browser_profile re-mint skipped (profile locked): %s", exc)
         return None
+    except RiskChallengedError:
+        raise
     except Exception as exc:
         logger.debug("Headed browser_profile re-mint skipped/failed (%s): %s", browser_dir, exc)
         return None
@@ -661,9 +670,12 @@ async def login_via_browser(
             assert context is not None  # pragma: no cover
             try:
                 page = context.pages[0] if context.pages else await context.new_page()
+                watch = BrowserWatch(context, resolved_profile)
                 try:
                     event(resolved_profile, "request_browser_login")
-                    await page.goto(f"{FLOW_BASE_URL}/", wait_until="domcontentloaded", timeout=60_000)
+                    await watch.goto(page, f"{FLOW_BASE_URL}/", wait_until="domcontentloaded", timeout=60_000)
+                except RiskChallengedError:
+                    raise
                 except Exception as nav_exc:
                     raise GFlowError(
                         f"Timed out or failed opening {FLOW_BASE_URL}/ in browser: {nav_exc}. "
@@ -674,6 +686,7 @@ async def login_via_browser(
                 deadline = time.monotonic() + timeout_seconds
                 authenticated = False
                 while time.monotonic() < deadline:
+                    watch.check()
                     for pg in context.pages:
                         if pg.is_closed():
                             continue
@@ -690,6 +703,7 @@ async def login_via_browser(
                                 pass
                     if authenticated:
                         await asyncio.sleep(1.5)
+                        watch.check()
                         await context.storage_state(path=str(dest))
                         event(resolved_profile, "session_login")
                         try:

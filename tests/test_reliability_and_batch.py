@@ -1075,6 +1075,9 @@ async def test_login_via_browser_auto_prefers_chrome_and_falls_back_to_chromium(
             return "SNlM0e_fake_token"
 
     class _FakeContext:
+        def on(self, *args: Any) -> None:
+            pass
+
         def __init__(self) -> None:
             self.pages = [_FakePage()]
 

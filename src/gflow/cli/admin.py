@@ -146,26 +146,38 @@ def cmd_mcp_install(state: CliState, target: str) -> None:
 def cmd_mcp_status(state: CliState) -> None:
     """Read the shared profile stop locally, without checking Google or starting a session."""
     profile = get_active_profile(state.profile)
-    reason, failed = pause_state(PauseStore(profile))
+    store = PauseStore(profile)
+    reason, failed = pause_state(store)
+    holder = None if failed else store.owner("risk") or store.owner("quota")
+    wait = int(PauseStore(holder).cooldown_remaining("risk")) if holder else 0
     if state.as_json:
         _emit_json({"profile": profile, "paused_reason": reason, "pause_storage_error": failed,
+                    "paused_by_profile": holder, "risk_cooldown_remaining_seconds": wait,
                     "cli_session_policy": {"keepalive": keepalive_enabled(), "auto_recover": auto_recover_enabled()},
                     "automatic_resume": False, "provider_status": "unknown"})
     else:
         label = "Local risk protection is on" if reason == "RISK_CHALLENGED" else reason or "No local pause"
-        click.echo(f"{profile}: {label}. No automatic resume. Provider status unknown.")
+        where = f" Paused by profile {holder}." if holder and holder != profile else ""
+        click.echo(f"{profile}: {label}.{where} No automatic resume. Provider status unknown.")
 
 
 @grp_mcp.command("resume")
 @click.option("--reason", type=click.Choice(list(PAUSES)), required=True)
 @click.option("--confirm", is_flag=True, required=True, help="Confirm the underlying issue is resolved.")
+@click.option("--before-cooldown", is_flag=True,
+              help="Operator only. Clear a risk pause less than 24 hours after the last risk signal.")
 @click.pass_obj
-def cmd_mcp_resume(state: CliState, reason: str, confirm: bool) -> None:
+def cmd_mcp_resume(state: CliState, reason: str, confirm: bool, before_cooldown: bool) -> None:
     """Clear only the specified profile pause after operator verification. No jobs are submitted."""
     profile = get_active_profile(state.profile)
     try:
         store = PauseStore(profile)
-        cleared = store.clear(reason)
+        cleared, wait = (store.clear(reason), 0.0) if before_cooldown else store.clear_if_cooled(reason)
+        if wait > 0:
+            raise click.ClickException(
+                f"The risk signal is recent. Wait {wait / 3600:.1f} more hours. "
+                "Agents must not override this. The operator can add --before-cooldown."
+            )
         remaining = store.active()
         if cleared:
             event(profile, "resumed_" + reason)

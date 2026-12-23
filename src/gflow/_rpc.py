@@ -13,7 +13,8 @@ from typing import Any
 
 import httpx
 
-from ._frames import frames
+from ._frames import frames, named_risk
+from ._interstitial import response_hook
 from ._mcp_pause import capture_risk, check_profile
 from ._session_policy import auto_recover_enabled
 from ._request_trace import RequestTrace
@@ -275,14 +276,15 @@ def _classify_rpc_error(rpc_id: str, code: int | None, detail: Any) -> Exception
     base_details: dict[str, Any] = {"rpc_id": rpc_id}
     if code is not None:
         base_details["upstream_code"] = code
+    if pub_code not in _RISK_CHALLENGED_PUBLIC_CODES and (named := named_risk(detail)):
+        pub_code, pub_name = named, PUBLIC_ERROR_CODE_MAP[named]
+    # Upstream text is for local classification only, never for error payloads.
+    low = " | ".join((pub_name or "", err_reason or "", str(detail))).lower()
     if pub_name is not None:
         base_details["public_error"] = pub_name
         base_details["public_error_code"] = pub_code
     if err_reason in _PUBLIC_ERROR_NAME_TO_CODE:
         base_details["error_reason"] = err_reason
-
-    # Upstream text is for local classification only, never for error payloads.
-    low = " | ".join((pub_name or "", err_reason or "", str(detail))).lower()
 
     # 1. Decode explicit Google Flow `PublicAitkError` (`_.pta`) first (authoritative when present)
     if pub_code is not None:
@@ -415,7 +417,7 @@ def checked_frame(rpc_id: str, body: str) -> list[Any] | None:
             continue
         detail = frame[5]
         public, _, _ = _extract_boq_error_signals(detail)
-        if public in _RISK_CHALLENGED_PUBLIC_CODES:
+        if public in _RISK_CHALLENGED_PUBLIC_CODES or named_risk(detail):
             code = detail[0] if detail and isinstance(detail[0], int) else None
             raise _classify_rpc_error(rpc_id, code, detail)
     return first
@@ -450,7 +452,7 @@ class FlowHttpRpc:
         return httpx.AsyncClient(
             cookies=cookies,
             follow_redirects=True,
-            event_hooks={"request": [self._record_request]},
+            event_hooks={"request": [self._record_request], "response": [response_hook(lambda: self._profile)]},
             timeout=self._timeout,
             headers={
                 "User-Agent": self._user_agent,
@@ -762,7 +764,7 @@ class FlowHttpRpc:
                     f"AUTH_EXPIRED: Google Flow rejected session credentials during Scotty video upload (HTTP {resp.status_code})."
                 )
             if resp.status_code == 429:
-                raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", r_start.headers.get("Retry-After"))
+                raise RateLimitedError.from_http("SCOTTY_VIDEO_UPLOAD", resp.headers.get("Retry-After"))
             if resp.status_code in (400, 413, 415):
                 raise ValidationError(
                     f"Google Flow rejected uploaded video (HTTP {resp.status_code}).",

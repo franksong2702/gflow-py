@@ -2,51 +2,127 @@
 
 from __future__ import annotations
 
+import os
+import time
+import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from ._stats import event
 from .exceptions import ERR_INTERNAL, GFlowError, QuotaExceededError, RiskChallengedError
-from .paths import get_active_profile, get_profile_dir
+from .paths import _PROFILE_RE, _atomic_write_json, get_active_profile, get_home_dir, get_profile_dir
 
-# Independent markers keep a concurrent quota signal from replacing a risk stop.
 PAUSES = {"risk": RiskChallengedError, "quota": QuotaExceededError}
+# Two local profiles can hold the same Google account, and gflow cannot tell offline.
+# A risk stop therefore blocks every profile under this GFLOW_HOME. Quota stays per profile.
+SHARED = frozenset({"risk"})
+RISK_COOLDOWN_SECONDS = 24 * 3600.0
+# Homes where neither the profile nor the shared marker could be saved. This process must still stop.
+_UNSAVED_RISK: set[Path] = set()
+
+
+def _listed(directory: Path, reason: str) -> list[Path]:
+    """Every marker for ``reason``. An unreadable directory raises, it never looks empty."""
+    try:
+        names = sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return []
+    return [directory / n for n in names if n.startswith(f"mcp-{reason}.") and n.endswith(".pause")]
 
 
 class PauseStore:
+    """Each signal is its own file, so no lock is needed.
+
+    Clearing deletes only the files it has just checked. A signal that arrives meanwhile
+    has another name and survives.
+    """
+
     def __init__(self, profile: str):
         self.directory = get_profile_dir(profile, create=False)
 
-    def _path(self, reason: str) -> Path:
+    def _held(self, reason: str) -> list[Path]:
         if reason not in PAUSES:
             raise ValueError("Unknown MCP pause reason")
-        return self.directory / f"mcp-{reason}.pause"
+        return _listed(self.directory, reason)
 
-    def active(self) -> str | None:
-        for reason in PAUSES:
-            try:
-                self._path(reason).lstat()
-            except FileNotFoundError:
+    def _markers(self, reason: str) -> list[Path]:
+        """This profile's markers, plus shared ones saved in the home directory."""
+        return self._held(reason) + (_listed(self.directory.parent.parent, reason) if reason in SHARED else [])
+
+    def owner(self, reason: str) -> str | None:
+        """Profile holding the marker: this one first, then any sibling for shared reasons."""
+        shared = reason in SHARED
+        if self._markers(reason) or (shared and self.directory.parent in _UNSAVED_RISK):
+            return self.directory.name
+        if not shared:
+            return None
+        try:
+            names = sorted(os.listdir(self.directory.parent))
+        except FileNotFoundError:
+            return None
+        for name in names:
+            path = self.directory.parent / name
+            # Not a profile, such as .DS_Store. A marker there could never be cleared by name.
+            if not _PROFILE_RE.match(name) or not path.is_dir():
                 continue
-            return reason
+            sibling = PauseStore.__new__(PauseStore)
+            sibling.directory = path
+            if sibling._held(reason):
+                return name
         return None
 
-    def record(self, reason: str) -> None:
+    def active(self) -> str | None:
+        return next((reason for reason in PAUSES if self.owner(reason)), None)
+
+    def record(self, reason: str, code: int | None = None) -> None:
         # Presence alone is authoritative, even for stale or empty files.
-        path = self._path(reason)
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # The content is a note for the operator. A repeated signal restarts the cooldown.
+        note = {"recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "reason": reason, "public_error_code": code}
+        name = f"mcp-{reason}.{uuid.uuid4().hex}.pause"
         try:
-            path.touch(mode=0o600, exist_ok=False)
-        except FileExistsError:
-            pass
+            _atomic_write_json(self.directory / name, note)
+        except OSError:
+            if reason not in SHARED:
+                raise
+            # The profile directory refuses it. Other processes must still see the stop.
+            _atomic_write_json(self.directory.parent.parent / name, note)
+            return
+        # Processes still running an older gflow only look for this fixed name.
+        with suppress(OSError):
+            _atomic_write_json(self.directory / f"mcp-{reason}.pause", note)
+
+    def cooldown_remaining(self, reason: str) -> float:
+        """Seconds before this profile's own risk markers may be cleared without an override."""
+        return self._cooldown(reason, self._markers(reason))
+
+    def _cooldown(self, reason: str, markers: list[Path]) -> float:
+        newest = None
+        for path in markers if reason == "risk" else []:
+            try:
+                at = path.lstat().st_mtime
+            except FileNotFoundError:
+                continue
+            newest = at if newest is None else max(newest, at)
+        if newest is None:
+            return 0.0
+        return min(RISK_COOLDOWN_SECONDS, max(0.0, RISK_COOLDOWN_SECONDS - (time.time() - newest)))
 
     def clear(self, reason: str) -> bool:
-        try:
-            self._path(reason).unlink()
-        except FileNotFoundError:
-            return False
-        return True
+        return self._remove(reason, self._markers(reason))
+
+    def clear_if_cooled(self, reason: str) -> tuple[bool, float]:
+        """Clear unless a marker is recent. Only the markers whose age was checked are deleted."""
+        markers = self._markers(reason)
+        wait = self._cooldown(reason, markers)
+        return (False, wait) if wait > 0 else (self._remove(reason, markers), 0.0)
+
+    def _remove(self, reason: str, markers: list[Path]) -> bool:
+        if reason in SHARED:
+            _UNSAVED_RISK.discard(self.directory.parent)
+        for path in markers:
+            path.unlink(missing_ok=True)
+        return bool(markers)
 
 
 PAUSE_STATE_UNREADABLE = "PAUSE_STATE_UNREADABLE"
@@ -71,7 +147,9 @@ def check_pause(reason: str | None, *, render: bool, details: dict, profile: str
         )
     for name, error in PAUSES.items():
         if reason == error.error_code and (render or name == "risk"):
-            command = f"gflow -p {profile} mcp resume --reason {name} --confirm" if profile else (
+            # Clear the marker where it lives. It can belong to another local profile.
+            holder = (PauseStore(profile).owner(name) or profile) if profile else None
+            command = f"gflow -p {holder} mcp resume --reason {name} --confirm" if holder else (
                 f"gflow mcp resume --reason {name} --confirm"
             )
             raise error(
@@ -116,9 +194,11 @@ def persist_risk(profile: str | None, exc: GFlowError) -> None:
         profile = get_active_profile(profile)
         if getattr(exc, "_risk_saved_for", None) == profile:
             return
-        PauseStore(profile).record("risk")
+        code = exc.details.get("public_error_code")
+        PauseStore(profile).record("risk", code if type(code) is int else None)
         setattr(exc, "_risk_saved_for", profile)
     except (OSError, GFlowError):
+        _UNSAVED_RISK.add(get_home_dir(create=False) / "profiles")
         exc.details["pause_storage_error"] = True
         return
     event(profile, "paused_risk")

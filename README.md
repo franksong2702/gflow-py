@@ -199,12 +199,14 @@ allows reads. After operator review, clear the risk pause before logging in.
 
 **Pacing from v0.8.1.** MCP defaults to one pending output across images and videos
 (`GFLOW_MCP_MAX_PENDING_OUTPUTS=1`). Requests for multiple outputs need an explicit
-higher limit. Within a browser session, consecutive guarded writes have a 30 s minimum
-gap plus 0–5 s jitter (`GFLOW_MIN_MUTATION_INTERVAL=30`). The first write has no added delay.
+higher limit. Guarded writes from any local CLI, SDK or MCP process under the same
+`GFLOW_HOME` take turns, with a 30 s minimum gap between turns
+plus 0–5 s jitter (`GFLOW_MIN_MUTATION_INTERVAL=30`). A new process also waits for the previous one. Turns are taken right before sending, so a stalled browser can still send later than its turn. An interval of 0 turns this off, and a
+`RecaptchaTokenProvider` built without a profile only spaces its own writes.
 Automatic polling waits 10 s between the first checks, then 15 s, 22.5 s and at most
 30 s by default, shortened by the remaining wait budget. One-shot status checks stay
 immediate. Increasing concurrency or shortening delays increases throttling and
-challenge risk. These limits do not coordinate separate CLI processes.
+challenge risk. The Chrome extension path keeps its own one-shot limits. Spacing has not been shown to prevent risk challenges.
 See [scheduling and recovery](docs/MCP_CONNECTOR_LIMITS.md#local-mcp-scheduler)
 for `GFLOW_MCP_MAX_PENDING_OUTPUTS` and account stop behavior.
 
@@ -477,8 +479,8 @@ gflow --profile work --headed --json batch --resume -P <project_uuid> ./storyboa
 **Production Tips & Troubleshooting `RISK_CHALLENGED` (Verified in Multi-Episode Runs)**:
 - **Benchmark**: A 15s multi-shot short (2 uploads + 4 Nano Banana 3 `9:16` keyframes + 3 × 5s Omni 1.2 `720p` start+end clips) in one `gflow batch` completes in **~2 minutes** and consumes **`~45 credits`** with zero GPU usage. For single-take 10s/15s clips, Nano Banana 3 keyframes cost `0` video credits and a 10s Omni 1.2 `720p` single-take costs `~40 credits`.
 - **Cache Reference IDs Per Profile**: Upload recurring character/style reference sheets **once per `(profile, project_id)`** and save their returned `media_id`s locally; subsequent `gflow batch` runs can pass those `media_id`s directly in `refs`, cutting a single-take episode down to **2 mutations** (`generate_image` + `generate_video`) and substantially lowering anti-automation risk.
-- **Risk stops**. Stop automated calls. Inspect `gflow --profile work --json mcp status` or `flow_scheduler_status` offline. A pause belongs to a local profile under a shared gflow home, survives restart and has no timer. Keep separate accounts separate. Never move a rejected job to another profile.
-- **Operator review**. Follow [Google Flow help](https://support.google.com/flow/answer/16353333?hl=en) for unusual activity. A suggested wait does not confirm recovery. For a suspension, follow the provider's account review process. After confirming the issue is resolved, the operator can clear only the local marker with `gflow --profile work mcp resume --reason risk --confirm`. Clearing it submits nothing. Check existing results before continuing manually.
+- **Risk stops**. Stop automated calls. Inspect `gflow --profile work --json mcp status` or `flow_scheduler_status` offline. A risk pause in any local profile stops every profile under the same gflow home, survives restart and never clears itself. A quota pause stays with its profile. Keep separate accounts separate. Never move a rejected job to another profile.
+- **Operator review**. Follow [Google Flow help](https://support.google.com/flow/answer/16353333?hl=en) for unusual activity. A suggested wait does not confirm recovery. For a suspension, follow the provider's account review process. After confirming the issue is resolved, the operator can clear only the local marker with `gflow --profile work mcp resume --reason risk --confirm`. The command is refused for 24 hours after the last risk signal. Only the operator may add `--before-cooldown`, never an agent. Clearing it submits nothing. Check existing results before continuing manually.
 
 ---
 

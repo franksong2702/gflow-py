@@ -19,7 +19,10 @@ from ._request_trace import RequestTrace
 from ._stats import event
 from ._observe import guarded_write
 from ._mcp_pause import capture_risk, check_profile
+from . import _pacing
+from ._interstitial import BrowserWatch, stop_if_blocked
 from ._lease import ProfileLease
+from ._storage_state import _load_playwright_storage_state
 from ._rpc import BATCHEXECUTE_PATH, FLOW_BASE_URL, FlowHttpRpc, checked_frame
 from .exceptions import (
     ERR_INVALID_INPUT,
@@ -43,6 +46,8 @@ BROWSER_ENGINE_ENV = "GFLOW_BROWSER_ENGINE"
 ALLOW_BUNDLED_CHROMIUM_ENV = "GFLOW_ALLOW_BUNDLED_CHROMIUM"
 DEFAULT_MIN_MUTATION_INTERVAL_SECONDS = 30.0
 DEFAULT_MUTATION_JITTER_SECONDS = 5.0
+MAX_SLOT_GAPS = 4  # give up on a contested write slot after this many gaps
+MIN_SLOT_WAIT_SECONDS = 60.0
 
 
 def _allow_bundled_chromium() -> bool:
@@ -123,75 +128,20 @@ def _resolve_min_mutation_interval(explicit: float | None) -> float:
     return DEFAULT_MIN_MUTATION_INTERVAL_SECONDS
 
 
-def _load_playwright_storage_state(storage_state_path: Path) -> dict[str, Any]:
-    """Load `storage_state.json` and sanitize cookie attributes for Chromium CDP `Storage.setCookies`."""
-    try:
-        raw = json.loads(storage_state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise AuthError("Unable to read the Google session file.") from exc
+def _charge_risk(rpc_id: str | None) -> str:
+    """Only uploads are known to be free. Every other guarded write can use credits."""
+    from ._proto import rpc_ids
 
-    cleaned_cookies: list[dict[str, Any]] = []
-    for c in raw.get("cookies", []) if isinstance(raw, dict) else []:
-        if not isinstance(c, dict) or not c.get("name") or c.get("value") is None:
-            continue
-        name = str(c["name"])
-        same_site = c.get("sameSite")
-        if same_site not in ("Strict", "Lax", "None"):
-            same_site = "Lax"
-        secure = bool(c.get("secure", False))
-        if name.startswith(("__Secure-", "__Host-")) or same_site == "None":
-            secure = True
-        exp = c.get("expires", -1)
-        exp_val = float(exp) if isinstance(exp, (int, float)) else -1.0
-        domain = str(c.get("domain") or "")
-        if not domain and c.get("url"):
-            domain = urlsplit(str(c["url"])).hostname or ".google.com"
-        domain = domain or ".google.com"
-        path = str(c.get("path") or "/")
-
-        if name.startswith("__Host-"):
-            cleaned_cookies.append(
-                {
-                    "name": name,
-                    "value": str(c["value"]),
-                    "url": f"https://{domain.lstrip('.')}/",
-                    "expires": exp_val,
-                    "httpOnly": bool(c.get("httpOnly", True)),
-                    "secure": True,
-                    "sameSite": same_site,
-                }
-            )
-        else:
-            cleaned_cookies.append(
-                {
-                    "name": name,
-                    "value": str(c["value"]),
-                    "domain": domain,
-                    "path": path,
-                    "expires": exp_val,
-                    "httpOnly": bool(c.get("httpOnly", False)),
-                    "secure": secure,
-                    "sameSite": same_site,
-                }
-            )
-
-    origins = raw.get("origins", []) if isinstance(raw, dict) else []
-    return {"cookies": cleaned_cookies, "origins": origins if isinstance(origins, list) else []}
+    return "no" if rpc_id == rpc_ids.RPC_UPLOAD_IMAGE else "maybe"
 
 
 def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
-    from ._proto import rpc_ids
-
     try:
         return _decode_mutation_response(rpc_id, resp)
     except RiskChallengedError as exc:
         # A risk signal after sending a generation is not proof of a refund.
         # Keep pre-dispatch pauses, reads and uploads separate.
-        if rpc_id in {
-            rpc_ids.RPC_GENERATE_IMAGE, rpc_ids.RPC_GENERATE_IMAGE_ASYNC,
-            rpc_ids.RPC_VIDEO_START_FRAME, rpc_ids.RPC_VIDEO_START_END_FRAMES,
-            rpc_ids.RPC_VIDEO_TEXT, rpc_ids.RPC_VIDEO_REFERENCES, rpc_ids.RPC_VIDEO_EXPERIMENTAL,
-        }:
+        if _charge_risk(rpc_id) == "maybe":
             exc.charged = "maybe"
             exc.next_action = "reconcile"
         raise
@@ -200,6 +150,7 @@ def _parse_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
 def _decode_mutation_response(rpc_id: str, resp: dict[str, Any]) -> Any:
     status = int(resp["status"])
     body_text = str(resp["text"])
+    stop_if_blocked(None, str(resp.get("url") or ""), status=status, text=body_text)
     if status >= 400:
         checked_frame(rpc_id, body_text)
     if status in (401, 403):
@@ -262,6 +213,7 @@ class RecaptchaTokenProvider:
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
+        self._watch: BrowserWatch | None = None
         self._profile_lease: ProfileLease | None = None
         self._sitekey: str | None = default_sitekey
         self._wiz_meta: dict[str, str] = {}
@@ -270,12 +222,37 @@ class RecaptchaTokenProvider:
     async def _pace_unlocked(self) -> None:
         """Enforce polite spacing between back-to-back guarded mutations on the same session."""
         interval = self._min_mutation_interval
-        if interval <= 0.0 or self._last_mutation_ts is None:
+        if interval <= 0.0:
+            return
+        if self._last_mutation_ts is None:
             return
         target_gap = interval + random.uniform(0.0, min(DEFAULT_MUTATION_JITTER_SECONDS, interval * 0.25))
         elapsed = time.monotonic() - self._last_mutation_ts
         if elapsed < target_gap:
             await asyncio.sleep(target_gap - elapsed)
+
+    async def _token_in_slot(self, page: Any, action: str) -> str | None:
+        """Wait for the shared slot, mint, then claim. A lost race waits again with a new token."""
+        interval = self._min_mutation_interval
+        if interval <= 0.0 or not self._profile:
+            return await self._mint_unlocked(page, action)
+        gap = interval + random.uniform(0.0, min(DEFAULT_MUTATION_JITTER_SECONDS, interval * 0.25))
+        deadline: float | None = None  # runs from the first real contention, so slow minting alone is fine
+        while deadline is None or time.monotonic() < deadline:
+            if (wait := _pacing.claim(gap, take=False)) <= 0:
+                token = await self._mint_unlocked(page, action)
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                if (wait := _pacing.claim(gap)) <= 0:
+                    return token
+            if deadline is None:
+                deadline = time.monotonic() + max(MIN_SLOT_WAIT_SECONDS, MAX_SLOT_GAPS * gap)
+            await asyncio.sleep(wait)
+            self._check_stops()
+        raise GFlowError(
+            "Other local gflow processes keep taking the write slot. Nothing was submitted.",
+            retriable=False, charged="no", next_action="wait", details={"cause": "PACING_CONTENTION"},
+        )
 
     async def _close_unlocked(self) -> None:
         for obj, method in (
@@ -294,7 +271,7 @@ class RecaptchaTokenProvider:
             except Exception:
                 pass
             self._profile_lease = None
-        self._page = None
+        self._page = None  # _watch stays, so callers can still read what it saw
         self._context = None
         self._browser = None
         self._pw = None
@@ -378,7 +355,10 @@ class RecaptchaTokenProvider:
                     await self._navigate_and_wait_gre(f"{FLOW_BASE_URL}/project/{project_id}")
                 return self._page
             await self._close_unlocked()
+            # Closing can deliver a last event. Look before the old watch is dropped.
+            self._check_stops()
 
+        self._watch = None
         require_display()
         if self._browser_engine == "patchright":
             try:
@@ -497,6 +477,7 @@ class RecaptchaTokenProvider:
             )
 
         event(self._profile, "browser_headed")
+        self._watch = BrowserWatch(self._context, self._profile)
         await self._context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
@@ -506,13 +487,16 @@ class RecaptchaTokenProvider:
             if project_id
             else f"{FLOW_BASE_URL}/?pli=1"
         )
+        self._check_stops()
         await self._navigate_and_wait_gre(target_url)
         return self._page
 
     async def _navigate_and_wait_gre(self, target_url: str) -> None:
         assert self._page is not None
+        if self._watch is None:
+            self._watch = BrowserWatch(self._context, self._profile)
         event(self._profile, "request_browser_navigation")
-        await self._page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
+        await self._watch.goto(self._page, target_url, wait_until="domcontentloaded", timeout=45000)
 
         if self._is_unauthenticated_url(self._page.url):
             await self._close_unlocked()
@@ -522,6 +506,7 @@ class RecaptchaTokenProvider:
             )
 
         for _ in range(30):
+            self._check_stops()
             if self._is_unauthenticated_url(self._page.url):
                 await self._close_unlocked()
                 raise AuthError(
@@ -564,6 +549,7 @@ class RecaptchaTokenProvider:
         has_gre = await self._page.evaluate(
             "() => !!(window.grecaptcha && window.grecaptcha.enterprise && window.grecaptcha.enterprise.execute)"
         )
+        self._check_stops()
         if sitekey and not has_gre:
             await self._page.evaluate(
                 """async ({ sk }) => {
@@ -604,6 +590,7 @@ class RecaptchaTokenProvider:
             await page.mouse.move(random.randint(240, 960), random.randint(180, 680))
         except Exception:
             pass
+        self._check_stops()
         token = await page.evaluate(
             """async ({ sitekey, action }) => {
                 return await new Promise((resolve, reject) => {
@@ -625,16 +612,22 @@ class RecaptchaTokenProvider:
             for attempt in range(2):
                 try:
                     await self._pace_unlocked()
-                    self._check_risk_stop()
+                    self._begin()
                     page = await self._ensure_page(project_id=project_id)
                     tok = await self._mint_unlocked(page, action)
+                    self._check_stops()
                     self._last_mutation_ts = time.monotonic()
                     self._schedule_idle_close()
                     return tok
+                except RiskChallengedError:
+                    await self._close_unlocked()
+                    raise
                 except GFlowError:
+                    await self._prefer_risk()
                     raise
                 except Exception as exc:
                     await self._close_unlocked()
+                    self._check_watch()  # after closing, which can deliver a last event
                     if attempt == 0:
                         await asyncio.sleep(1.0)
                         continue
@@ -650,6 +643,28 @@ class RecaptchaTokenProvider:
     def _check_risk_stop(self) -> None:
         if self._profile:
             check_profile(self._profile)
+
+    def _check_stops(self) -> None:
+        """Look at both signals before starting another browser step."""
+        self._check_watch()
+        self._check_risk_stop()
+
+    def _begin(self) -> None:
+        self._check_risk_stop()
+        if self._profile and self._watch is not None:
+            self._watch.reset()
+
+    async def _prefer_risk(self, sent_rpc_id: str | None = None) -> None:
+        """A block the browser saw outranks the error that followed it."""
+        try:
+            self._check_watch(sent_rpc_id)
+        except RiskChallengedError:
+            await self._close_unlocked()
+            raise
+
+    def _check_watch(self, sent_rpc_id: str | None = None) -> None:
+        if self._watch is not None:
+            self._watch.check(charged=_charge_risk(sent_rpc_id) if sent_rpc_id else "no")
 
     async def call_guarded_rpc(
         self,
@@ -670,10 +685,9 @@ class RecaptchaTokenProvider:
                 sent_rpc_id: str | None = None
                 try:
                     await self._pace_unlocked()
-                    self._check_risk_stop()
+                    self._begin()
                     page = await self._ensure_page(project_id=project_id)
-                    token = await self._mint_unlocked(page, action)
-                    self._last_mutation_ts = time.monotonic()
+                    token = await self._token_in_slot(page, action)
                     rpc_id, payload = build_fn(token)
                     sent_rpc_id = rpc_id
                     self._req_counter += 100000
@@ -704,7 +718,9 @@ class RecaptchaTokenProvider:
                         )
                         + "&"
                     )
+                    self._last_mutation_ts = time.monotonic()
                     self._check_risk_stop()
+                    self._check_watch()
                     # From here a lost reply can hide a successful, billable submission.
                     guarded_write(self._profile, self._guarded_event(), upload_image=action == "UPLOAD_IMAGE")
                     dispatched = True
@@ -721,15 +737,20 @@ class RecaptchaTokenProvider:
                                     body,
                                     credentials: 'include',
                                 });
-                                return { status: r.status, text: await r.text(), retry_after: r.headers.get("Retry-After") };
+                                return { status: r.status, url: r.url, text: await r.text(), retry_after: r.headers.get("Retry-After") };
                             }""",
                             {"url": f"{FLOW_BASE_URL}{BATCHEXECUTE_PATH}?{qs}", "body": form_body},
                         )
                         trace.status = resp.get("status")
                         self._schedule_idle_close()
+                        self._check_watch(rpc_id)
                         with capture_risk(self._profile):
                             return _parse_mutation_response(rpc_id, resp)
+                except RiskChallengedError:
+                    await self._close_unlocked()  # nothing more to do here; free the browser profile
+                    raise
                 except GFlowError as exc:
+                    await self._prefer_risk(sent_rpc_id if dispatched else None)
                     if dispatched:
                         if exc.charged == "maybe" and exc.next_action == "retry":
                             exc.retriable = False
@@ -743,6 +764,7 @@ class RecaptchaTokenProvider:
                     raise
                 except Exception as exc:
                     await self._close_unlocked()
+                    self._check_watch(sent_rpc_id if dispatched else None)
                     if not dispatched and attempt == 0:
                         await asyncio.sleep(1.0)
                         continue
