@@ -483,6 +483,7 @@ async def test_stuck_slot_lock_has_a_deadline(home, monkeypatch, tmp_path):
     clock = Clock(monkeypatch)
     provider, sent = guarded(monkeypatch, tmp_path, clock, "a")
     monkeypatch.setattr(_recaptcha, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(_recaptcha, "MIN_SLOT_WAIT_SECONDS", 0.0)
     provider._min_mutation_interval = 0.4
     with locked(home / ".last-guarded-write.lock"), pytest.raises(GFlowError) as err:
         await submit(provider)
@@ -672,19 +673,53 @@ async def test_block_during_page_readiness_mints_no_token(monkeypatch, tmp_path)
     assert not any("grecaptcha.enterprise.ready" in str(c) for c in page.evaluate.await_args_list)
 
 
-async def test_deadline_is_checked_again_after_minting(monkeypatch, tmp_path):
+@pytest.mark.parametrize("contested", [False, True])
+async def test_only_contention_starts_the_slot_deadline(monkeypatch, tmp_path, contested):
     clock = Clock(monkeypatch)
     provider, sent = guarded(monkeypatch, tmp_path, clock, "a")
     monkeypatch.setattr(_recaptcha, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    if contested:
+        _pacing.claim(30)
 
     async def mint(*args):
-        clock.now += 1000
+        clock.now += 1000  # slower than any budget
         return "token"
 
     provider._mint_unlocked = mint
-    with pytest.raises(GFlowError) as err:
+    with pytest.raises(GFlowError) as err:  # the fake reply is not a real frame
         await submit(provider)
-    assert err.value.details["cause"] == "PACING_CONTENTION" and not sent
+    assert (err.value.details.get("cause") == "PACING_CONTENTION") is contested
+    assert len(sent) == (0 if contested else 1)
+
+
+@pytest.mark.parametrize("saved_elsewhere", [False, True])
+async def test_stop_while_the_mouse_moves_requests_no_token(monkeypatch, tmp_path, saved_elsewhere):
+    provider, sent, block = watched(monkeypatch, tmp_path)
+    del provider._mint_unlocked
+    provider._sitekey = "k"
+    page = provider._page
+
+    async def move(*args):
+        PauseStore("other").record("risk") if saved_elsewhere else block()
+
+    page.mouse = SimpleNamespace(move=move)
+    page.evaluate = AsyncMock(return_value="token")
+    with pytest.raises(RiskChallengedError):
+        await provider.get_token("VIDEO_GENERATION")
+    page.evaluate.assert_not_awaited()
+
+
+async def test_block_read_from_a_page_survives_a_failing_close():
+    context = MagicMock()
+    page = AsyncMock(url="https://flow.google.com/")
+    page.goto.return_value = SimpleNamespace(
+        url=page.url, status=200, headers={"content-type": "text/html"}, text=AsyncMock(return_value=BLOCK))
+    watch = BrowserWatch(context, "work")
+    with pytest.raises(RiskChallengedError), watch.guard():
+        try:
+            await watch.goto(page, page.url)
+        finally:
+            raise TimeoutError("close")
 
 
 def test_older_gflow_sees_the_stop_and_cannot_clear_it_for_us():

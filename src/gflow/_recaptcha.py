@@ -46,7 +46,8 @@ BROWSER_ENGINE_ENV = "GFLOW_BROWSER_ENGINE"
 ALLOW_BUNDLED_CHROMIUM_ENV = "GFLOW_ALLOW_BUNDLED_CHROMIUM"
 DEFAULT_MIN_MUTATION_INTERVAL_SECONDS = 30.0
 DEFAULT_MUTATION_JITTER_SECONDS = 5.0
-MAX_SLOT_GAPS = 4  # give up on the shared write slot after this many gaps
+MAX_SLOT_GAPS = 4  # give up on a contested write slot after this many gaps
+MIN_SLOT_WAIT_SECONDS = 60.0
 
 
 def _allow_bundled_chromium() -> bool:
@@ -236,15 +237,18 @@ class RecaptchaTokenProvider:
         if interval <= 0.0 or not self._profile:
             return await self._mint_unlocked(page, action)
         gap = interval + random.uniform(0.0, min(DEFAULT_MUTATION_JITTER_SECONDS, interval * 0.25))
-        deadline = time.monotonic() + MAX_SLOT_GAPS * gap
-        while time.monotonic() < deadline:
-            if (wait := _pacing.claim(gap, take=False)) > 0:
-                await asyncio.sleep(wait)
-                self._check_risk_stop()
-                continue
-            token = await self._mint_unlocked(page, action)
-            if time.monotonic() < deadline and _pacing.claim(gap) <= 0:
-                return token
+        deadline: float | None = None  # runs from the first real contention, so slow minting alone is fine
+        while deadline is None or time.monotonic() < deadline:
+            if (wait := _pacing.claim(gap, take=False)) <= 0:
+                token = await self._mint_unlocked(page, action)
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                if (wait := _pacing.claim(gap)) <= 0:
+                    return token
+            if deadline is None:
+                deadline = time.monotonic() + max(MIN_SLOT_WAIT_SECONDS, MAX_SLOT_GAPS * gap)
+            await asyncio.sleep(wait)
+            self._check_stops()
         raise GFlowError(
             "Other local gflow processes keep taking the write slot. Nothing was submitted.",
             retriable=False, charged="no", next_action="wait", details={"cause": "PACING_CONTENTION"},
@@ -352,8 +356,7 @@ class RecaptchaTokenProvider:
                 return self._page
             await self._close_unlocked()
             # Closing can deliver a last event. Look before the old watch is dropped.
-            self._check_watch()
-            self._check_risk_stop()
+            self._check_stops()
 
         self._watch = None
         require_display()
@@ -484,6 +487,7 @@ class RecaptchaTokenProvider:
             if project_id
             else f"{FLOW_BASE_URL}/?pli=1"
         )
+        self._check_stops()
         await self._navigate_and_wait_gre(target_url)
         return self._page
 
@@ -502,7 +506,7 @@ class RecaptchaTokenProvider:
             )
 
         for _ in range(30):
-            self._check_watch()
+            self._check_stops()
             if self._is_unauthenticated_url(self._page.url):
                 await self._close_unlocked()
                 raise AuthError(
@@ -545,6 +549,7 @@ class RecaptchaTokenProvider:
         has_gre = await self._page.evaluate(
             "() => !!(window.grecaptcha && window.grecaptcha.enterprise && window.grecaptcha.enterprise.execute)"
         )
+        self._check_stops()
         if sitekey and not has_gre:
             await self._page.evaluate(
                 """async ({ sk }) => {
@@ -577,7 +582,6 @@ class RecaptchaTokenProvider:
             )
 
     async def _mint_unlocked(self, page: Any, action: str) -> str | None:
-        self._check_watch()
         sitekey = self._sitekey or self._default_sitekey
         if not sitekey:
             logger.warning("No reCAPTCHA sitekey discovered on flow.google.com; proceeding without token")
@@ -586,6 +590,7 @@ class RecaptchaTokenProvider:
             await page.mouse.move(random.randint(240, 960), random.randint(180, 680))
         except Exception:
             pass
+        self._check_stops()
         token = await page.evaluate(
             """async ({ sitekey, action }) => {
                 return await new Promise((resolve, reject) => {
@@ -610,7 +615,7 @@ class RecaptchaTokenProvider:
                     self._begin()
                     page = await self._ensure_page(project_id=project_id)
                     tok = await self._mint_unlocked(page, action)
-                    self._check_watch()
+                    self._check_stops()
                     self._last_mutation_ts = time.monotonic()
                     self._schedule_idle_close()
                     return tok
@@ -638,6 +643,11 @@ class RecaptchaTokenProvider:
     def _check_risk_stop(self) -> None:
         if self._profile:
             check_profile(self._profile)
+
+    def _check_stops(self) -> None:
+        """Look at both signals before starting another browser step."""
+        self._check_watch()
+        self._check_risk_stop()
 
     def _begin(self) -> None:
         self._check_risk_stop()

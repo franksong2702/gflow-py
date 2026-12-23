@@ -123,11 +123,19 @@ class BrowserWatch:
             raise
         self.check()
 
+    def _stop_if_blocked(self, url: str, **page: Any) -> None:
+        """Remember a block read from the page too, so a failing cleanup cannot replace it."""
+        try:
+            stop_if_blocked(self._profile, url, **page)
+        except RiskChallengedError as exc:
+            self._error = exc
+            raise
+
     async def goto(self, page: Any, url: str, **kwargs: Any) -> None:
         """Navigate, then look for a block before any login, readiness or retry logic runs."""
         with self.guard():
             response = await page.goto(url, **kwargs)
-        stop_if_blocked(self._profile, str(page.url))
+        self._stop_if_blocked(str(page.url))
         kind = (response.headers.get("content-type") or "").lower() if response is not None else ""
         if response is not None and (response.status >= 400 or "html" in kind) and is_google_url(str(response.url)):
             text = ""
@@ -136,4 +144,4 @@ class BrowserWatch:
             except Exception:  # a page that moved on can lose its body; the events still count
                 pass
             self.check()
-            stop_if_blocked(self._profile, str(response.url), status=response.status, text=text)
+            self._stop_if_blocked(str(response.url), status=response.status, text=text)
