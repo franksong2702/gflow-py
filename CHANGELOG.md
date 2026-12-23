@@ -25,7 +25,11 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 - Google traffic block pages (`/sorry` redirects and captcha error pages) now cause a
   saved risk pause. They were reported as `AUTH_EXPIRED` or `RATE_LIMITED`, so
-  automation could continue. A block after a generation request reports `charged=maybe`.
+  automation could continue. A block after any guarded write except an image
+  upload reports `charged=maybe`, including extend, edit and upscale. Browser network
+  events also catch blocks that page script cannot see.
+- If a risk marker cannot be saved, the running process still stops all Flow requests.
+- A risk signal now outranks quota and login failures reported in the same response.
 - Video upload uses the `Retry-After` header of the response that was rate limited.
 
 ## [0.12.0] - 2026-12-16

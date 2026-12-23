@@ -157,7 +157,8 @@ def cmd_mcp_status(state: CliState) -> None:
                     "automatic_resume": False, "provider_status": "unknown"})
     else:
         label = "Local risk protection is on" if reason == "RISK_CHALLENGED" else reason or "No local pause"
-        click.echo(f"{profile}: {label}. No automatic resume. Provider status unknown.")
+        where = f" Paused by profile {holder}." if holder and holder != profile else ""
+        click.echo(f"{profile}: {label}.{where} No automatic resume. Provider status unknown.")
 
 
 @grp_mcp.command("resume")
@@ -171,13 +172,12 @@ def cmd_mcp_resume(state: CliState, reason: str, confirm: bool, before_cooldown:
     profile = get_active_profile(state.profile)
     try:
         store = PauseStore(profile)
-        wait = store.cooldown_remaining(reason)
-        if wait > 0 and not before_cooldown:
+        cleared, wait = (store.clear(reason), 0.0) if before_cooldown else store.clear_if_cooled(reason)
+        if wait > 0:
             raise click.ClickException(
                 f"The risk signal is recent. Wait {wait / 3600:.1f} more hours. "
                 "Agents must not override this. The operator can add --before-cooldown."
             )
-        cleared = store.clear(reason)
         remaining = store.active()
         if cleared:
             event(profile, "resumed_" + reason)

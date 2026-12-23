@@ -8,6 +8,7 @@ import click
 
 from .._extension_host import request
 from .._lease import ProfileLease
+from .._interstitial import BrowserWatch
 from .._mcp_pause import check_profile, risk_scope
 from .._web_batch import _valid_id
 from .._web_controls import FlowControls
@@ -65,7 +66,7 @@ async def _quote(state: CliState, project: str, assets: tuple[str, ...], duratio
                     check_profile(profile)
                     tab = await ctx.new_page()
                     tab.set_default_timeout(4500)
-                    await tab.goto(url, wait_until="domcontentloaded", timeout=30000)
+                    await BrowserWatch(ctx, profile).goto(tab, url, wait_until="domcontentloaded", timeout=30000)
                     await tab.get_by_role("button", name="设置触发器", exact=True).wait_for(timeout=15000)
                     return await inspect_quote(tab, url, assets, duration, profile)
                 finally:

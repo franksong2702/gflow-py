@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from ._interstitial import response_hook, stop_if_blocked
+from ._interstitial import BrowserWatch, response_hook
 from ._lease import ProfileLease
 from ._mcp_pause import check_profile
 from ._session_policy import auto_recover_enabled, keepalive_enabled, request_hook
@@ -270,6 +270,7 @@ async def rotate_google_cookies(
     """
     if not keepalive_enabled():
         return None
+    profile = get_active_profile(profile)  # a risk stop always needs somewhere to be saved
     cooldown_key = _storage_cooldown_key(storage_path)
     if respect_cooldown and get_rotation_cooldown_remaining(storage_path) > 0.0:
         return None
@@ -382,8 +383,8 @@ def _is_unauthenticated_flow_url(url: str) -> bool:
 async def _read_browser_session(context: Any, dest_storage: Path, profile: str) -> httpx.Cookies | None:
     page = context.pages[0] if context.pages else await context.new_page()
     event(profile, "request_browser_verify")
-    await page.goto(f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
-    stop_if_blocked(profile, page.url)
+    watch = BrowserWatch(context, profile)
+    await watch.goto(page, f"{FLOW_BASE_URL}/?pli=1", wait_until="domcontentloaded", timeout=20000)
     if _is_unauthenticated_flow_url(page.url):
         return None
     for _ in range(15):
@@ -667,9 +668,12 @@ async def login_via_browser(
             assert context is not None  # pragma: no cover
             try:
                 page = context.pages[0] if context.pages else await context.new_page()
+                watch = BrowserWatch(context, resolved_profile)
                 try:
                     event(resolved_profile, "request_browser_login")
-                    await page.goto(f"{FLOW_BASE_URL}/", wait_until="domcontentloaded", timeout=60_000)
+                    await watch.goto(page, f"{FLOW_BASE_URL}/", wait_until="domcontentloaded", timeout=60_000)
+                except RiskChallengedError:
+                    raise
                 except Exception as nav_exc:
                     raise GFlowError(
                         f"Timed out or failed opening {FLOW_BASE_URL}/ in browser: {nav_exc}. "
@@ -680,6 +684,7 @@ async def login_via_browser(
                 deadline = time.monotonic() + timeout_seconds
                 authenticated = False
                 while time.monotonic() < deadline:
+                    watch.check()
                     for pg in context.pages:
                         if pg.is_closed():
                             continue

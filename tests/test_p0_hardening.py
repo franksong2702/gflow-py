@@ -190,6 +190,9 @@ async def test_recaptcha_allows_bundled_chromium_only_with_explicit_opt_in(
             return {"ok": True, "sk": "sitekey", "at": "at_val", "fsid": "1", "bl": "bl_val"}
 
     class FakeContext:
+        def on(self, *args: Any) -> None:
+            pass
+
         pages = [FakePage()]
         add_cookies_called = False
 

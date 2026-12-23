@@ -3,18 +3,20 @@ import json
 import multiprocessing
 import os
 import time
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 from click.testing import CliRunner
 
 from gflow import _pacing, _recaptcha, auth
-from gflow._interstitial import is_block_body, is_block_url, response_hook
-from gflow._mcp_pause import PauseStore, check_profile
+from gflow._interstitial import BrowserWatch, is_block_body, is_block_url, response_hook
+from gflow._filelock import locked
+from gflow._mcp_pause import PauseStore, check_profile, persist_risk
 from gflow._rpc import FlowHttpRpc
 from gflow.cli.main import cli
-from gflow.exceptions import RiskChallengedError
+from gflow.exceptions import GFlowError, RiskChallengedError
 
 SORRY = "https://www.google.com/sorry/index?continue=x"
 BLOCK = '<html><form id="captcha-form"></form></html>'
@@ -45,6 +47,8 @@ def test_block_url(url, blocked):
 
 def test_block_words_in_ordinary_content_are_ignored():
     assert not is_block_body(200, "<html>unusual traffic from your computer network</html>")
+    assert not is_block_body(200, '<html><script>x="id=\\"captcha-form\\""</script></html>')
+    assert is_block_body(200, BLOCK)
     assert not is_block_body(429, ')]}\' ["unusual traffic from your computer network"]')
     assert is_block_body(429, BLOCK)
 
@@ -80,6 +84,7 @@ def test_browser_submission_block_is_uncertain(resp):
 
 async def test_browser_navigation_block_pauses(tmp_path):
     provider = _recaptcha.RecaptchaTokenProvider(tmp_path / "s.json", profile="work")
+    provider._context = MagicMock()
     provider._page = AsyncMock(url=SORRY)
     with pytest.raises(RiskChallengedError):
         await provider._navigate_and_wait_gre("https://flow.google.com/")
@@ -142,27 +147,212 @@ def test_status_names_the_paused_profile():
     assert out["paused_by_profile"] == "work" and out["risk_cooldown_remaining_seconds"] > 86000
 
 
-async def test_new_process_waits_for_the_previous_write(monkeypatch, tmp_path):
-    waits = []
+class Clock:
+    """Virtual time shared by claims and sleeps."""
 
-    async def sleep(seconds):
-        waits.append(seconds)
-        _pacing.claim(0)  # time passes: a zero gap always succeeds and moves the slot
-        monkeypatch.setattr(_pacing, "claim", lambda gap: 0.0)
+    def __init__(self, monkeypatch):
+        self.now, self.waits = 1000.0, []
+        claim = _pacing.claim
+        monkeypatch.setattr(_pacing, "claim", lambda gap: claim(gap, clock=lambda: self.now))
+        monkeypatch.setattr(_recaptcha, "asyncio", SimpleNamespace(
+            sleep=self.sleep, Lock=_recaptcha.asyncio.Lock, get_running_loop=_recaptcha.asyncio.get_running_loop))
 
-    monkeypatch.setattr(_recaptcha.asyncio, "sleep", sleep)
-    for profile in ("work", "other"):  # separate providers stand in for separate processes
-        await _recaptcha.RecaptchaTokenProvider(tmp_path / "s.json", profile=profile)._pace_unlocked()
-    assert len(waits) == 1 and 29 < waits[0] <= 35
+    async def sleep(self, seconds):
+        assert seconds > 0 and len(self.waits) < 50, "busy loop"
+        self.waits.append(seconds)
+        self.now += seconds
 
 
-def test_claim_handles_clock_changes_and_damaged_state(home):
-    assert _pacing.claim(30, clock=lambda: 1000) == 0
+def guarded(monkeypatch, tmp_path, clock, name, prepare=0.0, reply=None):
+    """A provider with its own session path, as a separate process would have."""
+    provider = _recaptcha.RecaptchaTokenProvider(tmp_path / name / "s.json", profile=name)
+    (tmp_path / name).mkdir()
+    sent = []
+
+    async def page(*args, **kwargs):
+        clock.now += prepare
+        return provider._page
+
+    async def evaluate(*args):
+        sent.append(clock.now)
+        return reply or {"status": 200, "text": 'ok'}
+
+    provider._page = SimpleNamespace(evaluate=evaluate)
+    provider._ensure_page = page
+    provider._mint_unlocked = AsyncMock(return_value="token")
+    return provider, sent
+
+
+async def submit(provider):
+    return await provider.call_guarded_rpc("VIDEO_GENERATION", "p", lambda t: ("eb1hJf", [t]))
+
+
+async def test_slow_browser_start_cannot_shorten_the_real_gap(monkeypatch, tmp_path):
+    clock = Clock(monkeypatch)
+    monkeypatch.setattr(_recaptcha, "_parse_mutation_response", lambda *a: "done")
+    a, sent_a = guarded(monkeypatch, tmp_path, clock, "a")
+    b, sent_b = guarded(monkeypatch, tmp_path, clock, "b", prepare=29)
+    await submit(a)
+    await submit(b)
+    await submit(a)
+    assert sent_b[0] - sent_a[0] >= 30 and sent_a[1] - sent_b[0] >= 30
+
+
+async def test_unsaved_spacing_submits_nothing(monkeypatch, tmp_path):
+    provider, sent = guarded(monkeypatch, tmp_path, Clock(monkeypatch), "a")
+    monkeypatch.setattr(_pacing, "_atomic_write_json", MagicMock(side_effect=PermissionError))
+    with pytest.raises(GFlowError) as err:
+        await submit(provider)
+    assert not sent and err.value.charged == "no" and not err.value.retriable
+
+
+async def test_block_reply_is_saved_as_risk_after_dispatch(monkeypatch, tmp_path):
+    reply = {"status": 429, "text": BLOCK}
+    provider, sent = guarded(monkeypatch, tmp_path, Clock(monkeypatch), "a", reply=reply)
+    with pytest.raises(RiskChallengedError) as err:
+        await submit(provider)
+    assert len(sent) == 1 and err.value.charged == "maybe" and PauseStore("a").active() == "risk"
+
+
+async def test_hidden_cross_origin_block_is_seen_through_browser_events(monkeypatch, tmp_path):
+    provider, sent = guarded(monkeypatch, tmp_path, Clock(monkeypatch), "a")
+    context = MagicMock()
+    provider._watch = BrowserWatch(context, "a")
+    seen = context.on.call_args.args[1]
+
+    async def evaluate(*args):
+        sent.append(1)
+        seen(SimpleNamespace(url=SORRY))
+        raise TypeError("Failed to fetch")
+
+    provider._page.evaluate = evaluate
+    with pytest.raises(RiskChallengedError) as err:
+        await submit(provider)
+    assert len(sent) == 1 and err.value.charged == "maybe" and err.value.next_action == "reconcile"
+    assert PauseStore("a").active() == "risk"
+
+
+async def test_navigation_reads_a_captcha_served_on_the_flow_address():
+    url = "https://flow.google.com/project/p"
+    page = AsyncMock(url=url)
+    page.goto.return_value = MagicMock(url=url, status=429, headers={"content-type": "text/html"},
+                                       text=AsyncMock(return_value=BLOCK))
+    with pytest.raises(RiskChallengedError):
+        await BrowserWatch(MagicMock(), "work").goto(page, url)
+    assert PauseStore("work").active() == "risk"
+
+
+@pytest.mark.parametrize("rpc,charged", [
+    ("fZytfe", "maybe"), ("jIps6", "maybe"), ("p0UkFb", "maybe"), ("SPrCad", "maybe"), ("maseQ", "no")])
+def test_block_charge_status_covers_every_paid_operation(rpc, charged):
+    with pytest.raises(RiskChallengedError) as err:
+        _recaptcha._parse_mutation_response(rpc, {"status": 429, "text": BLOCK})
+    assert err.value.charged == charged
+
+
+@pytest.mark.parametrize("kind", ["Text/HTML; charset=utf-8", "text/plain", None])
+async def test_block_media_type_variants(kind):
+    response = httpx.Response(403, content=BLOCK.encode(), headers={"content-type": kind} if kind else {})
+    with pytest.raises(RiskChallengedError):
+        await rpc_with(lambda r: response).bootstrap()
+
+
+async def test_third_party_errors_never_pause_and_media_is_not_read():
+    hook = response_hook(lambda: "work")
+    await hook(httpx.Response(503, html=BLOCK, request=httpx.Request("GET", "https://example.com/a")))
+    media = MagicMock(status_code=200, headers={"content-type": "video/mp4"}, has_redirect_location=False,
+                      request=httpx.Request("GET", "https://storage.googleapis.com/a"), aread=AsyncMock())
+    await hook(media)
+    media.aread.assert_not_awaited()
+    assert PauseStore("work").active() is None
+
+
+async def test_sorry_page_with_its_own_redirect_is_still_a_block():
+    response = httpx.Response(302, headers={"location": "https://flow.google.com/"}, request=httpx.Request("GET", SORRY))
+    with pytest.raises(RiskChallengedError):
+        await response_hook(lambda: "work")(response)
+
+
+def test_unsaved_risk_still_stops_this_process(monkeypatch):
+    monkeypatch.setattr(PauseStore, "record", MagicMock(side_effect=PermissionError))
+    error = RiskChallengedError("stop")
+    persist_risk("work", error)
+    assert error.details["pause_storage_error"]
+    for profile in ("work", "other"):
+        with pytest.raises(RiskChallengedError):
+            check_profile(profile)
+    PauseStore("work").clear("risk")
+    check_profile("work")
+
+
+def test_profile_path_that_is_a_file_fails_closed(home):
+    (home / "profiles").mkdir()
+    (home / "profiles" / "work").write_text("")
+    with pytest.raises(GFlowError) as err:
+        check_profile("work")
+    assert err.value.details["cause"] == "PAUSE_STATE_UNREADABLE"
+    check_profile("other")
+
+
+def test_new_signal_cannot_be_cleared_with_the_old_one(monkeypatch):
+    store = PauseStore("work")
+    store.record("risk")
+    os.utime(store._path("risk"), (1, 1))
+    with store._exclusive():  # a recorder holds the lock while the operator clears
+        with pytest.raises(OSError):
+            with locked(store.directory.parent / ".pause.lock"):
+                pytest.fail("clear could interleave with record")
+    store.record("risk")
+    assert store.clear_if_cooled("risk")[0] is False and store.active() == "risk"
+
+
+def test_symlinked_marker_is_replaced_not_followed(home):
+    store = PauseStore("work")
+    store.directory.mkdir(parents=True)
+    target = home / "unrelated"
+    target.write_text("keep")
+    store._path("risk").symlink_to(target)
+    store.record("risk")
+    assert target.read_text() == "keep" and store.cooldown_remaining("risk") > 86000
+
+
+def test_odd_directories_cannot_own_a_pause(home):
+    odd = home / "profiles" / "-odd name"
+    odd.mkdir(parents=True)
+    (odd / "mcp-risk.pause").touch()
+    (home / "profiles" / ".DS_Store").touch()
+    assert CliRunner().invoke(cli, ["--json", "-p", "work", "mcp", "status"]).exit_code == 0
+    assert PauseStore("work").active() is None
+
+
+async def test_risk_outranks_other_failures_in_one_poll(monkeypatch, tmp_path):
+    from gflow._client import video
+    from gflow.client import FlowClient
+    from gflow.types import MediaItem
+
+    rpc = MagicMock(call=AsyncMock(), close=AsyncMock())
+    client = FlowClient(rpc, profile="work", storage_state_path=tmp_path / "s")
+    monkeypatch.setattr(video, "parse_generation_response", lambda raw: [
+        MediaItem("a", "p", status="failed", error_message="quota"),
+        MediaItem("b", "p", status="failed", error_message="PUBLIC_ERROR_UNUSUAL_ACTIVITY")])
+    with pytest.raises(RiskChallengedError):
+        await client.poll_media(["a", "b"])
+    assert PauseStore("work").active() == "risk"
+
+
+@pytest.mark.parametrize("content", ["broken", "", '{"at": NaN}', '{"at": Infinity}', "[]", '{"at": 9e99}'])
+def test_claim_recovers_from_damaged_state(home, content):
+    (home / "last-guarded-write.json").write_text(content)
+    assert _pacing.claim(30, clock=lambda: 1000) == 30
     assert _pacing.claim(30, clock=lambda: 1010) == 20
-    assert _pacing.claim(30, clock=lambda: 500) == 30
-    assert _pacing.claim(30, clock=lambda: 530) == 0
-    (home / "last-guarded-write").write_text("broken")
-    assert 0 < _pacing.claim(30) <= 30
+    assert _pacing.claim(30, clock=lambda: 1030) == 0
+
+
+def test_claim_does_not_block_on_a_held_lock(home):
+    with locked(home / ".last-guarded-write.lock"):
+        begun = time.monotonic()
+        assert 0 < _pacing.claim(30) < 1
+        assert time.monotonic() - begun < 0.5
 
 
 def _race(home, start, out):
@@ -182,3 +372,14 @@ def test_only_one_process_gets_the_slot(home):
     for p in procs:
         p.join()
     assert got.count(0.0) == 1
+
+
+def test_claim_never_asks_for_a_near_zero_wait():
+    assert _pacing.claim(30, clock=lambda: 1000) == 0
+    assert _pacing.claim(30, clock=lambda: 1030 - 1e-10) >= 0.05
+
+
+def test_first_claim_never_waits_for_any_gap(home):
+    for step in range(200):
+        (home / "last-guarded-write.json").unlink(missing_ok=True)
+        assert _pacing.claim(30 + step / 41, clock=lambda: 1798033397.904085) == 0

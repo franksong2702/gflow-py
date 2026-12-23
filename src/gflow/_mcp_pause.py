@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from ._filelock import locked
 from ._stats import event
 from .exceptions import ERR_INTERNAL, GFlowError, QuotaExceededError, RiskChallengedError
-from .paths import get_active_profile, get_profile_dir
+from .paths import _PROFILE_RE, _atomic_write_json, get_active_profile, get_home_dir, get_profile_dir
 
 # Independent markers keep a concurrent quota signal from replacing a risk stop.
 PAUSES = {"risk": RiskChallengedError, "quota": QuotaExceededError}
@@ -19,6 +19,8 @@ PAUSES = {"risk": RiskChallengedError, "quota": QuotaExceededError}
 # A risk stop therefore blocks every profile under this GFLOW_HOME. Quota stays per profile.
 SHARED = frozenset({"risk"})
 RISK_COOLDOWN_SECONDS = 24 * 3600.0
+# Homes whose risk marker could not be saved. This process must still stop.
+_UNSAVED_RISK: set[Path] = set()
 
 
 class PauseStore:
@@ -33,13 +35,20 @@ class PauseStore:
     def _held(self, reason: str) -> bool:
         try:
             self._path(reason).lstat()
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             return False
         return True
 
+    @contextmanager
+    def _exclusive(self) -> Iterator[None]:
+        """Recording a signal and clearing an old one must not interleave."""
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with locked(self.directory.parent / ".pause.lock", wait=5.0):
+            yield
+
     def owner(self, reason: str) -> str | None:
         """Profile holding the marker: this one first, then any sibling for shared reasons."""
-        if self._held(reason):
+        if self._held(reason) or (reason in SHARED and self.directory.parent in _UNSAVED_RISK):
             return self.directory.name
         if reason not in SHARED:
             return None
@@ -48,8 +57,12 @@ class PauseStore:
         except FileNotFoundError:
             return None
         for name in names:
+            path = self.directory.parent / name
+            # Not a profile, such as .DS_Store. A marker there could never be cleared by name.
+            if not _PROFILE_RE.match(name) or not path.is_dir():
+                continue
             sibling = PauseStore.__new__(PauseStore)
-            sibling.directory = self.directory.parent / name
+            sibling.directory = path
             if sibling._held(reason):
                 return name
         return None
@@ -60,14 +73,10 @@ class PauseStore:
     def record(self, reason: str, code: int | None = None) -> None:
         # Presence alone is authoritative, even for stale or empty files.
         # The content is a note for the operator. A repeated signal restarts the cooldown.
-        path = self._path(reason)
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.touch(mode=0o600)
+        # Replacing the file also replaces a symlink instead of writing through it.
         note = {"recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "reason": reason, "public_error_code": code}
-        try:
-            path.write_text(json.dumps(note), encoding="utf-8")
-        except OSError:
-            pass
+        with self._exclusive():
+            _atomic_write_json(self._path(reason), note)
 
     def cooldown_remaining(self, reason: str) -> float:
         """Seconds before this profile's own risk marker may be cleared without an override."""
@@ -80,6 +89,18 @@ class PauseStore:
         return min(RISK_COOLDOWN_SECONDS, max(0.0, RISK_COOLDOWN_SECONDS - age))
 
     def clear(self, reason: str) -> bool:
+        with self._exclusive():
+            return self._clear(reason)
+
+    def clear_if_cooled(self, reason: str) -> tuple[bool, float]:
+        """Clear unless the marker is recent, checking and deleting under one lock."""
+        with self._exclusive():
+            wait = self.cooldown_remaining(reason)
+            return (False, wait) if wait > 0 else (self._clear(reason), 0.0)
+
+    def _clear(self, reason: str) -> bool:
+        if reason in SHARED:
+            _UNSAVED_RISK.discard(self.directory.parent)
         try:
             self._path(reason).unlink()
         except FileNotFoundError:
@@ -160,6 +181,7 @@ def persist_risk(profile: str | None, exc: GFlowError) -> None:
         PauseStore(profile).record("risk", code if type(code) is int else None)
         setattr(exc, "_risk_saved_for", profile)
     except (OSError, GFlowError):
+        _UNSAVED_RISK.add(get_home_dir(create=False) / "profiles")
         exc.details["pause_storage_error"] = True
         return
     event(profile, "paused_risk")

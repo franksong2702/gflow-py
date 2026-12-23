@@ -2,67 +2,56 @@
 
 from __future__ import annotations
 
-import os
+import json
+import math
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from pathlib import Path
+from collections.abc import Callable
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows fallback
-    fcntl = None  # type: ignore[assignment]
+from ._filelock import locked
+from .exceptions import ERR_INTERNAL, GFlowError
+from .paths import _atomic_write_json, get_home_dir
 
-from .paths import get_home_dir
+_BUSY_RETRY_SECONDS = 0.05
 
 
-def _path() -> Path:
-    return get_home_dir() / "last-guarded-write"
-
-
-@contextmanager
-def _slot() -> Iterator[int]:
-    fd = os.open(_path(), os.O_RDWR | os.O_CREAT, 0o600)
+def _claim(gap: float, clock: Callable[[], float]) -> float:
+    home = get_home_dir()
+    state = home / "last-guarded-write.json"
     try:
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield fd
-    finally:
-        os.close(fd)  # also releases the lock
-
-
-def _read(fd: int) -> float | None:
-    raw = os.pread(fd, 64, 0) if hasattr(os, "pread") else os.read(fd, 64)
-    try:
-        return float(raw) if raw else None
-    except ValueError:
-        return time.time()  # unreadable history counts as a write that just happened
-
-
-def _write(fd: int, stamp: float) -> None:
-    os.lseek(fd, 0, os.SEEK_SET)
-    os.ftruncate(fd, 0)
-    os.write(fd, repr(stamp).encode())
+        with locked(home / ".last-guarded-write.lock"):
+            now = clock()
+            try:
+                last = json.loads(state.read_text(encoding="utf-8"))["at"]
+                known = type(last) in (int, float) and math.isfinite(last) and last <= now
+            except FileNotFoundError:
+                _atomic_write_json(state, {"at": now})  # first write on this machine
+                return 0.0
+            except (ValueError, KeyError, TypeError):
+                last, known = now, False
+            if not known:
+                # Damaged state or a clock moved back: count it as a write that just happened.
+                _atomic_write_json(state, {"at": now})
+                return gap
+            if now - last < gap:
+                # Rounding can leave a remainder near zero, which would spin.
+                return max(_BUSY_RETRY_SECONDS, gap - (now - last))
+            _atomic_write_json(state, {"at": now})
+            return 0.0
+    except BlockingIOError:
+        return _BUSY_RETRY_SECONDS
 
 
 def claim(gap: float, *, clock: Callable[[], float] = time.time) -> float:
-    """Take the next write slot and return 0, or return the seconds still to wait.
+    """Take the write slot now and return 0, or return the seconds to wait before asking again.
 
-    The check and the claim share one lock, so two processes cannot both take a slot.
-    A stamp from the future (clock moved back) waits at most one full gap.
+    Call this immediately before dispatch. The check and the claim share one lock, so two
+    processes cannot both take a slot, and a slow browser start cannot make a claim stale.
     """
-    with _slot() as fd:
-        now, last = clock(), _read(fd)
-        if last is not None and now - last < gap:
-            if last > now:
-                _write(fd, now)
-                return gap
-            return gap - (now - last)
-        _write(fd, now)
-        return 0.0
-
-
-def mark(*, clock: Callable[[], float] = time.time) -> None:
-    """Move the slot to the actual submission, which can trail the claim by a browser launch."""
-    with _slot() as fd:
-        _write(fd, clock())
+    try:
+        return _claim(gap, clock)
+    except OSError as exc:
+        raise GFlowError(
+            "Cannot save write spacing. Nothing was submitted. Check GFLOW_HOME permissions.",
+            error_code=ERR_INTERNAL, retriable=False, charged="no", next_action="none",
+            details={"cause": "PACING_STATE_UNAVAILABLE"},
+        ) from exc

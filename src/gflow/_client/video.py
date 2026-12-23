@@ -43,6 +43,11 @@ from ..types import (
 from ._base import MIN_EDIT_VIDEO_SECONDS, ClientBase, submitted_wait
 
 
+def _is_risk(item: MediaItem | None) -> bool:
+    text = (item.error_message or "").lower() if item and item.status == "failed" else ""
+    return "unusual_activity" in text or "user_banned" in text
+
+
 class _VideoMixin(ClientBase):
     # ── Video Generation (Text, Start Frame, Start+End, Refs, Extend, Upsample, Omni) ──
 
@@ -463,7 +468,8 @@ class _VideoMixin(ClientBase):
 
             # Hydrate completed items via `as29s` if signed URL isn't populated yet
             all_settled = True
-            for mid in dict.fromkeys(ids):
+            # Stable order, except that a risk outranks any other failure in the batch.
+            for mid in sorted(dict.fromkeys(ids), key=lambda m: not _is_risk(by_id.get(m))):
                 it = by_id.get(mid)
                 if it is None or (it.status != "failed" and not it.download_url):
                     it = await self._poll_detail(mid, it)
@@ -480,7 +486,7 @@ class _VideoMixin(ClientBase):
                     }
                     err_txt = it.error_message or "upstream failure"
                     low_err = err_txt.lower()
-                    if any(k in low_err for k in ("unusual_activity", "user_banned")):
+                    if _is_risk(it):
                         raise RiskChallengedError(
                             f"Google Flow anti-automation risk challenge triggered while generating {mid}. "
                             "Stop automated calls immediately; do not auto-retry.", details=details
