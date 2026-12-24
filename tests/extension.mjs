@@ -366,7 +366,7 @@ function automatic(options={}) {
     }},
     scripting:{executeScript:()=>[{documentId:"doc",result:tab.url}]}
   };
-  vm.runInNewContext(worker,{chrome,quote(){},setTimeout:f=>timers.push(f)});
+  vm.runInNewContext(worker,{chrome,quote(){},editorTrip(){},story(){},setTimeout:f=>timers.push(f)});
   const settle=()=>new Promise(r=>setImmediate(r));
   return {chrome,ports,badges,timers,tab,settle,
     load:async()=>{chrome.tabs.onUpdated.fire(tab.id,{status:"complete"},tab);await settle();}};
@@ -452,4 +452,20 @@ test("a challenge seen after the connection closed still reaches a local host",a
   await work;
   assert.equal(page.ports.length,2);
   assert.deepEqual({...page.ports[1].sent[0]},{project,version:"1",risk:true});
+});
+test("a challenge in the editor survives a tab that closes at the same moment",async()=>{
+  for(const broken of ["tab","port"]) {
+    const page=automatic();
+    await page.load();
+    const [port]=page.ports;
+    await port.onMessage.fire(readyMessage);
+    page.chrome.scripting.executeScript=()=>{
+      if(broken==="tab") page.chrome.tabs.get=()=>{throw Error("closed");};
+      else port.postMessage=()=>{throw Error("closed");};
+      return [{documentId:"doc",result:{error:"risk"}}];
+    };
+    await port.onMessage.fire({op:"story",action:"find",project,id:"abc"});
+    const last=broken==="tab"?port.sent.at(-1):page.ports[1].sent[0];
+    assert(last.error==="risk" || last.risk===true,broken);
+  }
 });

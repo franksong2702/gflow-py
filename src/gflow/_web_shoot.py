@@ -1,4 +1,8 @@
-"""One approved shot from quote to verified file. Reruns resume and never click twice."""
+"""One approved shot from quote to saved file. Reruns resume and never click twice.
+
+Flow exposes no ID that ties a finished card or a download to one click. The saved
+clip is therefore a candidate. The project guard stays until its pictures are reviewed.
+"""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -80,8 +84,17 @@ class Shoot:
         self.path = self.store.path.with_suffix(".shoot")
         self.data: Row = {}
 
+    @classmethod
+    def saved_as(cls, profile: str, project: str, key: str) -> Shoot:
+        """Reopen a key from its own checkpoint."""
+        path = BatchStore(profile, project, key, source="cli").path.with_suffix(".shoot")
+        if not path.is_file():
+            raise ValidationError("No saved shot for this key.")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return cls(profile, project, key, data["task"], Path(data["output"]))
+
     def save(self) -> None:
-        _atomic_write_json(self.path, dict(self.data, identity=self.identity), durable=True)
+        _atomic_write_json(self.path, dict(self.data, identity=self.identity, task=self.task, output=str(self.output)), durable=True)
 
     def load(self) -> None:
         if self.path.exists():
@@ -114,7 +127,7 @@ class Shoot:
         if step.get("stopped_before_click") or step.get("click_reported") is not True:
             raise GFlowError("This shot has no confirmed click, so no clip is claimed for it. "
                              "Check Flow and reconcile the key by hand.",
-                             retriable=False, charged="maybe", next_action="reconcile")
+                             retriable=False, charged="maybe", next_action="reconcile", details={"resume": False})
 
     def fresh(self) -> Row | None:
         """Flow lists the newest card first. Anything else changing is ambiguous."""
@@ -134,15 +147,21 @@ class Shoot:
             last = card["title"] if card else None
         raise uncertain()
 
-    def close(self) -> None:
-        """The click, prompt and file were matched, so the attempt no longer blocks the next key."""
-        row = self.store.status()
-        step = row["steps"][0]
-        guard = _guard(self.store)
-        ours = guard and guard[0] == [self.store.identity, step["click_id"]]
-        # An interrupted close leaves the guard behind an already closed record.
-        if step["phase"] == "reconcile" or (step["phase"] == "closed_by_operator" and ours):
-            reconcile_web(self.store, row["revision"], step["click_id"], confirm=True)
+    def accept(self, sha256: str) -> Row:
+        """Record that the saved clip was watched and belongs to this shot. No refund, no submission."""
+        with exclusive(self.path):
+            self.load()
+            if not self.data.get("done") or not self.saved() or sha256 != self.data["result"]["sha256"]:
+                raise ValidationError("Accept only the saved clip of this key, by its exact SHA-256.")
+            self.require_click()
+            row = self.store.status()
+            step = row["steps"][0]
+            guard = _guard(self.store)
+            ours = guard and guard[0] == [self.store.identity, step["click_id"]]
+            # An interrupted close leaves the guard behind an already closed record.
+            if step["phase"] == "reconcile" or (step["phase"] == "closed_by_operator" and ours):
+                reconcile_web(self.store, row["revision"], step["click_id"], confirm=True)
+            return dict(accepted=True, sha256=sha256, submitted=False)
 
     def run(self) -> Row:
         with exclusive(self.path):
@@ -177,8 +196,7 @@ class Shoot:
                   self.output, dispatched=self.data["dispatched"], checkpoint=self._checkpoint)
         self.data["done"] = True
         self.save()
-        self.close()
-        return dict(self.data["result"], estimated_credits=self.task["credits"], **_daily_budget.status())
+        return dict(self.data["result"], status="review", next="Watch the clip, then run gflow web accept.", estimated_credits=self.task["credits"], **_daily_budget.status())
 
     def _checkpoint(self, result: Row) -> None:
         self.data["result"] = result

@@ -31,7 +31,9 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   the same file returns the existing image. Requires the generation opt-in.
 - `gflow web shoot` runs one approved clip from quote to saved file. It submits once,
   waits, matches the full prompt in the clip's editor and saves the 720p original.
-  Rerunning the same command resumes and never clicks again. `gflow web fetch` and
+  Rerunning the same command resumes and never clicks again. Flow gives no ID that ties
+  a clip to a click, so the next shot stays locked until `gflow web accept` confirms
+  that the saved clip was watched. `gflow web fetch` and
   `gflow web results` do the free parts on their own.
 - `gflow web budget --set N` caps extension credits per local day across the whole
   `GFLOW_HOME`. Credits are counted before the click and unclear submissions stay counted.

@@ -193,19 +193,24 @@ async function handle(current, msg) {
       target: {tabId: current.id, documentIds: [current.documentId]},
       func: current.trip?editorTrip:msg.op==="story"?story:quote, args: [{...msg, collectBaseline:current.render, ...(tracking?{baseline:current.receipt.baseline}:{}), ...(msg.op==="story" && png?.id===msg.id ? {chunks:png.chunks}:{}), expectedURL:current.url}]
     });
-    if (session !== current) {
-      if (response.result?.error==="risk") reportRisk(current);
+    if (response.result?.error==="risk") {
+      // Before anything that can wait or fail. The page may already be closing.
+      try {
+        if (session !== current) throw Error();
+        current.port.postMessage({id:msg.id, ...response.result});
+      } catch { reportRisk(current); }
       return;
     }
+    if (session !== current) return;
     if (response.documentId !== current.documentId) return;
-    if(current.trip && (await chrome.tabs.get(current.id)).url!==current.url && response.result?.error!=="risk")
+    if(current.trip && (await chrome.tabs.get(current.id)).url!==current.url)
       return stop(current,"项目地址已变化，检查页面后重新连接");
     if(current.render && current.busy===msg.id && response.result?.baseline){
       const {media,baseline}=response.result;
       current.receipt={media,baseline};
       delete response.result.baseline;
     }
-    if (current.busy===msg.id || response.result?.error==="risk") {
+    if (current.busy===msg.id) {
       current.port.postMessage({id:msg.id, ...response.result});
     }
   } catch {
@@ -243,6 +248,10 @@ async function connect(tab, auto, tries=0) {
   if (session || connecting) return;
   connecting=true;
   try {
+    if (tries) {
+      tab = await chrome.tabs.get(tab.id);
+      if (!tab.active || !projectURL.test(tab.url||"")) return;
+    }
     const project = projectURL.exec(tab.url)[1];
     const [doc] = await chrome.scripting.executeScript({
       target: {tabId:tab.id}, func: () => location.href

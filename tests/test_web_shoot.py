@@ -79,11 +79,29 @@ def shoot(tmp_path, key="one", **changes):
     return _web_shoot.Shoot("demo", PROJECT, key, dict(TASK, **changes), tmp_path / f"{key}.mp4").run()
 
 
+def accept(tmp_path, key="one"):
+    job = _web_shoot.Shoot.saved_as("demo", PROJECT, key)
+    return job.accept(_web_shoot.file_hash(tmp_path / f"{key}.mp4"))
+
+
+def test_saved_clip_blocks_the_next_key_until_it_is_accepted(flow, tmp_path):
+    result = shoot(tmp_path)
+    assert result["status"] == "review"
+    flow.queue = [[card("Next"), card("New")]] * 2
+    with pytest.raises(GFlowError):
+        shoot(tmp_path, "two")
+    with pytest.raises(ValidationError, match="exact SHA-256"):
+        _web_shoot.Shoot.saved_as("demo", PROJECT, "one").accept("0" * 64)
+    assert flow.clicks == 1
+    assert accept(tmp_path)["accepted"] and accept(tmp_path)["accepted"]
+
+
 def test_complete_shot_then_repeat_and_next_key(flow, tmp_path):
     result = shoot(tmp_path)
     assert result["media_prefix"] == MEDIA[:8] and (tmp_path / "one.mp4").read_text() == "clip"
     assert result["spent_today"] == 15 and result["remaining_today"] == 35
     assert shoot(tmp_path) == result and flow.clicks == 1
+    accept(tmp_path)
     (flow.downloads / f"New_{MEDIA[:8]}.mp4").unlink()
     flow.queue = [[card("Next"), card("New")]] * 2
     shoot(tmp_path, "two")
@@ -135,8 +153,9 @@ def test_no_clip_is_claimed_without_a_reported_click(flow, tmp_path):
     """Somebody else's identical prompt must not release this attempt's guard."""
     flow.stopped = True
     for _ in range(2):
-        with pytest.raises(GFlowError, match="no confirmed click"):
+        with pytest.raises(GFlowError, match="no confirmed click") as err:
             shoot(tmp_path)
+        assert err.value.details["resume"] is False
     flow.stopped = False
     with pytest.raises(GFlowError):
         shoot(tmp_path, "two")
@@ -160,8 +179,10 @@ def test_crash_windows_resume_without_a_click(flow, tmp_path, monkeypatch, where
         m.setattr("gflow._web_shoot.publish" if where == "publish" else "gflow._web_batch._finish", crash)
         with pytest.raises(KeyboardInterrupt):
             shoot(tmp_path)
+            accept(tmp_path)
     shoot(tmp_path)
     assert flow.clicks == 1
+    accept(tmp_path)
     (flow.downloads / f"New_{MEDIA[:8]}.mp4").unlink()
     flow.queue = [[card("Next"), card("New")]] * 2
     shoot(tmp_path, "two")

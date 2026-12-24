@@ -248,7 +248,7 @@ def _emitted(state: CliState, work: Callable[[str, str], dict[str, Any]], *, cha
         _emit_json(dict(ok=False, error_code=exc.error_code, message=str(exc), retriable=False,
                         **({"charged": exc.charged, "next_action": "stop and tell the operator"
                             if isinstance(exc, RiskChallengedError) else "rerun the same command to resume, never a new key"
-                            if exc.charged == "maybe" else "stop"} if charged else {})))
+                            if exc.charged == "maybe" and exc.details.get("resume", True) else "stop and check Flow by hand"} if charged else {})))
         raise click.exceptions.Exit(2) from None
     except (AttributeError, KeyError, TypeError, ValueError, OSError):
         _stop("CHECK_LOCAL_INSTALLATION")
@@ -332,7 +332,7 @@ def fetch(state: CliState, title: str, duration: int, output: Path) -> None:
 @click.pass_obj
 def shoot(state: CliState, key: str, assets: tuple[str, ...], duration: int, credits: int,
           output: Path, confirm: bool) -> None:
-    """Paid. Quote, submit once, wait and save one clip. Requires a daily limit."""
+    """Paid. Quote, submit once, wait and save one clip for review. Requires a daily limit."""
     from .. import _daily_budget
     from .._web_shoot import Shoot
 
@@ -346,6 +346,23 @@ def shoot(state: CliState, key: str, assets: tuple[str, ...], duration: int, cre
         return job.run()
 
     _emitted(state, work, charged=True)
+
+
+@web.command("accept")
+@click.option("--key", required=True)
+@click.option("--sha256", required=True, help="Hash printed by web shoot.")
+@click.option("--confirm-watched", is_flag=True, required=True, help="The clip was watched and matches this shot.")
+@click.pass_obj
+def accept(state: CliState, key: str, sha256: str, confirm_watched: bool) -> None:
+    """Unlock the next shot after reviewing a saved clip. Local only, no credits."""
+    from .._web_shoot import Shoot
+
+    def work(profile: str, project: str) -> dict[str, Any]:
+        if not confirm_watched:
+            raise ValidationError("Watch the clip first.")
+        return Shoot.saved_as(profile, project, key).accept(sha256)
+
+    _emitted(state, work)
 
 
 @web.command("production")

@@ -316,6 +316,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       await attached();
       verifyPrompt();
       if(read()!==credits) stop();
+      const pricedAt=Date.now();
       const toggle=button("设置触发器");
       const summary=text(toggle);
       if(!summary || toggle.disabled || toggle.getAttribute("aria-disabled")==="true" ||
@@ -356,7 +357,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       if(!submit || await chrome.runtime.sendMessage({op:"commit",id,credits})!==true) stop();
       stoppedBeforeClick=true;
       // The permit is single-use. Never wait or retry after this final check.
-      if(ready()!==submit) stop();
+      // Flow hides the price with its menu, so the last reading must be seconds old.
+      if(ready()!==submit || Date.now()-pricedAt>3000) stop();
       // Observe before dispatch, including while the page is backgrounded.
       // An unrelated notice must not mask a subsequent explicit challenge.
       let finish, warning, timer;

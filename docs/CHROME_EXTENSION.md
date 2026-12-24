@@ -113,7 +113,11 @@ Do not retry or change accounts after a challenge.
 gflow web budget --set 50
 gflow web upload start.png
 gflow web shoot --key KEY --asset NAME --duration 5 --credits 15 --output clip.mp4 --confirm < prompt.txt
+gflow web accept --key KEY --sha256 HASH --confirm-watched
 ```
+
+Flow gives no ID that ties a finished card or a download to one click. Watch the
+saved clip and accept it. Until then no other shot can be submitted.
 
 `shoot` needs the generation opt-in and a daily limit. It stops before the click if
 the price differs from `--credits`, another result is pending or the limit would be
