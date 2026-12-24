@@ -239,6 +239,32 @@ for _name in (
     _register(_name, extension.commands[_name])
 
 
+@web.command("upload")
+@click.argument("file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.pass_obj
+def upload(state: CliState, file: Path) -> None:
+    """Add one PNG to the bound project's gallery. No prompt, no credits.
+
+    The gallery name comes from the file's hash, so repeating the same file
+    returns the existing image instead of adding a second copy.
+    """
+    from .._story_bridge import MAX_PNG, asset_name, png_digest
+
+    try:
+        profile, project = _binding(state)
+        with file.open("rb") as f:
+            data = f.read(MAX_PNG + 1)
+        sha = png_digest(data)
+        _guard(profile, project, render=True)
+        reply = control(profile, project, "upload", sha=sha, data=data)
+        _emit_json(dict(asset=asset_name(sha), media_id=reply["media"], submitted=False))
+    except GFlowError as exc:
+        _emit_json(dict(ok=False, error_code=exc.error_code, message=str(exc), retriable=False))
+        raise click.exceptions.Exit(2) from None
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        _stop("CHECK_LOCAL_INSTALLATION")
+
+
 @web.command("production")
 @click.argument(
     "action",

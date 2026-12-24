@@ -24,8 +24,19 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   An older process sees a stop only for its own profile.
 - `gflow --json mcp status` names the paused profile and the remaining cooldown.
 
+### Added
+
+- `gflow web upload FILE` adds one PNG to the bound project's gallery and prints the
+  image name to use with `gflow web quote --asset`. It submits no prompt. Repeating
+  the same file returns the existing image. Requires the generation opt-in.
+
 ### Fixed
 
+- Flow Quote 0.2.4 recognises Flow's current drop area (「拖放媒体文件」), so image
+  upload no longer stops on projects without a file input. Upgrade the extension
+  and reload it in Chrome.
+- Extension failures name the step that stopped. Upload problems and refused requests
+  were reported as "Quote blocked", which reads like an account pause.
 - Google traffic block pages (`/sorry` redirects and captcha error pages) now cause a
   saved risk pause. They were reported as `AUTH_EXPIRED` or `RATE_LIMITED`, so
   automation could continue. A block after any guarded write except an image

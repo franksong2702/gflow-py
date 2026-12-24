@@ -19,6 +19,11 @@ def png_digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def asset_name(sha: str) -> str:
+    """Gallery name the extension gives an uploaded PNG."""
+    return "gf-" + sha[:24] + ".png"
+
+
 def envelope(task: Row, profile: str, project: str, token: str) -> Row:
     check_profile(profile, render=True)
     if task.get("project") != project or os.getenv("GFLOW_EXTENSION_GENERATE") != "1":

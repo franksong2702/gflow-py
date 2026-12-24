@@ -1,5 +1,6 @@
 // Isolated-world project controls. No navigation, network API or generation button.
 export async function story({id, expectedURL, project, action, media, sha, chunks, size}) {
+  let stage;
   const stop = () => { throw Error("unverified"); };
   const all = (sel, root=document) => [...root.querySelectorAll(sel)]
     .filter(e => e.getClientRects().length && getComputedStyle(e).visibility==="visible");
@@ -23,7 +24,19 @@ export async function story({id, expectedURL, project, action, media, sha, chunk
     if(await chrome.runtime.sendMessage({op:"attached",id})!==true) stop();
     guard();
   }
+  // Flow words this surface differently on an empty gallery and during a drag.
+  const DROP=/^(拖放文件以便上传|拖放媒体以上传|拖放文件以上传|拖放媒体文件|拖放文件|Drop files to upload|Drop media files?)$/i;
+  function zones() {
+    const found=all('[aria-label],[role=region],[role=button],main,p,span,div,h1,h2,h3').filter(e=>{
+      const own=[...e.childNodes].filter(n=>n.nodeType===3).map(n=>n.data).join("").trim();
+      return DROP.test(e.getAttribute("aria-label")||"") || DROP.test(own) ||
+        (e.matches("[role=region],[role=button],main") && DROP.test(e.innerText.trim()));
+    });
+    // A labelled region and its caption are one surface. Keep the inner element.
+    return found.filter(e=>!found.some(o=>o!==e && e.contains(o)));
+  }
   async function image() {
+    stage="upload_file";
     if(!/^[a-f0-9]{64}$/.test(sha)) stop();
     const name="gf-"+sha.slice(0,24)+".png";
     const tiles=()=>all('[role=group]').filter(e=>e.getAttribute("aria-label")===name);
@@ -34,6 +47,7 @@ export async function story({id, expectedURL, project, action, media, sha, chunk
       if(Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,"0")).join("")!==sha) stop();
       const dt=new DataTransfer();
       dt.items.add(file);
+      stage="upload_zone";
       await permit();
       const inputs=[...document.querySelectorAll('input[type=file]')].filter(e=>
         e.accept.split(",").some(s=>["image/*","image/png",".png"].includes(s.trim())));
@@ -41,22 +55,35 @@ export async function story({id, expectedURL, project, action, media, sha, chunk
         // Use only the application's explicit file drop surface. Never open
         // a system chooser or select a different, unrelated file input.
         if(tiles().length || all("button").some(e=>e.getAttribute("aria-label")==="清除提示"))stop();
-        const drag=type=>new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt});
+        const drag=type=>new DragEvent(type,{bubbles:true,cancelable:true,composed:true,dataTransfer:dt});
+        const entered=[document.body];
         document.body.dispatchEvent(drag("dragenter"));
-        await wait();
-        await permit();
-        const zone=only(all('[role=region],[role=button],main,[aria-label]').filter(e=>
-          /^(拖放文件以便上传|拖放媒体以上传|拖放文件以上传|Drop files to upload)$/i.test(e.getAttribute("aria-label")||e.innerText.trim())));
-        if(tiles().length || zone.closest("form,[inert]") || zone.dispatchEvent(drag("dragover")))stop();
-        zone.dispatchEvent(drag("drop"));
+        try {
+          for(let i=0;i<10 && !zones().length;i++) { await wait(); guard(); }
+          await permit();
+          const zone=only(zones());
+          if(tiles().length || zone.closest("form,[inert]")) stop();
+          stage="upload_drop";
+          entered.push(zone);
+          zone.dispatchEvent(drag("dragenter"));
+          if(zone.dispatchEvent(drag("dragover"))) stop();
+          entered.length=0;
+          stage="upload_wait";
+          zone.dispatchEvent(drag("drop"));
+        } finally {
+          // Nothing was handed over. Withdraw the drag so no overlay stays open.
+          for(const e of entered.reverse()) e.dispatchEvent(drag("dragleave"));
+        }
       } else {
       const input=only(inputs);
       if(tiles().length || input.disabled || input.files.length || input.closest("form,[inert]")) stop();
+      stage="upload_wait";
       input.files=dt.files;
       input.dispatchEvent(new Event("change",{bubbles:true}));
       }
     }
-    for(let i=0;i<100;i++) {
+    stage="upload_wait";
+    for(let i=0;i<120;i++) {
       guard();
       const matches=tiles();
       if(matches.length) {
@@ -100,6 +127,6 @@ export async function story({id, expectedURL, project, action, media, sha, chunk
     }
     stop();
   } catch(e) {
-    return {error:e.message==="risk"?"risk":"unverified"};
+    return {error:e.message==="risk"?"risk":"unverified",...(stage?{stage}:{})};
   }
 }
