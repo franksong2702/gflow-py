@@ -36,6 +36,12 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 - `gflow web budget --set N` caps extension credits per local day across the whole
   `GFLOW_HOME`. Credits are counted before the click and unclear submissions stay counted.
 
+- Flow Quote now holds a standing permission for `https://flow.google.com/*` only.
+  The project bound with `gflow web bind` connects by itself when its page loads,
+  including with the generation opt-in. Other projects still need a toolbar click.
+  A manual disconnect lasts until the project page loads again. A background tab is
+  refused without dropping the connection.
+
 ### Fixed
 
 - Flow Quote 0.2.4 recognises Flow's current drop area (「拖放媒体文件」), so image

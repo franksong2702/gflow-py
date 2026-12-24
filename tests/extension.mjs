@@ -351,3 +351,80 @@ for (const [file, fn] of [["story","story"],["editor","editorTrip"],["original",
     }
   });
 }
+
+function automatic(options={}) {
+  const event=()=>({addListener(f){this.fire=f;}});
+  const ports=[],badges=[],timers=[];
+  const tab={id:7,url:origin+"/u/2"+pathname,active:true,status:"complete"};
+  const chrome={
+    action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText({text}){badges.push(text);},setTitle(){}},
+    tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab,query:()=>[tab]},
+    runtime:{onInstalled:event(),onMessage:event(),getManifest:()=>({version:"1"}),connectNative(){
+      const port={onDisconnect:event(),onMessage:event(),sent:[],postMessage(m){this.sent.push(m);},disconnect(){this.closed=true;}};
+      ports.push(port);
+      return port;
+    }},
+    scripting:{executeScript:()=>[{documentId:"doc",result:tab.url}]}
+  };
+  vm.runInNewContext(worker,{chrome,quote(){},setTimeout:f=>timers.push(f)});
+  const settle=()=>new Promise(r=>setImmediate(r));
+  return {chrome,ports,badges,timers,tab,settle,
+    load:async()=>{chrome.tabs.onUpdated.fire(tab.id,{status:"complete"},tab);await settle();}};
+}
+const readyMessage={ready:true,version:"1",paused_reason:null,generation:true};
+
+test("a loaded project page connects once and marks the attempt automatic",async()=>{
+  const page=automatic();
+  await page.load();
+  await page.load();
+  assert.equal(page.ports.length,1);
+  assert.deepEqual({...page.ports[0].sent[0]},{project,version:"1",auto:true});
+  await page.ports[0].onMessage.fire(readyMessage);
+  assert.equal(page.badges.at(-1),"G");
+});
+test("extension reload reconnects an open project, other pages are left alone",async()=>{
+  const page=automatic();
+  for(const url of ["https://example.org"+pathname,origin+"/",origin+pathname+"/edit/"+project]) {
+    page.chrome.tabs.onUpdated.fire(7,{status:"complete"},{...page.tab,url});
+  }
+  await page.settle();
+  assert.equal(page.ports.length,0);
+  await page.chrome.runtime.onInstalled.fire();
+  assert.equal(page.ports.length,1);
+});
+test("a manual disconnect stays until the page loads again",async()=>{
+  const page=automatic();
+  await page.load();
+  await page.ports[0].onMessage.fire(readyMessage);
+  await page.chrome.action.onClicked.fire(page.tab);
+  assert(page.ports[0].closed);
+  page.chrome.tabs.onUpdated.fire(7,{title:"x"},page.tab);
+  await page.settle();
+  assert.equal(page.ports.length,1);
+});
+test("an automatic refusal is silent, a busy host is retried once",async()=>{
+  const page=automatic();
+  await page.load();
+  await page.ports[0].onMessage.fire({error:"project"});
+  assert.equal(page.badges.at(-1),"");
+  assert.equal(page.timers.length,0);
+  await page.load();
+  await page.ports[1].onMessage.fire({error:"busy"});
+  await page.timers[0]();
+  assert.equal(page.ports.length,3);
+  await page.ports[2].onMessage.fire({error:"busy"});
+  assert.equal(page.timers.length,1);
+});
+test("a background tab refuses work without dropping the connection",async()=>{
+  const page=automatic();
+  await page.load();
+  const [port]=page.ports;
+  await port.onMessage.fire(readyMessage);
+  page.tab.active=false;
+  await port.onMessage.fire({op:"quote",project,id:"abc"});
+  assert.equal(port.sent.at(-1).error,"inactive");
+  assert(!port.closed);
+  page.tab.active=true;
+  await port.onMessage.fire({op:"quote",project,id:"abd"});
+  assert.equal(port.sent.at(-1).id,"abd");
+});

@@ -85,7 +85,8 @@ def test_install_upgrade_and_wrong_extension(home):
     manifest = json.loads((folder / "manifest.json").read_text())
     assert manifest["version"] == bridge.VERSION
     assert set(manifest["permissions"]) == {"activeTab", "nativeMessaging", "scripting"}
-    assert not set(manifest) & {"host_permissions", "externally_connectable", "content_scripts"}
+    assert manifest["host_permissions"] == ["https://flow.google.com/*"]
+    assert not set(manifest) & {"optional_host_permissions", "externally_connectable", "content_scripts"}
     digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
     origin = "chrome-extension://" + "".join(chr(97 + int(c, 16)) for c in digest) + "/"
     assert spec["allowed_origins"] == [origin] == [bridge.ORIGIN]

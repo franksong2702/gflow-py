@@ -180,6 +180,7 @@ def _checked_response(result: Row) -> Row:
             "project": "The connected Flow project does not match the requested project.",
             "unverified": "Could not verify the page response. Inspect the draft and settings.",
             "finishing": "Previous page action still finishing. Inspect the draft before continuing.",
+            "inactive": "Bring the connected Flow project tab to the front, then try again.",
             "slider": "Could not verify the duration. Set it manually in Flow.",
             "blocked": "Stopped by the local pause state. Check extension doctor.",
             "refused": "The local host refused this request. Check the project, the input and whether "
@@ -322,7 +323,7 @@ def _bind_quote(profile: str, project: str, names: list[str], seconds: int | Non
 
 def _page_error(reply: Row) -> Row:
     """Pass on known reasons only. Page text never reaches the CLI."""
-    if reply["error"] in ("timeout", "client_closed", "slider", "blocked", "finishing"):
+    if reply["error"] in ("timeout", "client_closed", "slider", "blocked", "finishing", "inactive"):
         return {"error": reply["error"]}
     return {"error": "unverified", **({"stage": reply["stage"]} if reply.get("stage") in STAGES else {})}
 
@@ -447,6 +448,17 @@ def _serve(server: socket.socket, profile: str, project: str) -> None:
             _client(conn, profile, project, notify)
 
 
+def _bound(profile: str, project: str) -> bool:
+    """Without a toolbar click, only the project bound with gflow web bind may connect."""
+    target = get_home_dir().resolve() / "web-target.json"
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        return (not target.is_symlink() and data["profile"] == profile and data["project"] == project
+                and data["home"] == str(target.parent))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def main() -> int:
     if len(sys.argv) != 3 or sys.argv[2] != ORIGIN:
         return 1
@@ -459,6 +471,9 @@ def main() -> int:
     project = hello.get("project", "")
     if not _valid_id(project) or hello.get("version") != VERSION:
         _send({"error": "version" if hello.get("version") != VERSION else "project"})
+        return 1
+    if hello.get("auto") and not _bound(profile, project):
+        _send({"error": "project"})
         return 1
     path = address()
     if path.parent.stat().st_mode & 0o077 or path.parent.stat().st_uid != os.getuid():

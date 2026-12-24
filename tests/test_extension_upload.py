@@ -1,9 +1,12 @@
 """Gallery upload through the bound extension, and honest failure reasons. Offline."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from pathlib import Path
+import subprocess
 
 import pytest
 
+from gflow import _extension_host as bridge
 from gflow._mcp_pause import PauseStore
 from test_extension_bridge import PROJECT, call, connected, home, pytestmark, read, send  # noqa: F401
 
@@ -66,3 +69,17 @@ def test_upload_needs_opt_in_and_a_png(frame, home):  # noqa: F811
         assert call("web", "upload", frame, ok=False)["error_code"] == "INVALID_INPUT" or proc
     (home / "photo.png").write_bytes(b"\xff\xd8\xff jpeg")
     assert "PNG" in call("web", "upload", str(home / "photo.png"), ok=False)["message"]
+
+
+@pytest.mark.parametrize("bound,accepted", [(PROJECT, True), (PROJECT[:-1] + "9", False), (None, False)])
+def test_automatic_connection_needs_the_bound_project(home, bound, accepted):  # noqa: F811
+    if bound:
+        call("web", "bind", bound)
+    host = Path(call("extension", "install")["directory"]).parent / "host"
+    with subprocess.Popen([host, bridge.ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, bufsize=0) as proc:
+        send(proc, dict(project=PROJECT, version=bridge.VERSION, auto=True))
+        reply = read(proc)
+        proc.stdin.close()
+        proc.wait(timeout=6)
+    assert reply.get("ready") is True if accepted else reply == {"error": "project"}

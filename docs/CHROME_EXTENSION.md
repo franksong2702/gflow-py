@@ -209,14 +209,18 @@ python -m gflow._web_reconcile --profile NAME --project PROJECT --batch-key SHOT
 
 ## Permissions, upgrades and removal
 
-The extension uses activeTab, scripting and nativeMessaging. It targets the clicked
-project document, does not request cookie access and does not open a TCP listener.
+The extension uses activeTab, scripting and nativeMessaging, plus a standing host
+permission for `https://flow.google.com/*` only. It does not request cookie access
+and does not open a TCP listener. The project bound with `gflow web bind` connects
+when its page loads. The local host refuses automatic connections from any other
+project. With the generation opt-in, local processes can then request paid clicks
+without a toolbar click, so set `gflow web budget` first.
 Local processes running as your OS user can request quotes while connected.
-Click again to disconnect. Navigation or closing the tab disconnects the bridge.
+Click the icon to disconnect until the project page loads again. Navigation or closing the tab disconnects the bridge.
 There is no fixed connection lifetime. While idle, the host checks local pause
 state and expires cached quotes without sending requests to Flow. Closing Chrome,
-reloading the page or losing the native port ends the connection. Reconnect from
-the intended project and obtain a fresh quote. There is no automatic fallback.
+reloading the page or losing the native port ends the connection. Reopen the bound project
+or click the icon on another one, then obtain a fresh quote. There is no automatic fallback.
 Omitting `--extension` uses the separate Playwright path.
 
 After upgrading the Python package, disconnect, run `gflow -p NAME extension upgrade`
