@@ -96,6 +96,21 @@ def test_saved_clip_blocks_the_next_key_until_it_is_accepted(flow, tmp_path):
     assert accept(tmp_path)["accepted"] and accept(tmp_path)["accepted"]
 
 
+def test_accept_reports_a_lock_it_could_not_remove(flow, tmp_path, monkeypatch):
+    shoot(tmp_path)
+    with monkeypatch.context() as m:
+        real = _web_shoot.Path.unlink
+
+        def refuse(path, **kw):
+            if path.name.endswith(".pending"):
+                raise PermissionError
+            real(path, **kw)
+        m.setattr("pathlib.Path.unlink", refuse)
+        with pytest.raises(GFlowError, match="still locked"):
+            accept(tmp_path)
+    assert accept(tmp_path)["accepted"]
+
+
 def test_complete_shot_then_repeat_and_next_key(flow, tmp_path):
     result = shoot(tmp_path)
     assert result["media_prefix"] == MEDIA[:8] and (tmp_path / "one.mp4").read_text() == "clip"

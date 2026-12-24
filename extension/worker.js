@@ -94,11 +94,19 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
 // The connection closed while the page script was still running. A challenge it
 // saw must still pause the profile, so hand it to a fresh local host.
-function reportRisk(current) {
-  const port = chrome.runtime.connectNative("org.gflow.quote");
-  port.onDisconnect.addListener(() => void chrome.runtime.lastError);
-  port.postMessage({project:current.project,version,risk:true});
+function reportRisk(project) {
   badge("!", "页面提示异常活动，已停止");
+  try {
+    const port = chrome.runtime.connectNative("org.gflow.quote");
+    port.onDisconnect.addListener(() => void chrome.runtime.lastError);
+    port.postMessage({project,version,risk:true});
+  } catch { /* The badge still tells the operator to stop. */ }
+}
+function relayRisk(current, reply) {
+  try {
+    if (session !== current) throw Error();
+    current.port.postMessage(reply);
+  } catch { reportRisk(current.project); }
 }
 
 async function handle(current, msg) {
@@ -183,7 +191,8 @@ async function handle(current, msg) {
     }
     if(msg.op==="story" && ["billing-check","billing-start","billing-end"].includes(msg.action)){
       const result=await activityRead(current,msg);
-      if(session===current && (current.busy===msg.id || result.error==="risk"))
+      if(result.error==="risk") return relayRisk(current,{id:msg.id,error:"risk"});
+      if(session===current && current.busy===msg.id)
         current.port.postMessage({id:msg.id,...result});
       return;
     }
@@ -195,11 +204,7 @@ async function handle(current, msg) {
     });
     if (response.result?.error==="risk") {
       // Before anything that can wait or fail. The page may already be closing.
-      try {
-        if (session !== current) throw Error();
-        current.port.postMessage({id:msg.id, ...response.result});
-      } catch { reportRisk(current); }
-      return;
+      return relayRisk(current,{...response.result,id:msg.id});
     }
     if (session !== current) return;
     if (response.documentId !== current.documentId) return;
@@ -308,10 +313,10 @@ async function existing(tab) {
     const [reply]=await chrome.scripting.executeScript({
       target, func:original, args:approved?[tab.url,prior.item]:[tab.url]
     });
+    if (reply.result?.error==="risk") return reportRisk(tab.url.match(/\/project\/([a-f0-9-]{36})/)[1]);
     const active=await chrome.tabs.get(tab.id);
     if (!active.active || active.url!==tab.url || !reply.documentId || !reply.result) throw Error();
     const item=reply.result;
-    if (item.error==="risk") return badge("!", "页面提示异常活动，已停止");
     if (item.error) throw Error();
     if (approved) {
       if (reply.documentId!==prior.documentId || item.requested!==true || item.kind!==prior.item.kind) throw Error();

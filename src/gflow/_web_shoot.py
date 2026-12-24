@@ -160,7 +160,11 @@ class Shoot:
             ours = guard and guard[0] == [self.store.identity, step["click_id"]]
             # An interrupted close leaves the guard behind an already closed record.
             if step["phase"] == "reconcile" or (step["phase"] == "closed_by_operator" and ours):
-                reconcile_web(self.store, row["revision"], step["click_id"], confirm=True)
+                closed = reconcile_web(self.store, row["revision"], step["click_id"], confirm=True)
+                if closed.get("guard_warning"):
+                    raise GFlowError("The review is recorded but the next shot is still locked. "
+                                     "Check GFLOW_HOME permissions, then run web accept again.",
+                                     retriable=False, charged="no", next_action="none")
             return dict(accepted=True, sha256=sha256, submitted=False)
 
     def run(self) -> Row:

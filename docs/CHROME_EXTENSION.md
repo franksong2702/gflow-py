@@ -135,8 +135,8 @@ the original selection. An expired selection requires fresh confirmation.
 
 Only the download button's own menu and exactly one enabled **2K 原始大小 (2K)**
 or **720p 原始尺寸** entry are accepted. GIF, remaster and upscale options are
-excluded. This local toolbar gesture does not invoke the native host, clear
-a pause, or enable any CLI or MCP operation. If a challenge appears, stop.
+excluded. This local toolbar gesture contacts the native host only to save a
+challenge it saw. It does not clear a pause, or enable any CLI or MCP operation. If a challenge appears, stop.
 A request is not a file receipt. Check Chrome downloads before doing anything
 else. The extension does not read download history, infer a file from the newest
 entry, or use an editor UUID as proof of a generation. It cannot determine

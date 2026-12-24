@@ -81,4 +81,12 @@ test("only the paired activity page can supply one debit, no account fields leav
   await act("billing-end");
   assert.equal(sent.at(-1).error,"unverified");
   assert.equal(reloads,1);
+  // The project disconnects while the activity page is showing a challenge.
+  await chrome.action.onClicked.fire(ledger);
+  chrome.scripting.executeScript=()=>{
+    port.onDisconnect.fire();
+    return [{documentId:"doc",result:{error:"risk"}}];
+  };
+  await act("billing-check");
+  assert.deepEqual({...sent.at(-1)},{project,version:"0.2.4",risk:true});
 });
