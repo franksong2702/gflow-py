@@ -80,7 +80,7 @@ for (const options of [{duplicate:true},{draft:"writing"},{alert:"RISK_CHALLENGE
   test("stop on "+Object.keys(options)[0]+JSON.stringify(options),async()=>{
     const page=composer(8,17,options);
     const reply=await page.run(1);
-    assert.equal(reply.error,options.alert==="RISK_CHALLENGED"?"risk":options.seconds?"slider":"unverified");
+    assert.equal(reply.error,options.alert==="RISK_CHALLENGED"||[options.notice,options.dialog].some(t=>/账号异常|验证您的身份/.test(t))?"risk":options.seconds?"slider":"unverified");
     assert(!page.clicks.includes("开始生成") && !page.clicks.includes("清除提示"));
     if(options.draft || options.alert || options.notice || options.dialog) assert.equal(page.clicks.length,0);
   });
@@ -347,7 +347,125 @@ for (const [file, fn] of [["story","story"],["editor","editorTrip"],["original",
         getComputedStyle:()=>({visibility:"visible"})
       });
       assert(observed);
-      assert.equal(reply.error,notice==="异常活动"?"risk":"unverified");
+      assert.equal(reply.error,notice==="Too many requests"?"unverified":"risk");
     }
   });
 }
+
+function automatic(options={}) {
+  const event=()=>({addListener(f){this.fire=f;}});
+  const ports=[],badges=[],timers=[];
+  const tab={id:7,url:origin+"/u/2"+pathname,active:true,status:"complete"};
+  const chrome={
+    action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText({text}){badges.push(text);},setTitle(){}},
+    tabs:{onUpdated:event(),onRemoved:event(),get:()=>tab,query:()=>[tab]},
+    runtime:{onInstalled:event(),onMessage:event(),getManifest:()=>({version:"1"}),connectNative(){
+      const port={onDisconnect:event(),onMessage:event(),sent:[],postMessage(m){this.sent.push(m);},disconnect(){this.closed=true;}};
+      ports.push(port);
+      return port;
+    }},
+    scripting:{executeScript:()=>[{documentId:"doc",result:tab.url}]}
+  };
+  vm.runInNewContext(worker,{chrome,quote(){},editorTrip(){},story(){},setTimeout:f=>timers.push(f)});
+  const settle=()=>new Promise(r=>setImmediate(r));
+  return {chrome,ports,badges,timers,tab,settle,
+    load:async()=>{chrome.tabs.onUpdated.fire(tab.id,{status:"complete"},tab);await settle();}};
+}
+const readyMessage={ready:true,version:"1",paused_reason:null,generation:true};
+
+test("a loaded project page connects once and marks the attempt automatic",async()=>{
+  const page=automatic();
+  await page.load();
+  await page.load();
+  assert.equal(page.ports.length,1);
+  assert.deepEqual({...page.ports[0].sent[0]},{project,version:"1",auto:true});
+  await page.ports[0].onMessage.fire(readyMessage);
+  assert.equal(page.badges.at(-1),"G");
+});
+test("extension reload reconnects an open project, other pages are left alone",async()=>{
+  const page=automatic();
+  for(const url of ["https://example.org"+pathname,origin+"/",origin+pathname+"/edit/"+project]) {
+    page.chrome.tabs.onUpdated.fire(7,{status:"complete"},{...page.tab,url});
+  }
+  await page.settle();
+  assert.equal(page.ports.length,0);
+  await page.chrome.runtime.onInstalled.fire();
+  assert.equal(page.ports.length,1);
+});
+test("a manual disconnect stays until the page loads again",async()=>{
+  const page=automatic();
+  await page.load();
+  await page.ports[0].onMessage.fire(readyMessage);
+  await page.chrome.action.onClicked.fire(page.tab);
+  assert(page.ports[0].closed);
+  page.chrome.tabs.onUpdated.fire(7,{title:"x"},page.tab);
+  await page.settle();
+  assert.equal(page.ports.length,1);
+});
+test("an automatic refusal is silent, a busy host is retried a few times",async()=>{
+  const page=automatic();
+  await page.load();
+  await page.ports[0].onMessage.fire({error:"project"});
+  assert.equal(page.badges.at(-1),"");
+  assert.equal(page.timers.length,0);
+  await page.load();
+  await page.ports[1].onMessage.fire({error:"busy"});
+  await page.timers[0]();
+  assert.equal(page.ports.length,3);
+  for(let i=2;i<=5;i++) {
+    await page.ports[i].onMessage.fire({error:"busy"});
+    if(page.timers[i-1]) await page.timers[i-1]();
+  }
+  assert.equal(page.timers.length,4);
+  assert.equal(page.ports.length,6);
+});
+test("a background tab refuses work without dropping the connection",async()=>{
+  const page=automatic();
+  await page.load();
+  const [port]=page.ports;
+  await port.onMessage.fire(readyMessage);
+  page.tab.active=false;
+  await port.onMessage.fire({op:"quote",project,id:"abc"});
+  assert.equal(port.sent.at(-1).error,"inactive");
+  assert(!port.closed);
+  page.tab.active=true;
+  await port.onMessage.fire({op:"quote",project,id:"abd"});
+  assert.equal(port.sent.at(-1).id,"abd");
+});
+test("a page loading in the background does not take the only connection",async()=>{
+  const page=automatic();
+  page.chrome.tabs.onUpdated.fire(8,{status:"complete"},{...page.tab,id:8,active:false});
+  await page.settle();
+  assert.equal(page.ports.length,0);
+});
+test("a challenge seen after the connection closed still reaches a local host",async()=>{
+  const page=automatic();
+  await page.load();
+  const [port]=page.ports;
+  await port.onMessage.fire(readyMessage);
+  let finish;
+  page.chrome.scripting.executeScript=()=>new Promise(r=>{finish=r;});
+  const work=port.onMessage.fire({op:"generate",project,id:"abc"});
+  await page.settle();
+  port.onDisconnect.fire();
+  finish([{documentId:"doc",result:{error:"risk",clicked:true}}]);
+  await work;
+  assert.equal(page.ports.length,2);
+  assert.deepEqual({...page.ports[1].sent[0]},{project,version:"1",risk:true});
+});
+test("a challenge in the editor survives a tab that closes at the same moment",async()=>{
+  for(const broken of ["tab","port"]) {
+    const page=automatic();
+    await page.load();
+    const [port]=page.ports;
+    await port.onMessage.fire(readyMessage);
+    page.chrome.scripting.executeScript=()=>{
+      if(broken==="tab") page.chrome.tabs.get=()=>{throw Error("closed");};
+      else port.postMessage=()=>{throw Error("closed");};
+      return [{documentId:"doc",result:{error:"risk"}}];
+    };
+    await port.onMessage.fire({op:"story",action:"find",project,id:"abc"});
+    const last=broken==="tab"?port.sent.at(-1):page.ports[1].sent[0];
+    assert(last.error==="risk" || last.risk===true,broken);
+  }
+});

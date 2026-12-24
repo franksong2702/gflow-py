@@ -25,14 +25,16 @@ from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 QUOTE_TIMEOUT = 26
 # One native host per document connection. Keep only its latest usable quote.
 # Neither filenames nor media IDs are persisted or returned to the CLI.
 _QUOTE: dict[str, Any] = {}
 QUOTE_TTL = 300
 LIMIT = 8192
-STAGES = ("project", "prompt", "approval", "ready", "watch", "quote_id", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup")
+REPLY_LIMIT = 65536  # A full result list. Requests stay small.
+STAGES = ("project", "prompt", "approval", "ready", "watch", "quote_id", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup",
+          "upload_file", "upload_zone", "upload_drop", "upload_wait")
 Row = dict[str, Any]
 
 
@@ -62,7 +64,7 @@ def _exact(size: int) -> bytes:
 
 def _native_read() -> Row:
     size, = struct.unpack("=I", _exact(4))
-    if not 0 < size <= LIMIT:
+    if not 0 < size <= REPLY_LIMIT:
         raise ValueError
     data = json.loads(_exact(size))
     if not isinstance(data, dict):
@@ -78,10 +80,10 @@ def _send(data: Row) -> None:
     sys.stdout.buffer.flush()
 
 
-def _line(conn: socket.socket) -> Row:
+def _line(conn: socket.socket, limit: int = LIMIT) -> Row:
     with conn.makefile("rb") as f:
-        data = f.readline(LIMIT + 1)
-    if len(data) > LIMIT or not data.endswith(b"\n"):
+        data = f.readline(limit + 1)
+    if len(data) > limit or not data.endswith(b"\n"):
         raise ValueError
     obj = json.loads(data)
     if not isinstance(obj, dict):
@@ -140,7 +142,7 @@ def _request(task: Row, payload: bytes = b"") -> Row:
                 if conn.recv(1) != b"+":
                     raise ValueError
                 conn.sendall(payload)
-            result = _line(conn)
+            result = _line(conn, REPLY_LIMIT)
     except (OSError, ValueError, AttributeError):
         if render and sent:
             raise uncertain() from None
@@ -168,16 +170,23 @@ def _checked_response(result: Row) -> Row:
     if result.get("error") == "risk":
         raise RiskChallengedError("Flow reported unusual activity. Check profile status.")
     if result.get("error"):
+        if result.get("stage") == "upload_wait":
+            raise ValidationError("No gallery tile was confirmed. The image may already be with Flow. "
+                                  "Inspect the gallery before uploading it again.", details={"stage": "upload_wait"})
         if result.get("stage") in STAGES:
-            raise ValidationError(f"Page verification stopped at {result['stage']}. No generation requested.")
+            raise ValidationError(f"Page verification stopped at {result['stage']}. No generation requested.",
+                                  details={"stage": result["stage"]})
         messages = {
             "timeout": "Flow page timed out. Inspect the draft before requesting another quote.",
             "profile": "Wrong extension profile. Use the profile registered at installation.",
             "project": "The connected Flow project does not match the requested project.",
             "unverified": "Could not verify the page response. Inspect the draft and settings.",
             "finishing": "Previous page action still finishing. Inspect the draft before continuing.",
+            "inactive": "Bring the connected Flow project tab to the front, then try again.",
             "slider": "Could not verify the duration. Set it manually in Flow.",
-            "blocked": "Quote blocked. Check extension doctor and the profile pause state.",
+            "blocked": "Stopped by the local pause state. Check extension doctor.",
+            "refused": "The local host refused this request. Check the project, the input and whether "
+                       "generation is enabled. This is not a pause.",
         }
         raise ValidationError(messages.get(result["error"], "Invalid local quote request."))
     if result.get("version") != VERSION:
@@ -314,6 +323,13 @@ def _bind_quote(profile: str, project: str, names: list[str], seconds: int | Non
     return dict(quote_id=quote_id, valid_for_seconds=QUOTE_TTL)
 
 
+def _page_error(reply: Row) -> Row:
+    """Pass on known reasons only. Page text never reaches the CLI."""
+    if reply["error"] in ("timeout", "client_closed", "slider", "blocked", "finishing", "inactive"):
+        return {"error": reply["error"]}
+    return {"error": "unverified", **({"stage": reply["stage"]} if reply.get("stage") in STAGES else {})}
+
+
 def _story(task: Row, profile: str, project: str, conn: socket.socket, notify) -> Row:
     with risk_scope(profile):
         token = secrets.token_hex(16)
@@ -326,6 +342,8 @@ def _story(task: Row, profile: str, project: str, conn: socket.socket, notify) -
                 return {"error": "client_closed"}
         _send(message)
         reply = _wait_reply(conn, profile, token, notify)
+        if reply.get("error"):
+            return _page_error(reply)
         return dict(version=VERSION, **story.receipt(message, reply))
 
 
@@ -362,12 +380,10 @@ def _quote(task: Row, profile: str, project: str, conn: socket.socket, notify) -
             message["duration"] = seconds
         _send(message)
         reply = _wait_reply(conn, profile, token, notify)
-        if reply.get("error") in ("timeout", "client_closed", "slider", "blocked", "finishing"):
-            return {"error": reply["error"]}
-        if reply.get("error") and reply.get("stage") in STAGES:
-            return {"error": "unverified", "stage": reply["stage"]}
+        if reply.get("error"):
+            return _page_error(reply)
         price = reply.get("credits")
-        if reply.get("error") or type(price) is not int or price < 0:
+        if type(price) is not int or price < 0:
             return {"error": "unverified"}
         if "story_ids" in task and task["story_ids"] != reply.get("mediaIds"):
             return {"error": "unverified", "stage": "attachments"}
@@ -390,8 +406,9 @@ def _client(conn: socket.socket, profile: str, project: str, notify: Callable[[]
         response = _handle(task, profile, project, conn, notify)
     except RiskChallengedError:
         response = {"error": "risk"}
-    except GFlowError:
-        response = {"error": "rejected" if task.get("op") == "generate" else "blocked"}
+    except GFlowError as exc:
+        reason = "refused" if isinstance(exc, ValidationError) else "blocked"
+        response = {"error": "rejected" if task.get("op") == "generate" else reason}
     with suppress(OSError):
         conn.sendall(json.dumps(response, ensure_ascii=False).encode() + b"\n")
 
@@ -433,6 +450,17 @@ def _serve(server: socket.socket, profile: str, project: str) -> None:
             _client(conn, profile, project, notify)
 
 
+def _bound(profile: str, project: str) -> bool:
+    """Without a toolbar click, only the project bound with gflow web bind may connect."""
+    target = get_home_dir().resolve() / "web-target.json"
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        return (not target.is_symlink() and data["profile"] == profile and data["project"] == project
+                and data["home"] == str(target.parent))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def main() -> int:
     if len(sys.argv) != 3 or sys.argv[2] != ORIGIN:
         return 1
@@ -445,6 +473,12 @@ def main() -> int:
     project = hello.get("project", "")
     if not _valid_id(project) or hello.get("version") != VERSION:
         _send({"error": "version" if hello.get("version") != VERSION else "project"})
+        return 1
+    if hello.get("risk") is True:
+        persist_risk(profile, RiskChallengedError("Flow reported unusual activity."))
+        return 0
+    if hello.get("auto") and not _bound(profile, project):
+        _send({"error": "project"})
         return 1
     path = address()
     if path.parent.stat().st_mode & 0o077 or path.parent.stat().st_uid != os.getuid():

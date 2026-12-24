@@ -95,6 +95,8 @@ exactly one visible gallery tile each. A mismatch stops preparation before
 upload. The approved plan binds both local content and the reviewed IDs.
 New files require a unique image input or a clearly labelled file drop region
 that accepts the drag. Unsupported layouts stop without submitting a prompt.
+To add one image outside a storyboard run `gflow web upload FILE`. The error
+names the step. After `upload_wait` inspect the gallery before trying again.
 
 The editor address identifies an edit page. It is distinct from a media UUID.
 For a dispatched tagged shot without a receipt, inspect the editor and match

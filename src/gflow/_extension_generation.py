@@ -6,6 +6,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from . import _daily_budget
 from ._batch import BatchStore, Row, digest
 from ._batch_budget import configure, reserve_estimate
 from ._batch_lock import exclusive
@@ -76,6 +77,7 @@ class Shot:
         record = self.initial_record()
         row = record["steps"][0]
         attempt = row["click_id"]
+        _daily_budget.reserve(self.cost)
         self.store.save(record, start=True)
         _atomic_write_json(_pending(self.store), [self.store.identity, attempt], durable=True)
         # Only the earlier, durable state proves a permit could not have left.

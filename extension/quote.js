@@ -26,7 +26,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
     const alerts=all('[role="alert"],[role="alertdialog"]');
     const dialogs=all('dialog[open],[role="dialog"]');
     const notices = all('[role="status"],[aria-live="assertive"]');
-    if([...alerts,...dialogs,...notices].some(el=>/RISK_CHALLENGED|unusual activity|异常活动/i.test(text(el))))
+    if([...alerts,...dialogs,...notices].some(el=>/异常活动|账号异常|验证您的身份|人机验证|unusual activity|verify (?:your identity|it.s you)|captcha|RISK_CHALLENGED/i.test(text(el))))
       throw Error("risk");
     if([...notices,...dialogs].some(el=>/验证|登录已过期|重新登录|账号异常|请求过多|积分不足|达到.{0,8}限制|verify|sign in again|session expired|too many requests|quota exceeded|insufficient credits|account (?:restricted|suspended)/i.test(text(el)))) stop();
     if(alerts.length || ((stage==="ready" || stage==="watch") && dialogs.length)) stop();
@@ -316,6 +316,7 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       await attached();
       verifyPrompt();
       if(read()!==credits) stop();
+      const pricedAt=Date.now();
       const toggle=button("设置触发器");
       const summary=text(toggle);
       if(!summary || toggle.disabled || toggle.getAttribute("aria-disabled")==="true" ||
@@ -356,7 +357,8 @@ export async function quote({op="quote", project, assets, kind, duration, expect
       if(!submit || await chrome.runtime.sendMessage({op:"commit",id,credits})!==true) stop();
       stoppedBeforeClick=true;
       // The permit is single-use. Never wait or retry after this final check.
-      if(ready()!==submit) stop();
+      // Flow hides the price with its menu, so the last reading must be seconds old.
+      if(ready()!==submit || Date.now()-pricedAt>3000) stop();
       // Observe before dispatch, including while the page is backgrounded.
       // An unrelated notice must not mask a subsequent explicit challenge.
       let finish, warning, timer;

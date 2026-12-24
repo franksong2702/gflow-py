@@ -47,13 +47,13 @@ test("only the paired activity page can supply one debit, no account fields leav
     action:{onClicked:event(),setBadgeBackgroundColor(){},setBadgeText(){},setTitle(){}},
     tabs:{onUpdated:event(),onRemoved:event(),get:id=>id===1?flow:ledger,
       async reload(id){assert.equal(id,2);reloads++;await this.onUpdated.fire(id,{status:"complete"});}},
-    runtime:{onMessage:event(),getManifest:()=>({version:"0.2.3"}),connectNative:()=>port},
+    runtime:{onMessage:event(),getManifest:()=>({version:"0.2.4"}),connectNative:()=>port},
     scripting:{executeScript({target}){scripts++;return target.tabId===1?[{documentId:"flow",result:flow.url}]:
       [{documentId:"doc"+reloads,result:reloads?read(["51","22","10"],91):read(["22","10"])}]}}
   };
   vm.runInNewContext(worker,{chrome,readActivity(){},delta,setTimeout,clearTimeout});
   await chrome.action.onClicked.fire(flow);
-  await port.onMessage.fire({ready:true,version:"0.2.3",paused_reason:null,generation:true});
+  await port.onMessage.fire({ready:true,version:"0.2.4",paused_reason:null,generation:true});
   const act=action=>port.onMessage.fire({op:"story",project,action,nonce:"a".repeat(32),id:action});
   await act("billing-start");
   assert.equal(sent.at(-1).error,"unverified");
@@ -81,4 +81,12 @@ test("only the paired activity page can supply one debit, no account fields leav
   await act("billing-end");
   assert.equal(sent.at(-1).error,"unverified");
   assert.equal(reloads,1);
+  // The project disconnects while the activity page is showing a challenge.
+  await chrome.action.onClicked.fire(ledger);
+  chrome.scripting.executeScript=()=>{
+    port.onDisconnect.fire();
+    return [{documentId:"doc",result:{error:"risk"}}];
+  };
+  await act("billing-check");
+  assert.deepEqual({...sent.at(-1)},{project,version:"0.2.4",risk:true});
 });

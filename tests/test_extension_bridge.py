@@ -14,6 +14,7 @@ import tempfile
 import pytest
 from click.testing import CliRunner
 
+from gflow import _daily_budget
 from gflow import _extension_host as bridge
 from gflow.cli import extension
 from gflow.cli.main import cli
@@ -32,6 +33,7 @@ def home(tmp_path, monkeypatch):
     assert extension._registration().is_relative_to(tmp_path)
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         monkeypatch.setenv("GFLOW_HOME", folder)
+        _daily_budget.update(10_000)
         yield tmp_path
 
 
@@ -85,7 +87,8 @@ def test_install_upgrade_and_wrong_extension(home):
     manifest = json.loads((folder / "manifest.json").read_text())
     assert manifest["version"] == bridge.VERSION
     assert set(manifest["permissions"]) == {"activeTab", "nativeMessaging", "scripting"}
-    assert not set(manifest) & {"host_permissions", "externally_connectable", "content_scripts"}
+    assert manifest["host_permissions"] == ["https://flow.google.com/*"]
+    assert not set(manifest) & {"optional_host_permissions", "externally_connectable", "content_scripts"}
     digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
     origin = "chrome-extension://" + "".join(chr(97 + int(c, 16)) for c in digest) + "/"
     assert spec["allowed_origins"] == [origin] == [bridge.ORIGIN]

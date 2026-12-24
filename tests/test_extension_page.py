@@ -518,6 +518,69 @@ async def test_story_controls(scene):
     assert result["risk"] == {"error": "risk"}
 
 
+@pytest.mark.parametrize("mode,stage", [
+    ("caption", None), ("region", None), ("overlay", None),
+    ("absent", "upload_zone"), ("two", "upload_zone"), ("refused", "upload_drop"), ("silent", "upload_wait"),
+])
+async def test_story_upload_by_drop(scene, mode, stage):
+    """Flow keeps no file input in the page, so the image goes to its labelled drop surface."""
+    tab, _ = scene
+    source = (Path(__file__).parents[1] / "extension/story.js").read_text().replace("export ", "", 1)
+    result = await tab.evaluate("""async ([sha,mode])=>{
+      const location=new URL("https://flow.google.com/project/project");
+      const chrome={runtime:{sendMessage:async m=>m.op==="attached"}};
+      const crypto={subtle:{digest:async()=>new Uint8Array(32)}};
+      if(mode==="silent"){const real=setTimeout;window.setTimeout=f=>real(f,0);}
+      const surface='<section class="drop"><span>拖放媒体文件</span></section>';
+      document.body.innerHTML=mode==="region" ?
+        '<div role="region" aria-label="拖放媒体以上传"><span>拖放媒体以上传</span></div>' :
+        mode==="two" ? surface+surface : ["absent","overlay"].includes(mode) ? "<main></main>" : surface;
+      let depth=0, drops=[];
+      document.body.addEventListener("dragenter",()=>{
+        if(!depth++ && mode==="overlay") setTimeout(()=>document.body.insertAdjacentHTML("beforeend",surface),300);
+      });
+      document.body.addEventListener("dragleave",()=>depth--);
+      document.body.addEventListener("dragover",e=>{if(mode!=="refused")e.preventDefault();});
+      document.body.addEventListener("drop",e=>{
+        depth=0;
+        drops.push([...e.dataTransfer.files].map(f=>[f.name,f.type,f.size]));
+        if(mode!=="silent") setTimeout(()=>document.body.insertAdjacentHTML("beforeend",'<div role="group" aria-label="'+
+          e.dataTransfer.files[0].name+'"><img alt="显示用户图片的图块" data-media-id="img"></div>'),200);
+      });
+    """ + source + """
+      const args={project:"project",expectedURL:location.href,id:"stub",sha,action:"upload",chunks:["YWJj"],size:3};
+      const reply=await story(args);
+      const again=reply.state ? await story(args) : reply;
+      return {reply,again,drops,depth};
+    }""", ["0"*64, mode])
+    name = "gf-" + "0"*24 + ".png"
+    assert result["drops"] == ([[[name, "image/png", 3]]] if stage in (None, "upload_wait") else [])
+    assert result["depth"] == 0, "no drag may stay open"
+    assert result["reply"] == result["again"] == (
+        {"error": "unverified", "stage": stage} if stage else {"state": "found", "media": "img"})
+
+
+async def test_results_reports_cards_without_touching_them(scene):
+    tab, _ = scene
+    source = (Path(__file__).parents[1] / "extension/story.js").read_text().replace("export ", "", 1)
+    reply = await tab.evaluate("""async mid=>{
+      const location=new URL("https://flow.google.com/project/project");
+      const chrome={runtime:{sendMessage:async()=>{throw Error("read only")}}};
+      const reuse='<button aria-label="重复使用提示">r</button>';
+      document.body.innerHTML='<div role="group" aria-label="still.png"><img alt="i"></div>'+
+        '<div role="group" aria-label="Done">'+reuse+'</div>'+
+        '<div role="group" aria-label="Busy" data-media-id="'+mid+'"><i role="progressbar">1%</i></div>'+
+        '<div role="group" aria-label="Cut…" aria-invalid="true">'+reuse+'</div>';
+      document.querySelectorAll("button").forEach(b=>b.onclick=()=>{throw Error("clicked")});
+    """ + source + """
+      return story({project:"project",expectedURL:location.href,id:"stub",action:"results"});
+    }""", MID)
+    base = dict(media=None, pending=False, failed=False, player=False, download=False, complete=True)
+    assert reply == {"state": "listed", "results": [
+        {**base, "title": "Done"}, {**base, "title": "Busy", "pending": True, "media": MID},
+        {**base, "title": "Cut…", "complete": False, "failed": True}]}
+
+
 async def test_six_sequential_story_shots_in_one_document(scene):
     from uuid import UUID
     tab, _ = scene

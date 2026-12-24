@@ -10,6 +10,7 @@ from uuid import UUID
 
 import pytest
 
+from gflow import _daily_budget
 from gflow import _storyboard as story
 from gflow._extension_generation import Shot
 from gflow._mcp_pause import PauseStore
@@ -26,6 +27,7 @@ PRICES = [3, 4, 5, 6, 7, 8]
 def plan(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "home"))
+    _daily_budget.update(10_000)
     monkeypatch.delenv("GFLOW_CHROME_DOWNLOADS", raising=False)
     (tmp_path / "Downloads").mkdir()
     monkeypatch.setattr(story.bridge, "_request", lambda *a, **kw: pytest.fail("live bridge"))

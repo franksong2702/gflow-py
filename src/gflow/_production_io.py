@@ -18,7 +18,7 @@ from ._batch_lock import exclusive
 from ._extension_generation import Shot, uncertain
 from ._mcp_pause import check_profile
 from ._story_billing import record_debit, recover_debit
-from ._story_bridge import png_digest
+from ._story_bridge import asset_name, png_digest
 from ._storyboard import Board, download_dir, file_hash, publish, read_png, require
 from ._web_batch import _finish, _guard, _owner, _valid_id, _verify, check_new_batch
 from .exceptions import GFlowError, RiskChallengedError, ValidationError
@@ -75,11 +75,11 @@ def _upload(p: Production, name: str) -> tuple[str, str]:
     elif not uploads[sha]:
         reply = bridge.control(p.profile, p.project, "lookup", sha=sha)
     else:
-        return "gf-" + sha[:24] + ".png", uploads[sha]
+        return asset_name(sha), uploads[sha]
     require(_valid_id(reply["media"]) and reply["media"] not in uploads.values())
     uploads[sha] = reply["media"]
     p.save()
-    return "gf-" + sha[:24] + ".png", reply["media"]
+    return asset_name(sha), reply["media"]
 
 
 def _assets(p: Production, step: Row) -> tuple[list[str], list[str]]:

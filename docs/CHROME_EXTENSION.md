@@ -107,6 +107,24 @@ automatically starting another one. A new request requires a fresh action check.
 stops the operation and a reported risk pauses the configured profile.
 Do not retry or change accounts after a challenge.
 
+## One clip in one command
+
+```sh
+gflow web budget --set 50
+gflow web upload start.png
+gflow web shoot --key KEY --asset NAME --duration 5 --credits 15 --output clip.mp4 --confirm < prompt.txt
+gflow web accept --key KEY --sha256 HASH --confirm-watched
+```
+
+Flow gives no ID that ties a finished card or a download to one click. Watch the
+saved clip and accept it. Until then no other shot can be submitted.
+
+`shoot` needs the generation opt-in and a daily limit. It stops before the click if
+the price differs from `--credits`, another result is pending or the limit would be
+passed. After an interruption run the same command again. It resumes the same shot.
+Keep the project gallery in front until it finishes. Record credits spent by hand
+with `gflow web budget --add N`, otherwise the local count is too low.
+
 ## Existing originals in Chrome (0.1.5)
 
 Open an existing Chinese Flow editor and leave it unchanged. Click the toolbar
@@ -117,8 +135,8 @@ the original selection. An expired selection requires fresh confirmation.
 
 Only the download button's own menu and exactly one enabled **2K 原始大小 (2K)**
 or **720p 原始尺寸** entry are accepted. GIF, remaster and upscale options are
-excluded. This local toolbar gesture does not invoke the native host, clear
-a pause, or enable any CLI or MCP operation. If a challenge appears, stop.
+excluded. This local toolbar gesture contacts the native host only to save a
+challenge it saw. It does not clear a pause, or enable any CLI or MCP operation. If a challenge appears, stop.
 A request is not a file receipt. Check Chrome downloads before doing anything
 else. The extension does not read download history, infer a file from the newest
 entry, or use an editor UUID as proof of a generation. It cannot determine
@@ -195,14 +213,18 @@ python -m gflow._web_reconcile --profile NAME --project PROJECT --batch-key SHOT
 
 ## Permissions, upgrades and removal
 
-The extension uses activeTab, scripting and nativeMessaging. It targets the clicked
-project document, does not request cookie access and does not open a TCP listener.
+The extension uses activeTab, scripting and nativeMessaging, plus a standing host
+permission for `https://flow.google.com/*` only. It does not request cookie access
+and does not open a TCP listener. The project bound with `gflow web bind` connects
+when its page loads. The local host refuses automatic connections from any other
+project. With the generation opt-in, local processes can then request paid clicks
+without a toolbar click, so set `gflow web budget` first.
 Local processes running as your OS user can request quotes while connected.
-Click again to disconnect. Navigation or closing the tab disconnects the bridge.
+Click the icon to disconnect until the project page loads again. Navigation or closing the tab disconnects the bridge.
 There is no fixed connection lifetime. While idle, the host checks local pause
 state and expires cached quotes without sending requests to Flow. Closing Chrome,
-reloading the page or losing the native port ends the connection. Reconnect from
-the intended project and obtain a fresh quote. There is no automatic fallback.
+reloading the page or losing the native port ends the connection. Reopen the bound project
+or click the icon on another one, then obtain a fresh quote. There is no automatic fallback.
 Omitting `--extension` uses the separate Playwright path.
 
 After upgrading the Python package, disconnect, run `gflow -p NAME extension upgrade`

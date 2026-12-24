@@ -19,10 +19,10 @@ export async function editorTrip({expectedURL, title, editor, expectedDigest, pr
     if(!/^https:\/\/flow\.google\.com\/(?:u\/\d+\/)?project\/[a-f0-9-]{36}$/.test(expectedURL) ||
        (!project()&&!current()) || document.visibilityState!=="visible")stop();
     const notices = all('[role="status"],[aria-live="assertive"]');
-    if(notices.some(e=>/异常活动|unusual activity|RISK_CHALLENGED/i.test(e.innerText))) throw Error("risk");
+    if(notices.some(e=>/异常活动|账号异常|验证您的身份|人机验证|unusual activity|verify (?:your identity|it.s you)|captcha|RISK_CHALLENGED/i.test(e.innerText))) throw Error("risk");
     if(notices.some(e=>/验证|登录已过期|重新登录|账号异常|请求过多|积分不足|达到.{0,8}限制|verify|sign in again|session expired|too many requests|quota exceeded|insufficient credits|account (?:restricted|suspended)/i.test(e.innerText))) stop();
     const warnings=all('[role=alert],[role=alertdialog],dialog[open],[role=dialog]');
-    if(warnings.some(e=>/异常活动|unusual activity|RISK_CHALLENGED/i.test(e.innerText)))throw Error("risk");
+    if(warnings.some(e=>/异常活动|账号异常|验证您的身份|人机验证|unusual activity|verify (?:your identity|it.s you)|captcha|RISK_CHALLENGED/i.test(e.innerText)))throw Error("risk");
     if(warnings.length)stop();
   }
   async function until(fn){

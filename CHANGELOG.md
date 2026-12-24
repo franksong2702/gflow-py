@@ -24,8 +24,37 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   An older process sees a stop only for its own profile.
 - `gflow --json mcp status` names the paused profile and the remaining cooldown.
 
+### Added
+
+- `gflow web upload FILE` adds one PNG to the bound project's gallery and prints the
+  image name to use with `gflow web quote --asset`. It submits no prompt. Repeating
+  the same file returns the existing image. Requires the generation opt-in.
+- `gflow web shoot` runs one approved clip from quote to saved file. It submits once,
+  waits, matches the full prompt in the clip's editor and saves the 720p original.
+  Rerunning the same command resumes and never clicks again. Flow gives no ID that ties
+  a clip to a click, so the next shot stays locked until `gflow web accept` confirms
+  that the saved clip was watched. `gflow web fetch` and
+  `gflow web results` do the free parts on their own.
+- `gflow web budget --set N` caps extension credits per local day across the whole
+  `GFLOW_HOME`. Credits are counted before the click and unclear submissions stay counted.
+  **Migration:** every paid extension click now needs this limit, including existing
+  storyboard and production commands. Raising it needs `--operator-raise`.
+
+- Flow Quote now holds a standing permission for `https://flow.google.com/*` only.
+  The project bound with `gflow web bind` connects by itself when its page loads,
+  including with the generation opt-in. Other projects still need a toolbar click.
+  A manual disconnect lasts until the project page loads again. A background tab is
+  refused without dropping the connection.
+
 ### Fixed
 
+- Account and identity checks shown by Flow now save a risk pause. A challenge seen
+  after the connection closed is no longer lost.
+- Flow Quote 0.2.4 recognises Flow's current drop area (「拖放媒体文件」), so image
+  upload no longer stops on projects without a file input. Upgrade the extension
+  and reload it in Chrome.
+- Extension failures name the step that stopped. Upload problems and refused requests
+  were reported as "Quote blocked", which reads like an account pause.
 - Google traffic block pages (`/sorry` redirects and captcha error pages) now cause a
   saved risk pause. They were reported as `AUTH_EXPIRED` or `RATE_LIMITED`, so
   automation could continue. A block after any guarded write except an image

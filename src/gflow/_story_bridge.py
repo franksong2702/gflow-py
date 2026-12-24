@@ -19,13 +19,18 @@ def png_digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def asset_name(sha: str) -> str:
+    """Gallery name the extension gives an uploaded PNG."""
+    return "gf-" + sha[:24] + ".png"
+
+
 def envelope(task: Row, profile: str, project: str, token: str) -> Row:
     check_profile(profile, render=True)
     if task.get("project") != project or os.getenv("GFLOW_EXTENSION_GENERATE") != "1":
         raise ValidationError("Wrong project or disabled extension.")
     action = task.get("action")
     message: Row = dict(id=token, project=project, op="story", action=action)
-    if action == "billing-check":
+    if action in ("billing-check", "results"):
         return message
     if action in ("billing-start", "billing-end", "billing-cancel") and re.fullmatch("[a-f0-9]{32}", str(task.get("nonce"))):
         return dict(message, nonce=task["nonce"])
@@ -67,6 +72,8 @@ def receipt(message: Row, reply: Row) -> Row:
     if action in ("billing-start", "billing-end"):
         return _billing_receipt(action, reply)
     if not reply.get("error"):
+        if action == "results" and state == "listed":
+            return dict(results=_results(reply.get("results")))
         if action in ("references", "find", "editor-download"):
             return _editor_receipt(message, reply)
         if action in ("upload", "lookup") and state == "found" and _valid_id(media or ""):
@@ -77,6 +84,26 @@ def receipt(message: Row, reply: Row) -> Row:
     raise ValidationError("Unable to verify the asset or original in the active project.")
 
 
+def _results(rows) -> list[Row]:
+    flags = ("complete", "pending", "failed", "player", "download")
+    if not isinstance(rows, list) or len(rows) > 100:
+        raise ValidationError("Unverified result list.")
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {"title", "media", *flags}
+                or not isinstance(row["title"], str) or len(row["title"]) > 100
+                or any(type(row[k]) is not bool for k in flags)
+                or not (row["media"] is None or _valid_id(row["media"]))):
+            raise ValidationError("Unverified result list.")
+    return rows
+
+
+def _named_card(message: Row, title, prompt) -> Row:
+    """One named card, checked in its editor against the full prompt. No tag needed."""
+    if any(not isinstance(v, str) or not v.strip() for v in (title, prompt)):
+        raise ValidationError("Name the card and its full prompt.")
+    return dict(message, prompt=prompt, title=title)
+
+
 def _editor_message(task: Row, message: Row) -> Row:
     if message["action"] == "references":
         names = task.get("names")
@@ -84,6 +111,8 @@ def _editor_message(task: Row, message: Row) -> Row:
             return dict(message, names=names)
     if message["action"] == "find":
         prompt = task.get("prompt")
+        if "title" in task:
+            return _named_card(message, task["title"], prompt)
         if isinstance(prompt, str) and re.search(r"\n\[Shot ID: [0-9a-f]{32}\]\Z", prompt):
             if "media" in task:
                 if not _valid_id(task["media"]):

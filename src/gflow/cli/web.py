@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -15,7 +17,7 @@ from .._batch_lock import exclusive
 from .._extension_host import VERSION, control, request
 from .._mcp_pause import check_profile
 from .._web_batch import _valid_id, check_new_batch
-from ..exceptions import GFlowError
+from ..exceptions import GFlowError, RiskChallengedError, ValidationError
 from ..paths import (
     PROFILE_ENV,
     STORAGE_ENV,
@@ -237,6 +239,130 @@ for _name in (
     "story-produce",
 ):
     _register(_name, extension.commands[_name])
+
+
+def _emitted(state: CliState, work: Callable[[str, str], dict[str, Any]], *, charged: bool = False) -> None:
+    try:
+        _emit_json(work(*_binding(state)))
+    except GFlowError as exc:
+        _emit_json(dict(ok=False, error_code=exc.error_code, message=str(exc), retriable=False,
+                        **({"charged": exc.charged, "next_action": "stop and tell the operator"
+                            if isinstance(exc, RiskChallengedError) else "rerun the same command to resume, never a new key"
+                            if exc.charged == "maybe" and exc.details.get("resume", True) else "stop and check Flow by hand"} if charged else {})))
+        raise click.exceptions.Exit(2) from None
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        _stop("CHECK_LOCAL_INSTALLATION")
+
+
+@web.command("upload")
+@click.argument("file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--again", is_flag=True, help="Send once more after checking that the gallery lacks this image.")
+@click.pass_obj
+def upload(state: CliState, file: Path, again: bool) -> None:
+    """Add one PNG to the bound project's gallery. No prompt, no credits.
+
+    The gallery name comes from the file's hash, so repeating the same file
+    returns the existing image instead of adding a second copy.
+    """
+    from .._web_upload import upload as run
+
+    def work(profile: str, project: str) -> dict[str, Any]:
+        _guard(profile, project, render=True)
+        return run(profile, project, file, again=again)
+
+    _emitted(state, work)
+
+
+@web.command("results")
+@click.pass_obj
+def results(state: CliState) -> None:
+    """List visible video cards. Read only."""
+
+    def work(profile: str, project: str) -> dict[str, Any]:
+        _guard(profile, project, render=True, resume=True)
+        return dict(results=control(profile, project, "results")["results"], submitted=False)
+
+    _emitted(state, work)
+
+
+@web.command("budget")
+@click.option("--set", "cap", type=click.IntRange(min=0), help="Operator only. Credits allowed per local day.")
+@click.option("--add", type=click.IntRange(min=0), default=0, help="Record credits spent outside this tool today.")
+@click.option("--operator-raise", "raise_cap", is_flag=True, help="Operator only. Agents must not raise the limit.")
+@click.pass_obj
+def budget(state: CliState, cap: int | None, add: int, raise_cap: bool) -> None:
+    """Show or set the shared daily credit ceiling for extension submissions."""
+    from .. import _daily_budget
+
+    _emitted(state, lambda *_: _daily_budget.status() if cap is None and not add else _daily_budget.update(
+        cap, add, raise_cap=raise_cap))
+
+
+def _prompt() -> str:
+    prompt = "" if sys.stdin.isatty() else sys.stdin.read(4097).removesuffix("\n")
+    if not prompt.strip():
+        raise ValidationError("Pipe the prompt on stdin.")
+    return prompt
+
+
+@web.command("fetch")
+@click.option("--title", required=True, help="Exact card title from web results.")
+@click.option("--duration", type=click.IntRange(3, 15), required=True)
+@click.option("--output", type=click.Path(path_type=Path), required=True)
+@click.pass_obj
+def fetch(state: CliState, title: str, duration: int, output: Path) -> None:
+    """Save the 720p original of one finished card whose prompt matches stdin. No credits."""
+    from .._web_shoot import fetch as run
+
+    def work(profile: str, project: str) -> dict[str, Any]:
+        prompt = _prompt()
+        _guard(profile, project, render=True, resume=True)
+        return run(profile, project, title, prompt, duration, output.expanduser().absolute())
+
+    _emitted(state, work)
+
+
+@web.command("shoot")
+@click.option("--key", required=True)
+@click.option("--asset", "assets", multiple=True, required=True)
+@click.option("--duration", type=click.IntRange(3, 15), required=True)
+@click.option("--credits", type=click.IntRange(min=0), required=True, help="Exact approved price.")
+@click.option("--output", type=click.Path(path_type=Path), required=True)
+@click.option("--confirm", is_flag=True, required=True)
+@click.pass_obj
+def shoot(state: CliState, key: str, assets: tuple[str, ...], duration: int, credits: int,
+          output: Path, confirm: bool) -> None:
+    """Paid. Quote, submit once, wait and save one clip for review. Requires a daily limit."""
+    from .. import _daily_budget
+    from .._web_shoot import Shoot
+
+    def work(profile: str, project: str) -> dict[str, Any]:
+        prompt = _prompt()
+        if not confirm or _daily_budget.status()["daily_cap"] is None:
+            raise ValidationError("Set the daily limit with gflow web budget --set and confirm.")
+        job = Shoot(profile, project, key, dict(assets=list(assets), duration=duration, credits=credits,
+                                                prompt=prompt), output.expanduser().absolute())
+        _guard(profile, project, render=True, resume=job.path.exists())
+        return job.run()
+
+    _emitted(state, work, charged=True)
+
+
+@web.command("accept")
+@click.option("--key", required=True)
+@click.option("--sha256", required=True, help="Hash printed by web shoot.")
+@click.option("--confirm-watched", is_flag=True, required=True, help="The clip was watched and matches this shot.")
+@click.pass_obj
+def accept(state: CliState, key: str, sha256: str, confirm_watched: bool) -> None:
+    """Unlock the next shot after reviewing a saved clip. Local only, no credits."""
+    from .._web_shoot import Shoot
+
+    def work(profile: str, project: str) -> dict[str, Any]:
+        if not confirm_watched:
+            raise ValidationError("Watch the clip first.")
+        return Shoot.saved_as(profile, project, key).accept(sha256)
+
+    _emitted(state, work)
 
 
 @web.command("production")
