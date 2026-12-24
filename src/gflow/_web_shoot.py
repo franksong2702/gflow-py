@@ -39,14 +39,16 @@ def _candidates(title: str, media: str | None) -> list[tuple[Path, str]]:
             if (m := name.fullmatch(p.name)) and not p.is_symlink() and p.is_file()]
 
 
-def _downloaded(title: str, media: str | None, since: int, dispatched: int | None) -> tuple[Path, str]:
+def _downloaded(title: str, media: str | None, before: set[Path], dispatched: int | None) -> tuple[Path, str]:
     # A clip submitted at `dispatched` cannot share a prefix with an older file.
-    old = {prefix for p, prefix in _candidates(title, media) if dispatched and p.stat().st_ctime_ns < dispatched}
+    # File times can lag the clock by a few milliseconds, so allow a second.
+    old = {prefix for p, prefix in _candidates(title, None)
+           if dispatched and p.stat().st_ctime_ns < dispatched - 10**9}
     for _ in range(90):
-        if [p for p, _ in _candidates(title, media) if p.stat().st_ctime_ns >= since]:
+        if any(p not in before for p, _ in _candidates(title, media)):
             # Another download of the same title could land first. Let both show up.
             time.sleep(SETTLE_SECONDS)
-            found = [(p, prefix) for p, prefix in _candidates(title, media) if p.stat().st_ctime_ns >= since]
+            found = [(p, prefix) for p, prefix in _candidates(title, media) if p not in before]
             if len(found) != 1 or found[0][1] in old:
                 raise ValidationError("New downloads do not identify this clip. Check them by hand.")
             return found[0]
@@ -63,9 +65,9 @@ def fetch(profile: str, project: str, title: str, prompt: str, duration: int, ou
     found = bridge.control(profile, project, "find", title=title, prompt=prompt)
     if found.get("state") != "found" or found["title"] != title:
         raise ValidationError("That card does not match the prompt.")
-    since = time.time_ns()
+    before = {p for p, _ in _candidates(title, None)}
     bridge.control(profile, project, "editor-download", title=title, editor=found["editor"])
-    source, prefix = _downloaded(title, found.get("media"), since, dispatched)
+    source, prefix = _downloaded(title, found.get("media"), before, dispatched)
     checksum = file_hash(source)
     _verify(source, duration)
     result = dict(media_id=found.get("media"), media_prefix=prefix, title=title, output=str(output), sha256=checksum)

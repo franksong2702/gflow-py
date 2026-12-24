@@ -147,21 +147,29 @@ def test_only_one_new_file_with_the_card_title_is_accepted(flow, tmp_path):
     (flow.downloads / "New_1234.mp4").write_text("other name")
     with pytest.raises(ValidationError, match="do not identify"):
         _web_shoot._downloaded("New", None, _two(flow), None)
-    assert _web_shoot._downloaded("New", MEDIA, 0, None)[0].name == f"New_{MEDIA[:8]}.mp4"
+    assert _web_shoot._downloaded("New", MEDIA, set(), None)[0].name == f"New_{MEDIA[:8]}.mp4"
 
 
 def _two(flow):
     for prefix in (MEDIA[:8], "abcdef01"):
         (flow.downloads / f"New_{prefix}.mp4").write_text("clip")
-    return 0
+    return set()
 
 
 def test_older_file_prefix_cannot_be_the_new_clip(flow):
-    (flow.downloads / f"New_{MEDIA[:8]}.mp4").write_text("old")
-    cut = _web_shoot.time.time_ns()
+    old = flow.downloads / f"New_{MEDIA[:8]}.mp4"
+    old.write_text("old")
     (flow.downloads / f"New_{MEDIA[:8]} (1).mp4").write_text("old again")
+    dispatched = old.stat().st_ctime_ns + 2 * 10**9
     with pytest.raises(ValidationError, match="do not identify"):
-        _web_shoot._downloaded("New", None, cut, cut)
+        _web_shoot._downloaded("New", None, {old}, dispatched)
+
+
+def test_new_download_is_recognised_whatever_its_timestamp(flow):
+    """Linux stamps files from a coarse clock that can lag time.time_ns()."""
+    new = flow.downloads / f"New_{MEDIA[:8]}.mp4"
+    new.write_text("clip")
+    assert _web_shoot._downloaded("New", None, set(), new.stat().st_ctime_ns + 5 * 10**6)[0] == new
 
 
 def test_no_clip_is_claimed_without_a_reported_click(flow, tmp_path):
