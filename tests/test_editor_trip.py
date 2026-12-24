@@ -121,4 +121,4 @@ async def test_no_static_file_input(scene, mode):
     if mode == "drop":
         assert result == {"drops": 1, "reply": {"state":"found", "media":"img"}}
     else:
-        assert result == {"drops": 0, "reply": {"error":"unverified"}}
+        assert result == {"drops": 0, "reply": {"error":"unverified", "stage":"upload_zone"}}

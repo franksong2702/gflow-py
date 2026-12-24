@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -15,7 +17,7 @@ from .._batch_lock import exclusive
 from .._extension_host import VERSION, control, request
 from .._mcp_pause import check_profile
 from .._web_batch import _valid_id, check_new_batch
-from ..exceptions import GFlowError
+from ..exceptions import GFlowError, ValidationError
 from ..paths import (
     PROFILE_ENV,
     STORAGE_ENV,
@@ -263,6 +265,91 @@ def upload(state: CliState, file: Path) -> None:
         raise click.exceptions.Exit(2) from None
     except (AttributeError, KeyError, TypeError, ValueError, OSError):
         _stop("CHECK_LOCAL_INSTALLATION")
+
+
+def _emitted(state: CliState, work: Callable[[str, str], dict[str, Any]], *, charged: bool = False) -> None:
+    try:
+        _emit_json(work(*_binding(state)))
+    except GFlowError as exc:
+        _emit_json(dict(ok=False, error_code=exc.error_code, message=str(exc), retriable=False,
+                        **({"charged": exc.charged, "next_action": "rerun the same command to resume, never a new key"
+                            if exc.charged == "maybe" else "stop"} if charged else {})))
+        raise click.exceptions.Exit(2) from None
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        _stop("CHECK_LOCAL_INSTALLATION")
+
+
+@web.command("results")
+@click.pass_obj
+def results(state: CliState) -> None:
+    """List visible video cards. Read only."""
+
+    def work(profile: str, project: str) -> dict[str, Any]:
+        _guard(profile, project, render=True, resume=True)
+        return dict(results=control(profile, project, "results")["results"], submitted=False)
+
+    _emitted(state, work)
+
+
+@web.command("budget")
+@click.option("--set", "cap", type=click.IntRange(min=0), help="Operator only. Credits allowed per local day.")
+@click.option("--add", type=click.IntRange(min=0), default=0, help="Record credits spent outside this tool today.")
+@click.pass_obj
+def budget(state: CliState, cap: int | None, add: int) -> None:
+    """Show or set the shared daily credit ceiling for extension submissions."""
+    from .. import _daily_budget
+
+    _emitted(state, lambda *_: _daily_budget.status() if cap is None and not add else _daily_budget.update(cap, add))
+
+
+def _prompt() -> str:
+    prompt = "" if sys.stdin.isatty() else sys.stdin.read(4097).removesuffix("\n")
+    if not prompt.strip():
+        raise ValidationError("Pipe the prompt on stdin.")
+    return prompt
+
+
+@web.command("fetch")
+@click.option("--title", required=True, help="Exact card title from web results.")
+@click.option("--duration", type=click.IntRange(3, 15), required=True)
+@click.option("--output", type=click.Path(path_type=Path), required=True)
+@click.pass_obj
+def fetch(state: CliState, title: str, duration: int, output: Path) -> None:
+    """Save the 720p original of one finished card whose prompt matches stdin. No credits."""
+    from .._web_shoot import fetch as run
+
+    def work(profile: str, project: str) -> dict[str, Any]:
+        prompt = _prompt()
+        _guard(profile, project, render=True, resume=True)
+        return run(profile, project, title, prompt, duration, output.expanduser().absolute())
+
+    _emitted(state, work)
+
+
+@web.command("shoot")
+@click.option("--key", required=True)
+@click.option("--asset", "assets", multiple=True, required=True)
+@click.option("--duration", type=click.IntRange(3, 15), required=True)
+@click.option("--credits", type=click.IntRange(min=0), required=True, help="Exact approved price.")
+@click.option("--output", type=click.Path(path_type=Path), required=True)
+@click.option("--confirm", is_flag=True, required=True)
+@click.pass_obj
+def shoot(state: CliState, key: str, assets: tuple[str, ...], duration: int, credits: int,
+          output: Path, confirm: bool) -> None:
+    """Paid. Quote, submit once, wait and save one clip. Requires a daily limit."""
+    from .. import _daily_budget
+    from .._web_shoot import Shoot
+
+    def work(profile: str, project: str) -> dict[str, Any]:
+        prompt = _prompt()
+        if not confirm or _daily_budget.status()["daily_cap"] is None:
+            raise ValidationError("Set the daily limit with gflow web budget --set and confirm.")
+        job = Shoot(profile, project, key, dict(assets=list(assets), duration=duration, credits=credits,
+                                                prompt=prompt), output.expanduser().absolute())
+        _guard(profile, project, render=True, resume=job.path.exists())
+        return job.run()
+
+    _emitted(state, work, charged=True)
 
 
 @web.command("production")

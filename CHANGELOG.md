@@ -29,6 +29,12 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 - `gflow web upload FILE` adds one PNG to the bound project's gallery and prints the
   image name to use with `gflow web quote --asset`. It submits no prompt. Repeating
   the same file returns the existing image. Requires the generation opt-in.
+- `gflow web shoot` runs one approved clip from quote to saved file. It submits once,
+  waits, matches the full prompt in the clip's editor and saves the 720p original.
+  Rerunning the same command resumes and never clicks again. `gflow web fetch` and
+  `gflow web results` do the free parts on their own.
+- `gflow web budget --set N` caps extension credits per local day across the whole
+  `GFLOW_HOME`. Credits are counted before the click and unclear submissions stay counted.
 
 ### Fixed
 

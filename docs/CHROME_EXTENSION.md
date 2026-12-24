@@ -107,6 +107,20 @@ automatically starting another one. A new request requires a fresh action check.
 stops the operation and a reported risk pauses the configured profile.
 Do not retry or change accounts after a challenge.
 
+## One clip in one command
+
+```sh
+gflow web budget --set 50
+gflow web upload start.png
+gflow web shoot --key KEY --asset NAME --duration 5 --credits 15 --output clip.mp4 --confirm < prompt.txt
+```
+
+`shoot` needs the generation opt-in and a daily limit. It stops before the click if
+the price differs from `--credits`, another result is pending or the limit would be
+passed. After an interruption run the same command again. It resumes the same shot.
+Keep the project gallery in front until it finishes. Record credits spent by hand
+with `gflow web budget --add N`, otherwise the local count is too low.
+
 ## Existing originals in Chrome (0.1.5)
 
 Open an existing Chinese Flow editor and leave it unchanged. Click the toolbar

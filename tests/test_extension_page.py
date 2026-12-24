@@ -560,6 +560,27 @@ async def test_story_upload_by_drop(scene, mode, stage):
         {"error": "unverified", "stage": stage} if stage else {"state": "found", "media": "img"})
 
 
+async def test_results_reports_cards_without_touching_them(scene):
+    tab, _ = scene
+    source = (Path(__file__).parents[1] / "extension/story.js").read_text().replace("export ", "", 1)
+    reply = await tab.evaluate("""async mid=>{
+      const location=new URL("https://flow.google.com/project/project");
+      const chrome={runtime:{sendMessage:async()=>{throw Error("read only")}}};
+      const reuse='<button aria-label="重复使用提示">r</button>';
+      document.body.innerHTML='<div role="group" aria-label="still.png"><img alt="i"></div>'+
+        '<div role="group" aria-label="Done">'+reuse+'</div>'+
+        '<div role="group" aria-label="Busy" data-media-id="'+mid+'"><i role="progressbar">1%</i></div>'+
+        '<div role="group" aria-label="Cut…" aria-invalid="true">'+reuse+'</div>';
+      document.querySelectorAll("button").forEach(b=>b.onclick=()=>{throw Error("clicked")});
+    """ + source + """
+      return story({project:"project",expectedURL:location.href,id:"stub",action:"results"});
+    }""", MID)
+    base = dict(media=None, pending=False, failed=False, player=False, download=False, complete=True)
+    assert reply == {"state": "listed", "results": [
+        {**base, "title": "Done"}, {**base, "title": "Busy", "pending": True, "media": MID},
+        {**base, "title": "Cut…", "complete": False, "failed": True}]}
+
+
 async def test_six_sequential_story_shots_in_one_document(scene):
     from uuid import UUID
     tab, _ = scene

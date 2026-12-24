@@ -102,8 +102,22 @@ export async function story({id, expectedURL, project, action, media, sha, chunk
     if(!card.querySelector("video")) stop();
     return only(all('button[aria-label="下载媒体内容"]',card));
   }
+  // Read only. Reports what each visible video card shows, without opening any.
+  function results() {
+    const cards=all('[role=group]').filter(e=>!e.querySelector('[role=group]') &&
+      (e.querySelector('video,button[aria-label="重复使用提示"]') || all('[role=progressbar]',e).length));
+    return {state:"listed",results:cards.slice(0,16).map(card=>{
+      const ids=new Set([card,...card.querySelectorAll("[data-media-id]")].map(e=>e.getAttribute("data-media-id")).filter(Boolean));
+      const title=(card.getAttribute("aria-label")||"").trim();
+      return {title:title.slice(0,100),complete:title.length<=100 && !title.includes("…"),media:ids.size===1?[...ids][0]:null,
+        pending:card.getAttribute("aria-busy")==="true" || all('[role=progressbar]',card).length>0,
+        failed:card.getAttribute("aria-invalid")==="true",
+        player:!!card.querySelector("video"),download:all('button[aria-label="下载媒体内容"]',card).length===1};
+    })};
+  }
   try {
     guard();
+    if(action==="results") return results();
     if(action==="upload" || action==="lookup") return await image();
     const trigger=video();
     if(action==="watch") return {media,state:trigger?"ready":"pending"};
