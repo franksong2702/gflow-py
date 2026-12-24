@@ -1,4 +1,5 @@
 """One-command shots: at most one paid click, resumable, under a daily ceiling. Offline."""
+from datetime import datetime
 import json
 
 from click.testing import CliRunner
@@ -25,7 +26,7 @@ class Flow:
     """The page: every accepted click adds one card."""
     def __init__(self, downloads):
         self.cards, self.clicks, self.price, self.lost, self.downloads = [card("Old")], 0, 15, False, downloads
-        self.settled = 0
+        self.settled, self.stopped = 0, False
         self.queue, self.prompt_ok, self.saves = [[card("A pup", pending=True)], [card("New")]], True, True
 
     def control(self, profile, project, action, **kw):
@@ -52,7 +53,7 @@ class Flow:
             shot.reserve(task["credits"])
             shot.granted = True
             self.clicks += 1
-            shot.note_click()
+            shot.note_click(stopped=self.stopped)
             if self.lost:
                 raise OSError
             return dict(clicked=True)
@@ -111,15 +112,84 @@ def test_unverified_result_stays_charged_and_blocks_new_keys(flow, tmp_path):
 def test_only_one_new_file_with_the_card_title_is_accepted(flow, tmp_path):
     (flow.downloads / "Newer_20000000.mp4").write_text("other title")
     (flow.downloads / "New_1234.mp4").write_text("other name")
-    with pytest.raises(ValidationError, match="Several"):
-        _web_shoot._downloaded("New", None, _two(flow))
-    assert _web_shoot._downloaded("New", MEDIA, 0)[0].name == f"New_{MEDIA[:8]}.mp4"
+    with pytest.raises(ValidationError, match="do not identify"):
+        _web_shoot._downloaded("New", None, _two(flow), None)
+    assert _web_shoot._downloaded("New", MEDIA, 0, None)[0].name == f"New_{MEDIA[:8]}.mp4"
 
 
 def _two(flow):
     for prefix in (MEDIA[:8], "abcdef01"):
         (flow.downloads / f"New_{prefix}.mp4").write_text("clip")
     return 0
+
+
+def test_older_file_prefix_cannot_be_the_new_clip(flow):
+    (flow.downloads / f"New_{MEDIA[:8]}.mp4").write_text("old")
+    cut = _web_shoot.time.time_ns()
+    (flow.downloads / f"New_{MEDIA[:8]} (1).mp4").write_text("old again")
+    with pytest.raises(ValidationError, match="do not identify"):
+        _web_shoot._downloaded("New", None, cut, cut)
+
+
+def test_no_clip_is_claimed_without_a_reported_click(flow, tmp_path):
+    """Somebody else's identical prompt must not release this attempt's guard."""
+    flow.stopped = True
+    for _ in range(2):
+        with pytest.raises(GFlowError, match="no confirmed click"):
+            shoot(tmp_path)
+    flow.stopped = False
+    with pytest.raises(GFlowError):
+        shoot(tmp_path, "two")
+    assert flow.clicks == 1 and not list(tmp_path.glob("*.mp4"))
+
+
+def test_old_card_scrolling_into_view_is_not_the_result(flow, tmp_path):
+    flow.queue = [[card("Old"), card("Older")]]
+    with pytest.raises(GFlowError, match="cannot be ruled out"):
+        shoot(tmp_path)
+
+
+@pytest.mark.parametrize("where", ["publish", "close"])
+def test_crash_windows_resume_without_a_click(flow, tmp_path, monkeypatch, where):
+    def crash(*a, **kw):
+        if where == "publish":
+            publish(*a, **kw)
+        raise KeyboardInterrupt
+    publish = _web_shoot.publish
+    with monkeypatch.context() as m:
+        m.setattr("gflow._web_shoot.publish" if where == "publish" else "gflow._web_batch._finish", crash)
+        with pytest.raises(KeyboardInterrupt):
+            shoot(tmp_path)
+    shoot(tmp_path)
+    assert flow.clicks == 1
+    (flow.downloads / f"New_{MEDIA[:8]}.mp4").unlink()
+    flow.queue = [[card("Next"), card("New")]] * 2
+    shoot(tmp_path, "two")
+    assert flow.clicks == 2
+
+
+def test_daily_limit_is_consistent_around_midnight(flow, monkeypatch):
+    clock = iter([datetime(2026, 12, 23, 23, 58), datetime(2026, 12, 24, 0, 0)])
+    _daily_budget._path().write_text(json.dumps(dict(cap=50, days={"2026-12-24": 50})))
+    monkeypatch.setattr(_daily_budget, "_now", lambda: next(clock))
+    _daily_budget.reserve(15)
+    with pytest.raises(CreditCapExceededError):
+        _daily_budget.reserve(15)
+    assert json.loads(_daily_budget._path().read_text())["days"] == {"2026-12-23": 15, "2026-12-24": 50}
+    monkeypatch.setattr(_daily_budget, "_now", lambda: datetime(2026, 12, 23, 23, 59, 30))
+    with pytest.raises(ValidationError, match="midnight"):
+        _daily_budget.reserve(15)
+
+
+def test_limit_is_mandatory_and_not_raised_silently(flow):
+    with pytest.raises(ValidationError, match="operator"):
+        _daily_budget.update(51)
+    assert _daily_budget.update(30)["daily_cap"] == 30
+    assert _daily_budget.update(51, raise_cap=True)["daily_cap"] == 51
+    _daily_budget._path().unlink()
+    with pytest.raises(ValidationError, match="daily limit first"):
+        flow.generate("demo", PROJECT, key="direct", cap=15, confirm=True, **TASK)
+    assert flow.clicks == 0
 
 
 @pytest.mark.parametrize("fresh", [[card("X"), card("Y")], [card("X", failed=True)]])

@@ -11,6 +11,7 @@ from uuid import UUID
 from click.testing import CliRunner
 import pytest
 
+from gflow import _daily_budget
 from gflow import _production_io as io
 from gflow._extension_generation import Shot
 from gflow._mcp_pause import PauseStore
@@ -49,6 +50,7 @@ def make_file(path, n, video=False):
 def job(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("GFLOW_HOME", str(tmp_path / "home"))
+    _daily_budget.update(10_000)
     monkeypatch.delenv("GFLOW_MAX_CREDITS", raising=False)
     monkeypatch.delenv("GFLOW_CHROME_DOWNLOADS", raising=False)
     downloads = tmp_path / "Downloads"

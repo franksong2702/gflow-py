@@ -40,7 +40,7 @@ def test_upload_returns_the_name_used_for_quotes(frame):
 
 @pytest.mark.parametrize("reply,expected", [
     (dict(error="unverified", stage="upload_zone"), "stopped at upload_zone"),
-    (dict(error="unverified", stage="upload_wait"), "Inspect the gallery before uploading it again"),
+    (dict(error="unverified", stage="upload_wait"), "No gallery tile was confirmed"),
     (dict(error="unverified", stage="private page text"), "Could not verify the page response"),
     (dict(error="finishing"), "still finishing"),
     (dict(state="found", media="not-an-id"), "not a pause"),
@@ -65,10 +65,44 @@ def test_upload_risk_still_pauses(frame):
 
 
 def test_upload_needs_opt_in_and_a_png(frame, home):  # noqa: F811
-    with connected() as proc:
-        assert call("web", "upload", frame, ok=False)["error_code"] == "INVALID_INPUT" or proc
+    with connected():
+        assert call("web", "upload", frame, ok=False)["error_code"] == "CHECK_PAUSE_OR_INSTALLATION"
     (home / "photo.png").write_bytes(b"\xff\xd8\xff jpeg")
-    assert "PNG" in call("web", "upload", str(home / "photo.png"), ok=False)["message"]
+    with connected_again():
+        assert "PNG" in call("web", "upload", str(home / "photo.png"), ok=False)["message"]
+
+
+def connected_again():
+    call("extension", "upgrade", "--allow-generation")
+    return connected(render=True, reconnect=True)
+
+
+def test_unconfirmed_upload_is_looked_up_not_sent_again(frame):
+    with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        future = pool.submit(call, "web", "upload", frame, ok=False)
+        answer(proc, error="unverified", stage="upload_wait")
+        future.result(6)
+        future = pool.submit(call, "web", "upload", frame)
+        msg = read(proc)
+        assert msg["action"] == "lookup", "no image data may be sent"
+        send(proc, dict(id=msg["id"], state="found", media=MEDIA))
+        assert future.result(6)["media_id"] == MEDIA
+        # A stop before the drop leaves nothing behind, so the next run uploads.
+        future = pool.submit(call, "web", "upload", frame, ok=False)
+        answer(proc, error="unverified", stage="upload_zone")
+        future.result(6)
+        future = pool.submit(call, "web", "upload", frame)
+        answer(proc, state="found", media=MEDIA)
+        future.result(6)
+
+
+def test_late_risk_report_pauses_without_a_session(home):  # noqa: F811
+    host = Path(call("extension", "install")["directory"]).parent / "host"
+    with subprocess.Popen([host, bridge.ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, bufsize=0) as proc:
+        send(proc, dict(project=PROJECT, version=bridge.VERSION, risk=True))
+        assert proc.wait(timeout=6) == 0
+    assert PauseStore("demo").active() == "risk"
 
 
 @pytest.mark.parametrize("bound,accepted", [(PROJECT, True), (PROJECT[:-1] + "9", False), (None, False)])

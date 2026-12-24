@@ -32,6 +32,7 @@ QUOTE_TIMEOUT = 26
 _QUOTE: dict[str, Any] = {}
 QUOTE_TTL = 300
 LIMIT = 8192
+REPLY_LIMIT = 65536  # A full result list. Requests stay small.
 STAGES = ("project", "prompt", "approval", "ready", "watch", "quote_id", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup",
           "upload_file", "upload_zone", "upload_drop", "upload_wait")
 Row = dict[str, Any]
@@ -63,7 +64,7 @@ def _exact(size: int) -> bytes:
 
 def _native_read() -> Row:
     size, = struct.unpack("=I", _exact(4))
-    if not 0 < size <= LIMIT:
+    if not 0 < size <= REPLY_LIMIT:
         raise ValueError
     data = json.loads(_exact(size))
     if not isinstance(data, dict):
@@ -79,10 +80,10 @@ def _send(data: Row) -> None:
     sys.stdout.buffer.flush()
 
 
-def _line(conn: socket.socket) -> Row:
+def _line(conn: socket.socket, limit: int = LIMIT) -> Row:
     with conn.makefile("rb") as f:
-        data = f.readline(LIMIT + 1)
-    if len(data) > LIMIT or not data.endswith(b"\n"):
+        data = f.readline(limit + 1)
+    if len(data) > limit or not data.endswith(b"\n"):
         raise ValueError
     obj = json.loads(data)
     if not isinstance(obj, dict):
@@ -141,7 +142,7 @@ def _request(task: Row, payload: bytes = b"") -> Row:
                 if conn.recv(1) != b"+":
                     raise ValueError
                 conn.sendall(payload)
-            result = _line(conn)
+            result = _line(conn, REPLY_LIMIT)
     except (OSError, ValueError, AttributeError):
         if render and sent:
             raise uncertain() from None
@@ -170,10 +171,11 @@ def _checked_response(result: Row) -> Row:
         raise RiskChallengedError("Flow reported unusual activity. Check profile status.")
     if result.get("error"):
         if result.get("stage") == "upload_wait":
-            raise ValidationError("The image was handed to Flow but no tile was confirmed. "
-                                  "Inspect the gallery before uploading it again.")
+            raise ValidationError("No gallery tile was confirmed. The image may already be with Flow. "
+                                  "Inspect the gallery before uploading it again.", details={"stage": "upload_wait"})
         if result.get("stage") in STAGES:
-            raise ValidationError(f"Page verification stopped at {result['stage']}. No generation requested.")
+            raise ValidationError(f"Page verification stopped at {result['stage']}. No generation requested.",
+                                  details={"stage": result["stage"]})
         messages = {
             "timeout": "Flow page timed out. Inspect the draft before requesting another quote.",
             "profile": "Wrong extension profile. Use the profile registered at installation.",
@@ -472,6 +474,9 @@ def main() -> int:
     if not _valid_id(project) or hello.get("version") != VERSION:
         _send({"error": "version" if hello.get("version") != VERSION else "project"})
         return 1
+    if hello.get("risk") is True:
+        persist_risk(profile, RiskChallengedError("Flow reported unusual activity."))
+        return 0
     if hello.get("auto") and not _bound(profile, project):
         _send({"error": "project"})
         return 1

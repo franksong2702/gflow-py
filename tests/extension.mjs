@@ -80,7 +80,7 @@ for (const options of [{duplicate:true},{draft:"writing"},{alert:"RISK_CHALLENGE
   test("stop on "+Object.keys(options)[0]+JSON.stringify(options),async()=>{
     const page=composer(8,17,options);
     const reply=await page.run(1);
-    assert.equal(reply.error,options.alert==="RISK_CHALLENGED"?"risk":options.seconds?"slider":"unverified");
+    assert.equal(reply.error,options.alert==="RISK_CHALLENGED"||[options.notice,options.dialog].some(t=>/账号异常|验证您的身份/.test(t))?"risk":options.seconds?"slider":"unverified");
     assert(!page.clicks.includes("开始生成") && !page.clicks.includes("清除提示"));
     if(options.draft || options.alert || options.notice || options.dialog) assert.equal(page.clicks.length,0);
   });
@@ -347,7 +347,7 @@ for (const [file, fn] of [["story","story"],["editor","editorTrip"],["original",
         getComputedStyle:()=>({visibility:"visible"})
       });
       assert(observed);
-      assert.equal(reply.error,notice==="异常活动"?"risk":"unverified");
+      assert.equal(reply.error,notice==="Too many requests"?"unverified":"risk");
     }
   });
 }
@@ -402,7 +402,7 @@ test("a manual disconnect stays until the page loads again",async()=>{
   await page.settle();
   assert.equal(page.ports.length,1);
 });
-test("an automatic refusal is silent, a busy host is retried once",async()=>{
+test("an automatic refusal is silent, a busy host is retried a few times",async()=>{
   const page=automatic();
   await page.load();
   await page.ports[0].onMessage.fire({error:"project"});
@@ -412,8 +412,12 @@ test("an automatic refusal is silent, a busy host is retried once",async()=>{
   await page.ports[1].onMessage.fire({error:"busy"});
   await page.timers[0]();
   assert.equal(page.ports.length,3);
-  await page.ports[2].onMessage.fire({error:"busy"});
-  assert.equal(page.timers.length,1);
+  for(let i=2;i<=5;i++) {
+    await page.ports[i].onMessage.fire({error:"busy"});
+    if(page.timers[i-1]) await page.timers[i-1]();
+  }
+  assert.equal(page.timers.length,4);
+  assert.equal(page.ports.length,6);
 });
 test("a background tab refuses work without dropping the connection",async()=>{
   const page=automatic();
@@ -427,4 +431,25 @@ test("a background tab refuses work without dropping the connection",async()=>{
   page.tab.active=true;
   await port.onMessage.fire({op:"quote",project,id:"abd"});
   assert.equal(port.sent.at(-1).id,"abd");
+});
+test("a page loading in the background does not take the only connection",async()=>{
+  const page=automatic();
+  page.chrome.tabs.onUpdated.fire(8,{status:"complete"},{...page.tab,id:8,active:false});
+  await page.settle();
+  assert.equal(page.ports.length,0);
+});
+test("a challenge seen after the connection closed still reaches a local host",async()=>{
+  const page=automatic();
+  await page.load();
+  const [port]=page.ports;
+  await port.onMessage.fire(readyMessage);
+  let finish;
+  page.chrome.scripting.executeScript=()=>new Promise(r=>{finish=r;});
+  const work=port.onMessage.fire({op:"generate",project,id:"abc"});
+  await page.settle();
+  port.onDisconnect.fire();
+  finish([{documentId:"doc",result:{error:"risk",clicked:true}}]);
+  await work;
+  assert.equal(page.ports.length,2);
+  assert.deepEqual({...page.ports[1].sent[0]},{project,version:"1",risk:true});
 });

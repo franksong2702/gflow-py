@@ -35,6 +35,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
   `gflow web results` do the free parts on their own.
 - `gflow web budget --set N` caps extension credits per local day across the whole
   `GFLOW_HOME`. Credits are counted before the click and unclear submissions stay counted.
+  **Migration:** every paid extension click now needs this limit, including existing
+  storyboard and production commands. Raising it needs `--operator-raise`.
 
 - Flow Quote now holds a standing permission for `https://flow.google.com/*` only.
   The project bound with `gflow web bind` connects by itself when its page loads,
@@ -44,6 +46,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
+- Account and identity checks shown by Flow now save a risk pause. A challenge seen
+  after the connection closed is no longer lost.
 - Flow Quote 0.2.4 recognises Flow's current drop area (「拖放媒体文件」), so image
   upload no longer stops on projects without a file input. Upgrade the extension
   and reload it in Chrome.

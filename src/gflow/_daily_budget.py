@@ -1,7 +1,7 @@
 """Local daily ceiling for credits requested through the Chrome extension."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -9,6 +9,14 @@ from ._batch import Row
 from ._batch_lock import exclusive
 from .exceptions import CreditCapExceededError, ValidationError
 from .paths import _atomic_write_json, get_home_dir
+
+# A click follows its reservation within the page's 18 s deadline. Reserving nothing
+# this close to midnight keeps both on the same day.
+QUIET_SECONDS = 60
+
+
+def _now() -> datetime:
+    return datetime.now()
 
 
 def _path() -> Path:
@@ -33,40 +41,53 @@ def _load() -> Row:
         raise ValidationError("Unreadable daily credit record. Restore it before spending.") from exc
 
 
-def _view(data: Row) -> Row:
-    spent = data["days"].get(date.today().isoformat(), 0)
+def _view(data: Row, now: datetime) -> Row:
+    spent = data["days"].get(now.date().isoformat(), 0)
     cap = data["cap"]
     return dict(daily_cap=cap, spent_today=spent, remaining_today=None if cap is None else max(0, cap - spent))
 
 
 def status() -> Row:
-    return _view(_load())
+    return _view(_load(), _now())
 
 
-def update(cap: int | None = None, add: int = 0) -> Row:
+def update(cap: int | None = None, add: int = 0, *, raise_cap: bool = False) -> Row:
     """Set the ceiling, or record credits spent outside this tool."""
     with exclusive(_path()):
-        data = _load()
+        data, now = _load(), _now()
         if cap is not None:
+            if data["cap"] is not None and cap > data["cap"] and not raise_cap:
+                raise ValidationError("Only the operator can raise the daily limit, with --operator-raise.")
             data["cap"] = cap
-        _add(data, add)
-        return _view(data)
+        _add(data, add, now)
+        return _view(data, now)
 
 
-def _add(data: Row, credits: int) -> None:
-    today = date.today().isoformat()
+def _add(data: Row, credits: int, now: datetime) -> None:
+    today = now.date().isoformat()
     data["days"][today] = data["days"].get(today, 0) + credits
     _atomic_write_json(_path(), data, durable=True)
 
 
-def check(credits: int) -> None:
-    left = status()["remaining_today"]
-    if left is not None and credits > left:
+def _check(data: Row, credits: int, now: datetime) -> None:
+    if not credits:
+        return
+    left = _view(data, now)["remaining_today"]
+    if left is None:
+        raise ValidationError("Set the daily limit first with gflow web budget --set N.")
+    if credits > left:
         raise CreditCapExceededError(f"Daily limit reached: {credits} credits needed, {left} left today.")
+    if now.hour == 23 and now.minute == 59 and now.second >= 60 - QUIET_SECONDS:
+        raise ValidationError("Too close to midnight to count this on one day. Try again in a minute.")
+
+
+def check(credits: int) -> None:
+    _check(_load(), credits, _now())
 
 
 def reserve(credits: int) -> None:
-    """Count before the click. An unclear submission stays counted."""
+    """Count before the click. An unclear submission stays counted. No limit, no paid click."""
     with exclusive(_path()):
-        check(credits)
-        _add(_load(), credits)
+        data, now = _load(), _now()
+        _check(data, credits, now)
+        _add(data, credits, now)

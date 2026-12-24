@@ -14,6 +14,7 @@ import tempfile
 import pytest
 from click.testing import CliRunner
 
+from gflow import _daily_budget
 from gflow import _extension_host as bridge
 from gflow.cli import extension
 from gflow.cli.main import cli
@@ -32,6 +33,7 @@ def home(tmp_path, monkeypatch):
     assert extension._registration().is_relative_to(tmp_path)
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         monkeypatch.setenv("GFLOW_HOME", folder)
+        _daily_budget.update(10_000)
         yield tmp_path
 
 

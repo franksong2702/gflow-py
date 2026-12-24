@@ -13,10 +13,10 @@ export async function story({id, expectedURL, project, action, media, sha, chunk
        location.pathname.replace(/^\/u\/\d+\//,"/")!=="/project/"+project ||
        document.visibilityState!=="visible") stop();
     const notices = all('[role="status"],[aria-live="assertive"]');
-    if(notices.some(e=>/异常活动|unusual activity|RISK_CHALLENGED/i.test(e.innerText))) throw Error("risk");
+    if(notices.some(e=>/异常活动|账号异常|验证您的身份|人机验证|unusual activity|verify (?:your identity|it.s you)|captcha|RISK_CHALLENGED/i.test(e.innerText))) throw Error("risk");
     if(notices.some(e=>/验证|登录已过期|重新登录|账号异常|请求过多|积分不足|达到.{0,8}限制|verify|sign in again|session expired|too many requests|quota exceeded|insufficient credits|account (?:restricted|suspended)/i.test(e.innerText))) stop();
     const warnings=all('[role=alert],[role=alertdialog],[role=dialog],dialog[open]');
-    if(warnings.some(e=>/异常活动|unusual activity|RISK_CHALLENGED/i.test(e.innerText))) throw Error("risk");
+    if(warnings.some(e=>/异常活动|账号异常|验证您的身份|人机验证|unusual activity|verify (?:your identity|it.s you)|captcha|RISK_CHALLENGED/i.test(e.innerText))) throw Error("risk");
     if(warnings.length) stop();
   }
   async function permit() {
@@ -62,7 +62,7 @@ export async function story({id, expectedURL, project, action, media, sha, chunk
           for(let i=0;i<10 && !zones().length;i++) { await wait(); guard(); }
           await permit();
           const zone=only(zones());
-          if(tiles().length || zone.closest("form,[inert]")) stop();
+          if(tiles().length || zone.closest("form,[inert],flow-base-prompt-box")) stop();
           stage="upload_drop";
           entered.push(zone);
           zone.dispatchEvent(drag("dragenter"));
@@ -106,7 +106,8 @@ export async function story({id, expectedURL, project, action, media, sha, chunk
   function results() {
     const cards=all('[role=group]').filter(e=>!e.querySelector('[role=group]') &&
       (e.querySelector('video,button[aria-label="重复使用提示"]') || all('[role=progressbar]',e).length));
-    return {state:"listed",results:cards.slice(0,16).map(card=>{
+    if(cards.length>100) stop();
+    return {state:"listed",results:cards.map(card=>{
       const ids=new Set([card,...card.querySelectorAll("[data-media-id]")].map(e=>e.getAttribute("data-media-id")).filter(Boolean));
       const title=(card.getAttribute("aria-label")||"").trim();
       return {title:title.slice(0,100),complete:title.length<=100 && !title.includes("…"),media:ids.size===1?[...ids][0]:null,

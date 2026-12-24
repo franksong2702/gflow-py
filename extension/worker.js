@@ -53,7 +53,7 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (change.status === "loading" || change.url) forgetOriginal(id);
   if(session?.id===id && ((change.url && !allowedURL(session,change.url)) ||
       (change.status==="loading" && !session.trip))) stop(session);
-  if(change.status==="complete" && projectURL.test(tab?.url||"")) connect(tab,true);
+  if(change.status==="complete" && tab?.active && projectURL.test(tab.url||"")) connect(tab,true);
 });
 // Reloading the extension leaves open project pages without a load event.
 chrome.runtime.onInstalled?.addListener(async()=>{
@@ -92,6 +92,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
 });
 
+// The connection closed while the page script was still running. A challenge it
+// saw must still pause the profile, so hand it to a fresh local host.
+function reportRisk(current) {
+  const port = chrome.runtime.connectNative("org.gflow.quote");
+  port.onDisconnect.addListener(() => void chrome.runtime.lastError);
+  port.postMessage({project:current.project,version,risk:true});
+  badge("!", "页面提示异常活动，已停止");
+}
+
 async function handle(current, msg) {
   if (session !== current) return;
   if (msg.op==="permit" || msg.op==="commit_permit" || msg.op==="cancel") {
@@ -105,8 +114,8 @@ async function handle(current, msg) {
     // An automatic attempt on some other project is expected to be refused.
     if (current.auto && !current.ready) {
       stop(current);
-      // The previous page's host may still be exiting. Try once more, locally.
-      if (msg.error==="busy" && !current.retried) setTimeout(()=>connect(current.tab,true,true),1500);
+      // The previous page's host may still be exiting. A few local attempts only.
+      if (msg.error==="busy" && current.tries<4) setTimeout(()=>connect(current.tab,true,current.tries+1),1500);
       return;
     }
     const reasons = {
@@ -184,7 +193,11 @@ async function handle(current, msg) {
       target: {tabId: current.id, documentIds: [current.documentId]},
       func: current.trip?editorTrip:msg.op==="story"?story:quote, args: [{...msg, collectBaseline:current.render, ...(tracking?{baseline:current.receipt.baseline}:{}), ...(msg.op==="story" && png?.id===msg.id ? {chunks:png.chunks}:{}), expectedURL:current.url}]
     });
-    if (session !== current || response.documentId !== current.documentId) return;
+    if (session !== current) {
+      if (response.result?.error==="risk") reportRisk(current);
+      return;
+    }
+    if (response.documentId !== current.documentId) return;
     if(current.trip && (await chrome.tabs.get(current.id)).url!==current.url && response.result?.error!=="risk")
       return stop(current,"项目地址已变化，检查页面后重新连接");
     if(current.render && current.busy===msg.id && response.result?.baseline){
@@ -226,7 +239,7 @@ chrome.action.onClicked.addListener(async tab => {
 // Automatic attempts run once per page load. The host accepts them only for the
 // bound project, so a manual disconnect lasts until that page loads again.
 let connecting=false;
-async function connect(tab, auto, retried=false) {
+async function connect(tab, auto, tries=0) {
   if (session || connecting) return;
   connecting=true;
   try {
@@ -240,7 +253,7 @@ async function connect(tab, auto, retried=false) {
       return;
     }
     const port = chrome.runtime.connectNative("org.gflow.quote");
-    const current = session = {id:tab.id, url:tab.url, project, documentId:doc.documentId, port, auto, retried, tab};
+    const current = session = {id:tab.id, url:tab.url, project, documentId:doc.documentId, port, auto, tries, tab};
     port.onDisconnect.addListener(() => {
       const reason = chrome.runtime.lastError?.message;
       if (session === current) {

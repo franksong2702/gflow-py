@@ -86,7 +86,7 @@ def receipt(message: Row, reply: Row) -> Row:
 
 def _results(rows) -> list[Row]:
     flags = ("complete", "pending", "failed", "player", "download")
-    if not isinstance(rows, list) or len(rows) > 16:
+    if not isinstance(rows, list) or len(rows) > 100:
         raise ValidationError("Unverified result list.")
     for row in rows:
         if (not isinstance(row, dict) or set(row) != {"title", "media", *flags}

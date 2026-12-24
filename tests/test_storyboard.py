@@ -3,6 +3,7 @@ from uuid import UUID
 
 import pytest
 
+from gflow import _daily_budget
 from gflow import _storyboard as story
 from gflow._extension_generation import Shot
 from gflow.exceptions import GFlowError, ValidationError
@@ -15,6 +16,7 @@ VIDEO = str(UUID(int=3))
 @pytest.fixture
 def board(tmp_path, monkeypatch):
     monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    _daily_budget.update(10_000)
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "Downloads").mkdir()
     v = dict(duration=3, assets=["x.png"], hashes=["x"], prompt="example", output=str(tmp_path / "x.mp4"))
