@@ -92,7 +92,12 @@ def test_encoded_risk():
 
 def read_rows():
     path = _stats._path("local")
-    assert _stats._writer(path).counts() == (0, 0)
+    writer = _stats._writer(path)
+    # Writes finish on a background thread. A busy machine can need longer than counts() waits.
+    deadline = time.monotonic() + 10
+    while writer.counts()[0] and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert writer.counts() == (0, 0)
     with sqlite3.connect(path) as db:
         return db.execute("SELECT * FROM rpc_trace ORDER BY rowid").fetchall()
 
