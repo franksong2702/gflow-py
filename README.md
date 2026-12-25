@@ -515,6 +515,12 @@ separate transport. Both reports include period-wide `upload_attempts` counts
 for image dispatches and video upload starts, independent of the 20-write limit.
 These counts do not establish success or increase generation totals. Old events
 remain unclassified. Null means unknown, including ambiguous matches.
+Each guarded write names its `transport`, `browser` for the SDK path or `extension`.
+Write ages count both paths. `extension_events` lists the newest 20 extension
+observations: quote requested, upload sent, click permitted, reported, stopped before
+the click or uncertain, original requested, and risk signals with the page step that saw
+them (`worker` or `host` when they arrived outside a step). Extension clicks do not
+enter the attempt, completion or credit totals.
 Pending and dropped counts cover only this process. Missing history never justifies resubmission.
 
 For the full report the MCP call is `flow_stats(period="week", offset=0)`. No session or extra balance check is needed. The local profile database stores sanitized metadata by default. Set `GFLOW_STATS=0` in each process to disable it. See [report semantics and privacy](docs/MCP_CONNECTOR_LIMITS.md#local-usage-reports) before interpreting credits.

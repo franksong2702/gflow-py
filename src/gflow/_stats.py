@@ -7,8 +7,9 @@ import sqlite3
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable
-from contextlib import closing, suppress
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager, suppress
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -52,8 +53,21 @@ _HINTS = {
 }
 
 
+_muted: ContextVar[bool] = ContextVar("gflow_stats_muted", default=False)
+
+
+@contextmanager
+def muted(on: bool) -> Iterator[None]:
+    """Honor a caller's GFLOW_STATS=0 in a process that has its own environment."""
+    token = _muted.set(_muted.get() or on)
+    try:
+        yield
+    finally:
+        _muted.reset(token)
+
+
 def enabled() -> bool:
-    return os.getenv("GFLOW_STATS", "1").lower() not in {"0", "false", "off"}
+    return not _muted.get() and os.getenv("GFLOW_STATS", "1").lower() not in {"0", "false", "off"}
 
 
 Write = Callable[[sqlite3.Connection], None]
@@ -204,14 +218,14 @@ def _submit(profile: str, write: Write, wait: float = 0.04) -> None:
             _writer(path).submit(write, wait)
 
 
-def event(profile: str | None, kind: str, balance: int | None = None) -> float:
+def event(profile: str | None, kind: str, balance: int | None = None, *, wait: float = 0.005) -> float:
     at = time.time()
 
     def insert(db: sqlite3.Connection) -> None:
         db.execute("INSERT INTO events VALUES(?,?,?)", (at, kind, balance))
 
     if profile:
-        _submit(profile, insert, wait=0.005)
+        _submit(profile, insert, wait=wait)
     return at
 
 
@@ -411,6 +425,7 @@ def _summary(rows: list[Row], events: list[Row]) -> Row:
 
 def _report_rows(result: Row, status: str, rows: list[Row], events: list[Row]) -> Row:
     result.setdefault("guarded_writes", [])
+    result.setdefault("extension_events", [])
     summary = _summary(rows, events)
     result.setdefault("workflows", _workflows([]))
     if result["pending_writes"] or result["dropped_writes"]:
@@ -469,10 +484,12 @@ def _read(profile: str, period: str, offset: int, diagnostic: bool) -> Row:
                 )
             ]
             result["upload_attempts"] = upload_attempts(events)
+            from ._extension_stats import recent
+            extension = recent(db, events)
             writes = history(db, events)
             if diagnostic:
                 from ._diagnostic import samples
-                return dict(result, status="ok", samples=samples(db, writes))
+                return dict(result, status="ok", samples=samples(db, writes), extension_events=extension)
             rows = [
                 dict(r)
                 for r in db.execute(
@@ -482,7 +499,7 @@ def _read(profile: str, period: str, offset: int, diagnostic: bool) -> Row:
                     bounds,
                 )
             ]
-            result["guarded_writes"] = writes
+            result.update(guarded_writes=writes, extension_events=extension)
             if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
                 result["workflows"] = _workflows([
                     dict(r) for r in db.execute(

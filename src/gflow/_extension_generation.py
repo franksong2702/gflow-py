@@ -62,6 +62,7 @@ class Shot:
         self.gap = _write_gap(task.get("interval"))
         self.reserved = False
         self.granted = False
+        self.noted = False
         self.quote_deadline = float("inf")
 
     def initial_record(self) -> Row:

@@ -14,7 +14,7 @@ _ENUMS = {
                "validation", "cancelled", "timeout", "upstream"},
 }
 _CONTEXT = (
-    "session_update", "session_update_age_seconds", "httpx_verify_age_seconds",
+    "transport", "session_update", "session_update_age_seconds", "httpx_verify_age_seconds",
     "recovery_route", "recovery_age_seconds", "recovery_within_600s",
     "mcp_keepalive_scheduled", "previous_write_age_seconds",
 )
@@ -23,7 +23,11 @@ _CONTEXT = (
 def sanitize(result: Row) -> Row:
     # Includes disabled, empty and unavailable paths. No dates or free-form advice.
     return {k: result[k] for k in ("period", "status", "pending_writes", "dropped_writes", "upload_attempts")
-            if k in result} | {"guarded_writes": result.get("samples", [])}
+            if k in result} | {
+        "guarded_writes": result.get("samples", []),
+        "extension_events": [{k: e[k] for k in ("event", "previous_write_age_seconds")}
+                             for e in result.get("extension_events", [])],
+    }
 
 
 def _links(db: sqlite3.Connection, writes: list[Row]) -> dict[float, Row]:
@@ -46,14 +50,14 @@ def samples(db: sqlite3.Connection, writes: list[Row]) -> list[Row]:
     links = _links(db, writes)
     result = []
     for write in writes:
-        upload = write.get("operation") == "upload_image"
-        attempt = {} if upload else links.get(write["at"], {})
+        known = write.get("operation")  # uploads and extension clicks carry their own
+        attempt = {} if known else links.get(write["at"], {})
         sample = {k: write[k] for k in _CONTEXT}
         for key, values in _ENUMS.items():
             value = attempt.get(key)
             sample[key] = value if value in values else None
-        if upload:
-            sample["operation"] = "upload_image"
+        if known:
+            sample["operation"] = known
         elapsed = attempt.get("elapsed_ms")
         sample["attempt_elapsed_ms"] = elapsed if isinstance(elapsed, int) and elapsed >= 0 else None
         checked = attempt.get("checked")
