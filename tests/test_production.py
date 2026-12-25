@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID
 
 from click.testing import CliRunner
@@ -531,3 +532,12 @@ def test_pause_during_cleanup_reports_durable_void(job, monkeypatch):
     assert snap["attempts"][-1]["state"] == "not_submitted"
     assert snap["attempts"][-1]["billing_reset_required"] and not snap["committed"]
     assert not job.clicks
+
+
+def test_pause_while_waiting_for_the_slot_opens_no_attempt(job, monkeypatch):
+    o = offer(job)
+    monkeypatch.setattr(io._pacing, "wait_for_slot", Mock(side_effect=RiskChallengedError("paused")))
+    with pytest.raises(RiskChallengedError):
+        run(job, o, "pose")
+    assert not job.clicks and "billing-start" not in job.actions
+    assert not job.call()["attempts"]

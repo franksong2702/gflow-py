@@ -5,10 +5,11 @@ import json
 from click.testing import CliRunner
 import pytest
 
-from gflow import _daily_budget, _web_shoot
+from gflow import _daily_budget, _pacing, _web_shoot
 from gflow._batch import BatchStore
 from gflow._extension_generation import Shot
 from gflow.cli.main import cli
+from gflow.cli.web import _advice
 from gflow.exceptions import CreditCapExceededError, GFlowError, ValidationError
 
 PROJECT = "10000000-0000-4000-8000-000000000001"
@@ -291,3 +292,21 @@ def test_budget_command_and_shoot_needs_a_limit(flow, tmp_path):
     assert code == 2 and "daily limit" in out["message"]
     run("budget", "--set", "50")
     assert run("budget", "--add", "40")[1] == dict(daily_cap=50, spent_today=40, remaining_today=10)
+
+
+def test_shot_waits_for_the_shared_slot_without_taking_it(flow, tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(_web_shoot._pacing, "wait_for_slot", lambda check, **kw: seen.append((flow.clicks, kw)))
+    shoot(tmp_path)
+    assert seen == [(0, dict(take=False))]
+    shoot(tmp_path)
+    assert len(seen) == 1, "a resumed shot has nothing to send"
+
+
+@pytest.mark.parametrize("error,expected", [
+    (_pacing.too_soon(12), "wait, then rerun"),
+    (_pacing.contention(), "wait, then rerun"),
+    (ValidationError("price"), "check Flow by hand"),
+])
+def test_only_a_spacing_refusal_advises_waiting(error, expected):
+    assert expected in _advice(error)

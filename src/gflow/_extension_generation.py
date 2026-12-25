@@ -1,12 +1,13 @@
 """One explicitly approved browser click. Never infer an output from card order."""
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Any
 from uuid import uuid4
 
-from . import _daily_budget
+from . import _daily_budget, _pacing
 from ._batch import BatchStore, Row, digest
 from ._batch_budget import configure, reserve_estimate
 from ._batch_lock import exclusive
@@ -33,6 +34,12 @@ def validate_shot(task: Row) -> None:
         raise ValidationError("Use complete visible asset names.")
 
 
+def _write_gap(sent: Any) -> float:
+    """Chrome starts the host, so the caller's GFLOW_MIN_MUTATION_INTERVAL arrives with the request."""
+    known = type(sent) in (int, float) and math.isfinite(sent) and sent >= 0
+    return _pacing.jittered(sent if known else _pacing.resolve_interval())
+
+
 def uncertain() -> GFlowError:
     return GFlowError("Submission cannot be ruled out. Inspect this shot key and Flow before continuing.",
                       retriable=False, charged="maybe", next_action="reconcile")
@@ -52,6 +59,7 @@ class Shot:
                            and task["prompt"].endswith("\n[Shot ID: " + str(task.get("story_tag")) + "]"))
         if self.inputs is not None:
             self.fingerprint = digest([self.fingerprint, self.inputs, self.tagged])
+        self.gap = _write_gap(task.get("interval"))
         self.reserved = False
         self.granted = False
         self.quote_deadline = float("inf")
@@ -77,6 +85,9 @@ class Shot:
         record = self.initial_record()
         row = record["steps"][0]
         attempt = row["click_id"]
+        _daily_budget.check(self.cost)
+        # Shared with the SDK path. Refuse before anything is counted or recorded.
+        _pacing.require_slot(self.gap)
         _daily_budget.reserve(self.cost)
         self.store.save(record, start=True)
         _atomic_write_json(_pending(self.store), [self.store.identity, attempt], durable=True)

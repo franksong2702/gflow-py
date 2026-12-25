@@ -20,6 +20,7 @@ from ._stats import event
 from ._observe import guarded_write
 from ._mcp_pause import capture_risk, check_profile
 from . import _pacing
+from ._pacing import MAX_SLOT_GAPS, MIN_SLOT_WAIT_SECONDS
 from ._interstitial import BrowserWatch, stop_if_blocked
 from ._lease import ProfileLease
 from ._storage_state import _load_playwright_storage_state
@@ -39,15 +40,10 @@ from .exceptions import (
 
 logger = logging.getLogger(__name__)
 
-MUTATION_INTERVAL_ENV = "GFLOW_MIN_MUTATION_INTERVAL"
 HEADED_ENV = "GFLOW_HEADED"
 PERSISTENT_PROFILE_ENV = "GFLOW_PERSISTENT_PROFILE"
 BROWSER_ENGINE_ENV = "GFLOW_BROWSER_ENGINE"
 ALLOW_BUNDLED_CHROMIUM_ENV = "GFLOW_ALLOW_BUNDLED_CHROMIUM"
-DEFAULT_MIN_MUTATION_INTERVAL_SECONDS = 30.0
-DEFAULT_MUTATION_JITTER_SECONDS = 5.0
-MAX_SLOT_GAPS = 4  # give up on a contested write slot after this many gaps
-MIN_SLOT_WAIT_SECONDS = 60.0
 
 
 def _allow_bundled_chromium() -> bool:
@@ -114,18 +110,6 @@ def _persistent_profile_enabled() -> bool:
     if raw in ("0", "false", "no", "off"):
         return False
     return True
-
-
-def _resolve_min_mutation_interval(explicit: float | None) -> float:
-    if explicit is not None:
-        return max(0.0, float(explicit))
-    raw = (os.environ.get(MUTATION_INTERVAL_ENV) or "").strip()
-    if raw:
-        try:
-            return max(0.0, float(raw))
-        except ValueError:
-            pass
-    return DEFAULT_MIN_MUTATION_INTERVAL_SECONDS
 
 
 def _charge_risk(rpc_id: str | None) -> str:
@@ -204,7 +188,7 @@ class RecaptchaTokenProvider:
         self._profile = profile
         self.mcp_keepalive_scheduled: Callable[[], bool] | None = None
         self._headless = _resolve_headless(headless)
-        self._min_mutation_interval = _resolve_min_mutation_interval(min_mutation_interval)
+        self._min_mutation_interval = _pacing.resolve_interval(min_mutation_interval)
         self._browser_profile_dir = browser_profile_dir
         self._browser_engine = _resolve_browser_engine(browser_engine)
         self._last_mutation_ts: float | None = None
@@ -226,7 +210,7 @@ class RecaptchaTokenProvider:
             return
         if self._last_mutation_ts is None:
             return
-        target_gap = interval + random.uniform(0.0, min(DEFAULT_MUTATION_JITTER_SECONDS, interval * 0.25))
+        target_gap = _pacing.jittered(interval)
         elapsed = time.monotonic() - self._last_mutation_ts
         if elapsed < target_gap:
             await asyncio.sleep(target_gap - elapsed)
@@ -236,7 +220,7 @@ class RecaptchaTokenProvider:
         interval = self._min_mutation_interval
         if interval <= 0.0 or not self._profile:
             return await self._mint_unlocked(page, action)
-        gap = interval + random.uniform(0.0, min(DEFAULT_MUTATION_JITTER_SECONDS, interval * 0.25))
+        gap = _pacing.jittered(interval)
         deadline: float | None = None  # runs from the first real contention, so slow minting alone is fine
         while deadline is None or time.monotonic() < deadline:
             if (wait := _pacing.claim(gap, take=False)) <= 0:
@@ -249,10 +233,7 @@ class RecaptchaTokenProvider:
                 deadline = time.monotonic() + max(MIN_SLOT_WAIT_SECONDS, MAX_SLOT_GAPS * gap)
             await asyncio.sleep(wait)
             self._check_stops()
-        raise GFlowError(
-            "Other local gflow processes keep taking the write slot. Nothing was submitted.",
-            retriable=False, charged="no", next_action="wait", details={"cause": "PACING_CONTENTION"},
-        )
+        raise _pacing.contention()
 
     async def _close_unlocked(self) -> None:
         for obj, method in (

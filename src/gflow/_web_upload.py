@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import _extension_host as bridge
+from . import _extension_host as bridge, _pacing
 from ._batch import BatchStore, Row
 from ._batch_lock import exclusive
+from ._mcp_pause import check_profile
 from ._story_bridge import MAX_PNG, asset_name, png_digest
 from .exceptions import ValidationError
 from .paths import _atomic_write_json
@@ -21,6 +22,7 @@ def upload(profile: str, project: str, file: Path, *, again: bool = False) -> Ro
         if sent.exists() and not again:
             reply = bridge.control(profile, project, "lookup", sha=sha)
         else:
+            _pacing.wait_for_slot(lambda: check_profile(profile, render=True))
             _atomic_write_json(sent, dict(asset=asset_name(sha)), durable=True)
             try:
                 reply = bridge.control(profile, project, "upload", sha=sha, data=data)

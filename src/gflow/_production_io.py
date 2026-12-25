@@ -11,7 +11,7 @@ import tempfile
 import time
 from typing import TYPE_CHECKING
 
-from . import _extension_host as bridge
+from . import _extension_host as bridge, _pacing
 from ._batch import Row, digest
 from ._batch_budget import release_unsubmitted
 from ._batch_lock import exclusive
@@ -69,6 +69,7 @@ def _upload(p: Production, name: str) -> tuple[str, str]:
     sha = png_digest(data)
     uploads = p.data.setdefault("uploads", {})
     if sha not in uploads:
+        _pacing.wait_for_slot(lambda: check_profile(p.profile, render=True))
         uploads[sha] = None
         p.save()
         reply = bridge.control(p.profile, p.project, "upload", sha=sha, data=data)
@@ -240,6 +241,7 @@ def dispatch(p: Production, entry: Row, approval: str, cap: int) -> None:
             p.data.update(approved=None, offer=None, prepared=[])
             p.save()
             raise ValidationError("Price changed. Stop and reapprove.")
+        _pacing.wait_for_slot(lambda: check_profile(p.profile, render=True), take=False)
         check_new_batch(p.store)
         if entry["price"]:
             require(board.control("billing-start", nonce=row["nonce"])["state"] == "baseline")

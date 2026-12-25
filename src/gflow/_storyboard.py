@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import time
 
-from . import _extension_host as bridge
+from . import _extension_host as bridge, _pacing
 from ._batch import BatchStore, Row, digest
 from ._batch_lock import exclusive
 from ._extension_generation import Shot, uncertain, validate_shot
@@ -160,6 +160,7 @@ class Board:
             if sha not in table or (self.retry_files and not table[sha]):
                 data = read_png(path)
                 require(png_digest(data) == sha)
+                _pacing.wait_for_slot(lambda: check_profile(self.profile, render=True))
                 table[sha] = None
                 self.save()
                 reply = self.control("upload", sha=sha, data=data)
@@ -220,6 +221,7 @@ class Board:
         require(not row, "Submission checkpoint missing. Inspect the shot before continuing.")
         quote = self.quote(self.videos[index])
         require(quote["estimated_credits"] == task["credits"], "Web price changed. No click authorized.")
+        _pacing.wait_for_slot(lambda: check_profile(self.profile, render=True), take=False)
         # A lost native reply can precede any observable host checkpoint.
         row.update(intent=True, dispatch_ms=time.time_ns() // 1_000_000)
         self.save()

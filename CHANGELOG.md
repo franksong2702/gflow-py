@@ -20,6 +20,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 - The 30 s gap between guarded write turns is now stored on disk and shared by separate
   CLI, SDK and MCP processes. Before this, every new process skipped it. A turn is
   taken right before sending. A browser that stalls afterwards can still send late.
+- Chrome extension uploads and generation clicks now take turns with those writes (#168).
+  `web upload`, `web shoot`, storyboards and productions wait before contacting the page.
+  A click whose turn is not free is refused before its permit, with no shot record, project
+  lock or daily budget entry. The caller's `GFLOW_MIN_MUTATION_INTERVAL` applies.
 - **Migration:** restart every running `gflow-mcp` and extension host after upgrading.
   An older process sees a stop only for its own profile.
 - `gflow --json mcp status` names the paused profile and the remaining cooldown.

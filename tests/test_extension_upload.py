@@ -1,13 +1,15 @@
 """Gallery upload through the bound extension, and honest failure reasons. Offline."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 
 import pytest
 
-from gflow import _extension_host as bridge
+from gflow import _extension_host as bridge, _pacing, _web_upload
 from gflow._mcp_pause import PauseStore
+from gflow.exceptions import RiskChallengedError, ValidationError
 from test_extension_bridge import PROJECT, call, connected, home, pytestmark, read, send  # noqa: F401
 
 PNG = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + b"x" * 500_000
@@ -117,3 +119,47 @@ def test_automatic_connection_needs_the_bound_project(home, bound, accepted):  #
         proc.stdin.close()
         proc.wait(timeout=6)
     assert reply.get("ready") is True if accepted else reply == {"error": "project"}
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    """Spacing on, with a clock that moves only while a command waits."""
+    monkeypatch.setenv("GFLOW_MIN_MUTATION_INTERVAL", "30")
+    slept, claim = [], _pacing.claim
+
+    def sleep(seconds):
+        slept.append(seconds)
+    monkeypatch.setattr(_pacing.time, "sleep", sleep)
+    monkeypatch.setattr(_pacing, "claim", lambda gap, **kw: claim(gap, clock=lambda: 1000 + sum(slept), **kw))
+    return slept
+
+
+def test_upload_waits_for_the_slot_before_the_page_and_then_holds_it(frame, waits, monkeypatch):
+    sent = []
+
+    def control(profile, project, action, **kw):
+        sent.append((action, sum(waits)))
+        return dict(media=MEDIA)
+    monkeypatch.setattr(bridge, "control", control)
+    _pacing.claim(30)
+    _web_upload.upload("demo", PROJECT, Path(frame))
+    assert sent[0][0] == "upload" and 30 <= sent[0][1] <= 35
+    assert _pacing.claim(30, take=False) == 30
+
+
+def test_pause_while_waiting_sends_and_marks_nothing(frame, waits, monkeypatch):
+    monkeypatch.setattr(bridge, "control", lambda *a, **k: pytest.fail("contacted the page"))
+    monkeypatch.setattr(_pacing.time, "sleep", lambda s: PauseStore("demo").record("risk"))
+    _pacing.claim(30)
+    with pytest.raises(RiskChallengedError):
+        _web_upload.upload("demo", PROJECT, Path(frame))
+    assert not list(Path(os.environ["GFLOW_HOME"]).rglob("*.upload"))
+
+
+def test_waiting_for_a_click_leaves_the_slot_to_the_host(home, waits):  # noqa: F811
+    _pacing.claim(30)
+    _pacing.wait_for_slot(lambda: None, take=False)
+    assert sum(waits) == 35, "covers the longest jitter the host can draw"
+    _pacing.require_slot(35)
+    with pytest.raises(ValidationError):
+        _pacing.require_slot(30)
