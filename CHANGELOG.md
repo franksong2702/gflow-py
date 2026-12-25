@@ -56,6 +56,12 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
+- `gflow web shoot` recognises a new clip whose card title already exists in the project,
+  such as a retake with the same prompt (#170). It compares the media IDs in the result
+  list and opens that exact card. If the page shows no ID to tell the cards apart, it stops
+  after two checks and says so instead of waiting about 12 minutes. `gflow web fetch --media`
+  picks one of several cards with the same title. Flow Quote is now 0.2.5. Upgrade the
+  extension and reload it in Chrome.
 - A `gflow web shoot` poll that meets another local `gflow web` command now waits up to
   35 s instead of ending the run with a reconcile error (#171). If the page is still taken,
   the error names the other command and says to wait and rerun. Page, budget and extension

@@ -1,6 +1,6 @@
 // Shared by the production worker and the existing-originals-only acceptance build.
 // Stay in the same SPA document. Never edit, submit or request an upscale.
-export async function editorTrip({expectedURL, title, editor, expectedDigest, prompt, download=false, id, names, baseline}) {
+export async function editorTrip({expectedURL, title, editor, expectedDigest, prompt, download=false, id, names, baseline, card}) {
   let stage="project", attempted=false;
   const stop=()=>{throw Error("unverified");};
   const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility==="visible";
@@ -45,6 +45,11 @@ export async function editorTrip({expectedURL, title, editor, expectedDigest, pr
     el.click();
   }
   const groups=()=>all('[role=group]');
+  // The same reading as the result list, so an ID from there picks the same card.
+  const shown=e=>{
+    const ids=new Set([e,...e.querySelectorAll("[data-media-id]")].map(x=>x.getAttribute("data-media-id")).filter(Boolean));
+    return ids.size===1?[...ids][0]:null;
+  };
   const videos=()=>groups().filter(e=>e.querySelector('button[aria-label="重复使用提示"]'));
   function identify(name,key){
     guard();
@@ -90,7 +95,7 @@ export async function editorTrip({expectedURL, title, editor, expectedDigest, pr
     stage="card";
     await click(()=>{
       if(!project() || !name || name.includes("…"))stop();
-      return only(videos().filter(e=>label(e)===name));
+      return only(videos().filter(e=>label(e)===name && (!card || shown(e)===card)));
     });
     stage="editor";
     const key=await until(()=>buttons("完成场景编辑").length && buttons("下载媒体内容").length &&

@@ -128,6 +128,13 @@ rerun it, which resumes the shot without another click.
 Keep the project gallery in front until it finishes. Record credits spent by hand
 with `gflow web budget --add N`, otherwise the local count is too low.
 
+A retake can get the title of an older card. `shoot` then needs the media IDs from the
+result list to find the new one. If the page shows none, it stops without claiming a clip.
+Save that clip by hand in Flow and close the key with the
+[reconciliation command](#experimental-single-shot-017-disabled-by-default) below. For
+`fetch`, add `--media ID` from `gflow web results` when several cards share a title.
+Whether Flow repeats titles for retakes has not been checked on the live page.
+
 Uploads and generation clicks share the 30 s spacing (`GFLOW_MIN_MUTATION_INTERVAL`)
 with every other guarded write under the same `GFLOW_HOME`. `upload` and `shoot` wait
 for their turn before contacting the page, so a shot right after an upload starts

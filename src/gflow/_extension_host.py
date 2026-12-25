@@ -27,7 +27,7 @@ from .paths import get_home_dir, validate_profile_name
 
 HOST = "org.gflow.quote"
 ORIGIN = "chrome-extension://kjgnipeofalchopoachhcfhhhliooaja/"
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 QUOTE_TIMEOUT = 26
 # One native host per document connection. Keep only its latest usable quote.
 # Neither filenames nor media IDs are persisted or returned to the CLI.
