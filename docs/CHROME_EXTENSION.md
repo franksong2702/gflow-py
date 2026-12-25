@@ -125,6 +125,12 @@ passed. After an interruption run the same command again. It resumes the same sh
 Keep the project gallery in front until it finishes. Record credits spent by hand
 with `gflow web budget --add N`, otherwise the local count is too low.
 
+Uploads and generation clicks share the 30 s spacing (`GFLOW_MIN_MUTATION_INTERVAL`)
+with every other guarded write under the same `GFLOW_HOME`. `upload` and `shoot` wait
+for their turn before contacting the page, so a shot right after an upload starts
+about half a minute later. `extension generate` does not wait. It is refused with
+`next_action=wait` and `wait_seconds` in the details, and nothing is counted or recorded.
+
 ## Existing originals in Chrome (0.1.5)
 
 Open an existing Chinese Flow editor and leave it unchanged. Click the toolbar

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _story_bridge as story
+from . import _pacing, _story_bridge as story
 from ._batch_lock import exclusive
 from ._extension_generation import Shot, uncertain, validate_shot
 from ._mcp_pause import check_profile, persist_risk, risk_scope
@@ -114,7 +114,7 @@ def request(profile: str, project: str | None = None, assets: list[str] | None =
 
 
 def generate(profile: str, project: str, **kwargs: Any) -> Row:
-    task: Row = dict(profile=profile, project=project, op="generate", **kwargs)
+    task: Row = dict(profile=profile, project=project, op="generate", interval=_pacing.resolve_interval(), **kwargs)
     check_profile(profile, render=True)
     validate(project, task["assets"], task.get("duration"))
     validate_shot(task)
@@ -153,6 +153,8 @@ def _request(task: Row, payload: bytes = b"") -> Row:
 def _generation_response(result: Row) -> Row:
     if result.get("error") == "risk":
         raise RiskChallengedError("Generation paused. Check the saved shot.", charged="maybe", next_action="reconcile")
+    if result.get("error") == "pacing":
+        raise _pacing.too_soon(int(result["wait"]))
     if result.get("error") == "not_submitted":
         stage = result.get("step")
         raise ValidationError("No permit granted. Check the draft and " +
@@ -277,6 +279,12 @@ def _inventory(reply: Row, project: str) -> Row:
     return dict(version=VERSION, project=project, assets=names, submitted=False, source="flow_web_extension")
 
 
+def _refusal(exc: Exception, reserved: bool) -> Row:
+    if isinstance(exc, GFlowError) and exc.details.get("cause") == "PACING":
+        return {"error": "pacing", "wait": exc.details["wait_seconds"]}
+    return {"error": "uncertain" if reserved else "rejected"}
+
+
 def _generate(task: Row, profile: str, project: str, conn: socket.socket, notify: Callable[[], None]) -> Row:
     if os.getenv("GFLOW_EXTENSION_GENERATE") != "1":
         return {"error": "disabled"}
@@ -294,6 +302,8 @@ def _generate(task: Row, profile: str, project: str, conn: socket.socket, notify
         ids = _QUOTE["media"]
         if "story_ids" in task and task["story_ids"] != ids:
             return {"stage": "attachments"}
+        # Checked again with the permit. Refusing here keeps the quote and the page untouched.
+        _pacing.require_slot(shot.gap, take=False)
         shot.quote_deadline = _QUOTE["expires"]
         _QUOTE.clear()
         token = secrets.token_hex(16)
@@ -309,8 +319,8 @@ def _generate(task: Row, profile: str, project: str, conn: socket.socket, notify
         return dict(shot.run(exchange), version=VERSION)
     except RiskChallengedError:
         raise
-    except (GFlowError, OSError, ValueError):
-        return {"error": "uncertain" if shot.reserved else "rejected"}
+    except (GFlowError, OSError, ValueError) as exc:
+        return _refusal(exc, shot.reserved)
 
 
 def _bind_quote(profile: str, project: str, names: list[str], seconds: int | None, price: int, ids: Any) -> Row:

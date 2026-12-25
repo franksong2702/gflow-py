@@ -4,22 +4,27 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 import select
 import struct
 import subprocess
 import sys
 import tempfile
+from unittest.mock import MagicMock
 
 import pytest
 from click.testing import CliRunner
 
-from gflow import _daily_budget
+from gflow import _daily_budget, _pacing
 from gflow import _extension_host as bridge
 from gflow.cli import extension
 from gflow.cli.main import cli
+from gflow._batch import BatchStore
+from gflow._extension_generation import Shot
 from gflow._mcp_pause import PauseStore
-from gflow.exceptions import ValidationError
+from gflow._web_batch import _pending
+from gflow.exceptions import GFlowError, ValidationError
 
 PROJECT = "10000000-0000-4000-8000-000000000001"
 pytestmark = pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="POSIX bridge")
@@ -355,6 +360,91 @@ def issue_quote(proc, assets=None, duration=10, credits=30):
         result = future.result(5)
         assert result["asset_identity"] == "gallery_id" and PROJECT not in json.dumps(result)
         return result["quote_id"]
+
+
+def _last_write():
+    return Path(os.environ["GFLOW_HOME"], "last-guarded-write.json")
+
+
+def _start(pool, proc, **changes):
+    quote = issue_quote(proc)
+    return pool.submit(bridge.generate, "demo", PROJECT, quote_id=quote, **{**SHOT, **changes})
+
+
+def _nothing_recorded(key="shot"):
+    store = BatchStore("demo", PROJECT, key)
+    return not store.load() and not _pending(store).exists() and _daily_budget.status()["spent_today"] == 0
+
+
+def test_click_is_refused_while_another_write_holds_the_slot(home, monkeypatch):
+    with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        # Chrome started this host with an interval of 0. The caller's own setting must win.
+        monkeypatch.setenv("GFLOW_MIN_MUTATION_INTERVAL", "30")
+        quote = issue_quote(proc)
+        assert _pacing.claim(30) == 0  # an SDK, CLI or MCP write
+        with pytest.raises(ValidationError) as err:
+            bridge.generate("demo", PROJECT, quote_id=quote, **SHOT)
+        assert err.value.charged == "no" and err.value.next_action == "wait" and not err.value.retriable
+        assert err.value.details["cause"] == "PACING" and 25 <= err.value.details["wait_seconds"] <= 38
+        assert _nothing_recorded() and not select.select([proc.stdout], [], [], 0)[0]
+        # The page was never contacted, so the same quote still works once the slot is free.
+        _last_write().write_text('{"at": 0}')
+        future = pool.submit(bridge.generate, "demo", PROJECT, quote_id=quote, **SHOT)
+        token = read(proc)["id"]
+        send(proc, dict(op="commit", id=token, credits=30))
+        assert read(proc)["op"] == "commit_permit"
+        assert _pacing.claim(30, take=False) > 25, "the SDK path must see this click"
+        send(proc, dict(id=token, clicked=True))
+        assert future.result(5)["click_reported"]
+
+
+def test_slot_taken_while_the_page_is_prepared_refuses_the_permit(home, monkeypatch):
+    with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        monkeypatch.setenv("GFLOW_MIN_MUTATION_INTERVAL", "30")
+        future = _start(pool, proc)
+        token = read(proc)["id"]
+        assert _pacing.claim(30) == 0
+        send(proc, dict(op="commit", id=token, credits=30))
+        assert read(proc) == dict(op="cancel", id=token)
+        with pytest.raises(ValidationError) as err:
+            future.result(5)
+        assert err.value.details["cause"] == "PACING" and err.value.charged == "no"
+        assert _nothing_recorded()
+
+
+def test_second_click_inside_the_gap_is_refused(home, monkeypatch):
+    with connected(render=True) as proc, ThreadPoolExecutor(1) as pool:
+        monkeypatch.setenv("GFLOW_MIN_MUTATION_INTERVAL", "30")
+        future = _start(pool, proc)
+        token = read(proc)["id"]
+        send(proc, dict(op="commit", id=token, credits=30))
+        assert read(proc)["op"] == "commit_permit"
+        send(proc, dict(id=token, clicked=True))
+        future.result(5)
+        store = BatchStore("demo", PROJECT, "shot")
+        _pending(store).unlink()  # stands in for the operator's review
+        first = store.load()
+        first.update(cancelled=True)
+        store.save(first)
+        monkeypatch.setattr("gflow._extension_generation.check_new_batch", lambda *a: None)
+        with pytest.raises(ValidationError) as err:
+            _start(pool, proc, key="next").result(5)
+        assert err.value.details["cause"] == "PACING"
+        assert not BatchStore("demo", PROJECT, "next").load() and _daily_budget.status()["spent_today"] == 30
+
+
+def test_failed_slot_write_never_authorizes(home, monkeypatch):
+    shot = Shot("demo", dict(SHOT, project=PROJECT, interval=30))
+    monkeypatch.setattr(_pacing, "_atomic_write_json", MagicMock(side_effect=PermissionError))
+    with pytest.raises(GFlowError) as err:
+        shot.reserve(30)
+    assert err.value.charged == "no" and not shot.reserved and _nothing_recorded()
+
+
+@pytest.mark.parametrize("sent", [None, -1, "0", True, float("nan"), float("inf")])
+def test_unusable_interval_falls_back_to_the_host_setting(home, monkeypatch, sent):
+    monkeypatch.delenv("GFLOW_MIN_MUTATION_INTERVAL")
+    assert 30 <= Shot("demo", dict(SHOT, project=PROJECT, interval=sent)).gap <= 35
 
 
 def test_disabled_even_with_ambient_env(home, monkeypatch):

@@ -241,14 +241,22 @@ for _name in (
     _register(_name, extension.commands[_name])
 
 
+def _advice(exc: GFlowError) -> str:
+    if isinstance(exc, RiskChallengedError):
+        return "stop and tell the operator"
+    if exc.charged == "maybe" and exc.details.get("resume", True):
+        return "rerun the same command to resume, never a new key"
+    if exc.charged == "no" and exc.next_action == "wait" and str(exc.details.get("cause")).startswith("PACING"):
+        return "wait, then rerun the same command"
+    return "stop and check Flow by hand"
+
+
 def _emitted(state: CliState, work: Callable[[str, str], dict[str, Any]], *, charged: bool = False) -> None:
     try:
         _emit_json(work(*_binding(state)))
     except GFlowError as exc:
         _emit_json(dict(ok=False, error_code=exc.error_code, message=str(exc), retriable=False,
-                        **({"charged": exc.charged, "next_action": "stop and tell the operator"
-                            if isinstance(exc, RiskChallengedError) else "rerun the same command to resume, never a new key"
-                            if exc.charged == "maybe" and exc.details.get("resume", True) else "stop and check Flow by hand"} if charged else {})))
+                        **({"charged": exc.charged, "next_action": _advice(exc)} if charged else {})))
         raise click.exceptions.Exit(2) from None
     except (AttributeError, KeyError, TypeError, ValueError, OSError):
         _stop("CHECK_LOCAL_INSTALLATION")

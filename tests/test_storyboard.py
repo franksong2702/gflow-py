@@ -1,4 +1,5 @@
 """Offline integrity checks around the per-shot native bridge."""
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -209,3 +210,13 @@ def test_changing_reviewed_reference_cannot_reuse_approval(board):
     changed = story.Board(board.profile, PROJECT, "pinned", {"x": (None, "a.png", VIDEO)}, board.videos)
     with pytest.raises(ValidationError, match="Inputs changed"):
         changed.load()
+
+
+def test_pause_while_waiting_for_the_slot_leaves_the_shot_unsent(board, monkeypatch):
+    monkeypatch.setattr(story.bridge, "request", lambda *a, **kw: dict(estimated_credits=9, quote_id="id"))
+    monkeypatch.setattr(story.bridge, "generate", lambda *a, **kw: pytest.fail("submitted"))
+    monkeypatch.setattr(story._pacing, "wait_for_slot", Mock(side_effect=GFlowError("paused")))
+    task = board.task(0)
+    with pytest.raises(GFlowError, match="paused"):
+        board.submit(0, task, story.Shot(board.profile, task))
+    assert board.data["shots"][0] == {}

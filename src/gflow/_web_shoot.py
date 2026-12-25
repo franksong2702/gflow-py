@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import time
 
-from . import _daily_budget
+from . import _daily_budget, _pacing
 from . import _extension_host as bridge
 from ._batch import BatchStore, Row, digest
 from ._batch_lock import exclusive
@@ -120,6 +120,7 @@ class Shoot:
         quote = bridge.request(self.profile, self.project, task["assets"], task["duration"])
         if quote.get("estimated_credits") != task["credits"] or not quote.get("quote_id"):
             raise ValidationError(f"Price is {quote.get('estimated_credits')}, approved {task['credits']}. Not submitted.")
+        _pacing.wait_for_slot(lambda: check_profile(self.profile, render=True), take=False)
         bridge.generate(self.profile, self.project, key=self.key, quote_id=quote["quote_id"],
                         cap=task["credits"], confirm=True, **task)
 
