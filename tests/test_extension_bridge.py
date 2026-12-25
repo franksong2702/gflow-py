@@ -568,6 +568,24 @@ def test_client_disconnect_during_generation(home, permitted):
         assert not select.select([proc.stdout], [], [], 0)[0]
 
 
+@pytest.mark.parametrize("task,waits", [
+    (dict(op="story", action="results"), True), (dict(op="story", action="watch"), True),
+    (dict(op="story", action="find"), True), (dict(op="story", action="upload"), False),
+    (dict(op="story", action="editor-download"), False), (dict(op="generate"), False), (dict(op="quote"), False),
+])
+def test_only_read_only_requests_wait_for_the_local_lock(home, monkeypatch, task, waits):
+    from gflow import _batch_lock
+
+    naps = []
+    monkeypatch.setattr(_batch_lock.time, "sleep", naps.append)
+    monkeypatch.setattr(bridge, "BUSY_WAIT", 0.05)
+    lock = bridge.address().with_name("quote-request")
+    with _batch_lock.exclusive(lock), pytest.raises(GFlowError, match="not sent") as err:
+        bridge._request(task)
+    assert bool(naps) == waits
+    assert err.value.charged == "no" and err.value.next_action == "wait"
+
+
 @pytest.mark.parametrize("reason", ["risk", "quota"])
 def test_host_rechecks_pause_even_for_direct_generation(home, reason):
     from gflow.exceptions import GFlowError

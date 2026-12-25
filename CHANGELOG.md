@@ -56,6 +56,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
+- A `gflow web shoot` poll that meets another local `gflow web` command now waits up to
+  35 s instead of ending the run with a reconcile error (#171). If the page is still taken,
+  the error names the other command and says to wait and rerun. Page, budget and extension
+  setup locks no longer talk about a batch. Quotes, uploads, downloads and clicks still fail at once.
 - Account and identity checks shown by Flow now save a risk pause. A challenge seen
   after the connection closed is no longer lost.
 - Flow Quote 0.2.4 recognises Flow's current drop area (「拖放媒体文件」), so image

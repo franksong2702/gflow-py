@@ -33,6 +33,11 @@ QUOTE_TIMEOUT = 26
 # Neither filenames nor media IDs are persisted or returned to the CLI.
 _QUOTE: dict[str, Any] = {}
 QUOTE_TTL = 300
+# These only read the page, so they may wait for another command's request to end.
+# One request holds the lock for at most about 30 s. Everything else fails at once.
+READ_ONLY = ("results", "watch", "find")
+BUSY_WAIT = 35.0
+BUSY_MESSAGE = "Another local gflow command is using the Flow page. This request was not sent. Wait, then try again."
 LIMIT = 8192
 REPLY_LIMIT = 65536  # A full result list. Requests stay small.
 Row = dict[str, Any]
@@ -134,8 +139,10 @@ def _request(task: Row, payload: bytes = b"") -> Row:
     if len(data) > LIMIT:
         raise ValidationError("Extension request too large.")
     sent = False
+    wait = BUSY_WAIT if task["op"] == "story" and task.get("action") in READ_ONLY else 0.0
+    lock = exclusive(address().with_name("quote-request"), message=BUSY_MESSAGE, wait=wait)
     try:
-        with exclusive(address().with_name("quote-request")), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        with lock, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(30)
             conn.connect(str(address()))
             sent = True

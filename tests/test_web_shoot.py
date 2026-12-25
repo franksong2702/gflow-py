@@ -5,8 +5,9 @@ import json
 from click.testing import CliRunner
 import pytest
 
-from gflow import _daily_budget, _pacing, _web_shoot
+from gflow import _daily_budget, _extension_host, _pacing, _web_shoot
 from gflow._batch import BatchStore
+from gflow._batch_lock import BUSY, exclusive
 from gflow._extension_generation import Shot
 from gflow.cli.main import cli
 from gflow.cli.web import _advice
@@ -301,6 +302,65 @@ def test_shot_waits_for_the_shared_slot_without_taking_it(flow, tmp_path, monkey
     assert seen == [(0, dict(take=False))]
     shoot(tmp_path)
     assert len(seen) == 1, "a resumed shot has nothing to send"
+
+
+@pytest.fixture
+def busy_page(flow, monkeypatch):
+    """Send polls through the real client, so they meet the real local lock."""
+    page = dict(flow=flow, polls=0)
+
+    def client(profile, project, action, **kw):
+        lock = _extension_host.address().with_name("quote-request")
+        wait = _extension_host.BUSY_WAIT if action in _extension_host.READ_ONLY else 0
+        page["polls"] += flow.clicks
+        page.get("before", lambda: None)()
+        with exclusive(lock, message=_extension_host.BUSY_MESSAGE, wait=wait):
+            return Flow.control(flow, profile, project, action, **kw)
+    monkeypatch.setattr(flow, "control", client)
+    return page
+
+
+def hold():
+    held = exclusive(_extension_host.address().with_name("quote-request"))
+    held.__enter__()
+    return lambda: held.__exit__(None, None, None)
+
+
+def test_a_poll_outlasts_another_command(busy_page, tmp_path, monkeypatch):
+    from gflow import _batch_lock
+    release, naps = [], []
+
+    def before():
+        if busy_page["polls"] == 1 and not naps:
+            release.append(hold())
+
+    def nap(seconds):
+        naps.append(seconds)
+        if len(naps) == 3:
+            release.pop()()
+    busy_page["before"] = before
+    monkeypatch.setattr(_batch_lock.time, "sleep", lambda s: nap(s) if release else None)
+    assert shoot(tmp_path)["status"] == "review"
+    assert len(naps) == 3 and busy_page["flow"].clicks == 1
+
+
+def test_a_lock_held_past_the_wait_is_a_local_error_and_resumes(busy_page, tmp_path, monkeypatch):
+    monkeypatch.setattr(_extension_host, "BUSY_WAIT", 0)
+    release = []
+    busy_page["before"] = lambda: release.append(hold()) if busy_page["polls"] == 1 and not release else None
+    with pytest.raises(GFlowError, match="Another local gflow command") as err:
+        shoot(tmp_path)
+    assert err.value.details["cause"] == BUSY and "Batch" not in str(err.value)
+    assert (err.value.charged, err.value.next_action) == ("maybe", "wait")
+    assert _advice(err.value) == "wait, then rerun the same command"
+    release[0]()
+    assert shoot(tmp_path)["status"] == "review" and busy_page["flow"].clicks == 1
+
+
+def test_a_busy_daily_record_names_itself(flow):
+    with exclusive(_daily_budget._path()), pytest.raises(GFlowError, match="daily credit record") as err:
+        _daily_budget.reserve(15)
+    assert err.value.next_action == "wait" and _daily_budget.status()["spent_today"] == 0
 
 
 @pytest.mark.parametrize("error,expected", [
