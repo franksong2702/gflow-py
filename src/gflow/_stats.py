@@ -202,6 +202,19 @@ def _writer(path: Path) -> _Writer:
     return _writers.get(key) or _writers.setdefault(key, _Writer(path))
 
 
+def flush(timeout: float = 2.0) -> None:
+    """Let this process's queued writes land before it exits. Bounded, and never raises."""
+    with suppress(Exception):
+        deadline = time.monotonic() + timeout
+        for (pid, _), writer in list(_writers.items()):
+            if pid != os.getpid():
+                continue
+            with writer.lock:
+                last = writer.queue[-1][1] if writer.queue else None
+            if last is not None:
+                last.wait(max(0.0, deadline - time.monotonic()))
+
+
 def _path(profile: str) -> Path:
     return (
         get_home_dir(create=False).absolute()

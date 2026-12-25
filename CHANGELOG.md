@@ -56,6 +56,8 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Fixed
 
+- The extension host now waits up to 2 s for its queued local stats before it exits. Chrome ends
+  the host when the page disconnects, which could drop the last events on a slow first write.
 - `gflow web shoot` recognises a new clip whose card title already exists in the project,
   such as a retake with the same prompt (#170). It compares the media IDs in the result
   list and opens that exact card. If the page shows no ID to tell the cards apart, it stops

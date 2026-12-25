@@ -149,3 +149,30 @@ def test_spacing_spans_both_paths_and_day_boundaries(home):  # noqa: F811
 
 def test_every_page_stage_has_a_fixed_event():
     assert all("extension_risk_page_" + s in _extension_stats.KINDS for s in bridge.STAGES)
+
+
+def test_host_exit_keeps_a_write_that_was_still_queued(home, monkeypatch):  # noqa: F811
+    """The host leaves as soon as Chrome disconnects, often before a slow first commit."""
+    real = _stats._Writer._commit
+
+    def slow(self, write):
+        time.sleep(0.3)
+        real(self, write)
+    monkeypatch.setattr(_stats._Writer, "_commit", slow)
+    _stats.event("demo", _extension_stats.QUOTE)
+    writer = _stats._writer(_stats._path("demo"))
+    assert writer.queue, "the 5 ms wait must not cover a slow commit"
+    _stats.flush()
+    assert not writer.queue
+    monkeypatch.setattr(_stats._Writer, "_commit", real)
+    assert kinds(["extension_quote_requested"]) == ["extension_quote_requested"]
+
+
+def test_flush_is_bounded_and_never_raises(home, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(_stats._Writer, "_commit", lambda self, write: time.sleep(1))
+    _stats.event("demo", _extension_stats.QUOTE)
+    started = time.monotonic()
+    _stats.flush(0.1)
+    assert time.monotonic() - started < 0.6
+    monkeypatch.setattr(_stats, "_writers", None)
+    _stats.flush()
