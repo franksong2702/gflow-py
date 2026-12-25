@@ -15,11 +15,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import _pacing, _story_bridge as story
+from . import _extension_stats as seen, _pacing, _stats, _story_bridge as story
 from ._batch_lock import exclusive
 from ._extension_generation import Shot, uncertain, validate_shot
+from ._extension_stats import STAGES
 from ._mcp_pause import check_profile, persist_risk, risk_scope
 from ._web_batch import _valid_id
+from ._write_history import CLICK_IMAGE, CLICK_VIDEO, UPLOAD
 from .exceptions import GFlowError, RiskChallengedError, ValidationError
 from .paths import get_home_dir, validate_profile_name
 
@@ -33,8 +35,6 @@ _QUOTE: dict[str, Any] = {}
 QUOTE_TTL = 300
 LIMIT = 8192
 REPLY_LIMIT = 65536  # A full result list. Requests stay small.
-STAGES = ("project", "prompt", "approval", "ready", "watch", "quote_id", "parameters", "agent", "draft", "attachments", "settings", "duration", "tile", "picker", "preview", "selection", "price", "cleanup",
-          "upload_file", "upload_zone", "upload_drop", "upload_wait")
 Row = dict[str, Any]
 
 
@@ -128,6 +128,8 @@ def control(profile: str, project: str, action: str, *, data: bytes = b"", **kwa
 
 def _request(task: Row, payload: bytes = b"") -> Row:
     render = task["op"] == "generate"
+    if not _stats.enabled():
+        task["stats"] = False  # Chrome starts the host without the caller's GFLOW_STATS.
     data = json.dumps(task, ensure_ascii=False).encode() + b"\n"
     if len(data) > LIMIT:
         raise ValidationError("Extension request too large.")
@@ -205,22 +207,32 @@ def paused_reason(profile: str) -> str | None:
     return None
 
 
-def _observe_reply(reply: Row, token: str, shot: Shot | None) -> None:
+def _observe_reply(profile: str, reply: Row, token: str, shot: Shot | None) -> None:
     try:
         if shot and reply.get("id") == token:
             if reply.get("clicked") is True:
                 shot.note_click()
+                _note(shot, seen.REPORTED)
             elif reply.get("stopped_before_click") is True:
                 shot.note_click(stopped=True)
+                _note(shot, seen.STOPPED)
     finally:
         # Even a stale challenge or a failed checkpoint must stop the profile.
         if reply.get("error") == "risk":
+            seen.page_risk(profile, reply.get("stage"))
             raise RiskChallengedError("Flow reported unusual activity.")
+
+
+def _note(shot: Shot, kind: str) -> None:
+    """The page reports a click twice. Record how each permitted click ended once."""
+    if shot.reserved and not shot.noted:
+        shot.noted = True
+        _stats.event(shot.store.profile, kind)
 
 
 def _read_reply(profile: str, token: str, shot: Shot | None = None, *, alive: Callable[[], bool] = lambda: False) -> Row:
     reply = _native_read()
-    _observe_reply(reply, token, shot)
+    _observe_reply(profile, reply, token, shot)
     reply_id = reply.get("id")
     if not isinstance(reply_id, str) or not re.fullmatch(r"[0-9a-f]{32}", reply_id):
         return {"error": "unverified"}
@@ -236,6 +248,7 @@ def _read_reply(profile: str, token: str, shot: Shot | None = None, *, alive: Ca
             raise uncertain()
         shot.granted = True
         _send(dict(op="commit_permit", id=token))
+        _stats.event(profile, CLICK_VIDEO if shot.video else CLICK_IMAGE)
         return {}
     if reply.get("op") == "dispatched" and shot and shot.granted:
         return {}
@@ -321,6 +334,8 @@ def _generate(task: Row, profile: str, project: str, conn: socket.socket, notify
         raise
     except (GFlowError, OSError, ValueError) as exc:
         return _refusal(exc, shot.reserved)
+    finally:
+        _note(shot, seen.UNCERTAIN)
 
 
 def _bind_quote(profile: str, project: str, names: list[str], seconds: int | None, price: int, ids: Any) -> Row:
@@ -340,6 +355,9 @@ def _page_error(reply: Row) -> Row:
     return {"error": "unverified", **({"stage": reply["stage"]} if reply.get("stage") in STAGES else {})}
 
 
+_RECORDED = {"upload": UPLOAD, "original": seen.ORIGINAL, "editor-download": seen.ORIGINAL}
+
+
 def _story(task: Row, profile: str, project: str, conn: socket.socket, notify) -> Row:
     with risk_scope(profile):
         token = secrets.token_hex(16)
@@ -351,6 +369,8 @@ def _story(task: Row, profile: str, project: str, conn: socket.socket, notify) -
             except OSError:
                 return {"error": "client_closed"}
         _send(message)
+        if message["action"] in _RECORDED:
+            _stats.event(profile, _RECORDED[message["action"]])
         reply = _wait_reply(conn, profile, token, notify)
         if reply.get("error"):
             return _page_error(reply)
@@ -389,6 +409,7 @@ def _quote(task: Row, profile: str, project: str, conn: socket.socket, notify) -
         if seconds is not None:
             message["duration"] = seconds
         _send(message)
+        _stats.event(profile, seen.QUOTE)
         reply = _wait_reply(conn, profile, token, notify)
         if reply.get("error"):
             return _page_error(reply)
@@ -412,8 +433,9 @@ def _client(conn: socket.socket, profile: str, project: str, notify: Callable[[]
     except (OSError, ValueError, RecursionError):
         return
     try:
-        notify()
-        response = _handle(task, profile, project, conn, notify)
+        with _stats.muted(task.get("stats") is False):
+            notify()
+            response = _handle(task, profile, project, conn, notify)
     except RiskChallengedError:
         response = {"error": "risk"}
     except GFlowError as exc:
@@ -452,6 +474,7 @@ def _serve(server: socket.socket, profile: str, project: str) -> None:
             except EOFError:
                 return
             if late.get("error") == "risk":
+                _stats.event(profile, seen.RISK_HOST)
                 persist_risk(profile, RiskChallengedError("Flow reported unusual activity."))
             continue
         if server not in ready:
@@ -486,6 +509,7 @@ def main() -> int:
         return 1
     if hello.get("risk") is True:
         persist_risk(profile, RiskChallengedError("Flow reported unusual activity."))
+        _stats.event(profile, seen.RISK_WORKER, wait=1.0)  # this process exits right away
         return 0
     if hello.get("auto") and not _bound(profile, project):
         _send({"error": "project"})

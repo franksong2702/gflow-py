@@ -30,6 +30,10 @@ Every PR adds a line under `## [Unreleased]`. To release, see [RELEASING.md](REL
 
 ### Added
 
+- `gflow stats`, `--diagnostic` and `flow_stats` now include the Chrome extension path
+  (#169): quotes, uploads, click permits and how each ended, original downloads and risk
+  signals with the page step. Guarded writes carry a `transport`, and time since the
+  previous write counts both paths. Fixed categories only, and `GFLOW_STATS=0` still disables it.
 - `gflow web upload FILE` adds one PNG to the bound project's gallery and prints the
   image name to use with `gflow web quote --asset`. It submits no prompt. Repeating
   the same file returns the existing image. Requires the generation opt-in.

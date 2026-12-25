@@ -452,6 +452,12 @@ and the latest 20 attempt summaries and 20 non-balance events.
   this trace. Only fixed categories and timestamps are added, never URLs, headers,
   prompts, payloads or account identifiers. `recent_events` shows the last 20
   non-balance events. History may be incomplete if stats are disabled or busy.
+- `extension_*` events cover the Chrome extension path under the same fixed-category
+  rule. The native host records them after the action, so an interrupted host can leave
+  a permit without an ending. That is not evidence that nothing was clicked. Downloads
+  started from the toolbar icon are not recorded. `GFLOW_STATS=0` in the calling
+  process also covers the host for that request. Late risk reports have no caller and
+  follow the environment Chrome started the host with.
 - Events track retries, explicit resolutions, reuse, session recovery, cooldowns
   and pauses separately from attempt reasons. They can describe the same incident.
   Advice is historical. Consult current scheduler and job state before acting.

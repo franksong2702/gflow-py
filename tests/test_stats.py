@@ -382,7 +382,7 @@ def test_diagnostic_legacy_and_faults(monkeypatch):
     assert result["status"] == "unavailable" and not result["guarded_writes"]
     monkeypatch.setenv("GFLOW_STATS", "0")
     assert _stats.report("work", diagnostic=True) == {
-        "period": "day", "status": "disabled", "guarded_writes": []
+        "period": "day", "status": "disabled", "guarded_writes": [], "extension_events": []
     }
 
 
