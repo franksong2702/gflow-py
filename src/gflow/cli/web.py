@@ -13,7 +13,7 @@ import click
 
 from .. import __version__
 from .._batch import BatchStore
-from .._batch_lock import exclusive
+from .._batch_lock import BUSY, exclusive
 from .._extension_host import VERSION, control, request
 from .._mcp_pause import check_profile
 from .._web_batch import _valid_id, check_new_batch
@@ -244,6 +244,8 @@ for _name in (
 def _advice(exc: GFlowError) -> str:
     if isinstance(exc, RiskChallengedError):
         return "stop and tell the operator"
+    if exc.details.get("cause") == BUSY:
+        return "wait, then rerun the same command"
     if exc.charged == "maybe" and exc.details.get("resume", True):
         return "rerun the same command to resume, never a new key"
     if exc.charged == "no" and exc.next_action == "wait" and str(exc.details.get("cause")).startswith("PACING"):

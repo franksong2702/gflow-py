@@ -13,6 +13,7 @@ from .paths import _atomic_write_json, get_home_dir
 # A click follows its reservation within the page's 18 s deadline. Reserving nothing
 # this close to midnight keeps both on the same day.
 QUIET_SECONDS = 60
+BUSY_MESSAGE = "Another local gflow command is updating the daily credit record. Nothing was counted. Try again."
 
 
 def _now() -> datetime:
@@ -53,7 +54,7 @@ def status() -> Row:
 
 def update(cap: int | None = None, add: int = 0, *, raise_cap: bool = False) -> Row:
     """Set the ceiling, or record credits spent outside this tool."""
-    with exclusive(_path()):
+    with exclusive(_path(), message=BUSY_MESSAGE):
         data, now = _load(), _now()
         if cap is not None:
             if data["cap"] is not None and cap > data["cap"] and not raise_cap:
@@ -87,7 +88,7 @@ def check(credits: int) -> None:
 
 def reserve(credits: int) -> None:
     """Count before the click. An unclear submission stays counted. No limit, no paid click."""
-    with exclusive(_path()):
+    with exclusive(_path(), message=BUSY_MESSAGE):
         data, now = _load(), _now()
         _check(data, credits, now)
         _add(data, credits, now)

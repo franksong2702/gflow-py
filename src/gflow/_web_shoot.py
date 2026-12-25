@@ -14,7 +14,7 @@ import time
 from . import _daily_budget, _pacing
 from . import _extension_host as bridge
 from ._batch import BatchStore, Row, digest
-from ._batch_lock import exclusive
+from ._batch_lock import BUSY, exclusive
 from ._extension_generation import uncertain
 from ._mcp_pause import check_profile
 from ._storyboard import download_dir, file_hash, publish
@@ -25,6 +25,7 @@ from .paths import _atomic_write_json
 POLL_SECONDS = 8
 POLL_LIMIT = 90
 SETTLE_SECONDS = 5
+BUSY_MESSAGE = "Another local gflow command is working on this shot. Wait for it to finish."
 
 
 def _cards(profile: str, project: str) -> list[Row]:
@@ -152,7 +153,7 @@ class Shoot:
 
     def accept(self, sha256: str) -> Row:
         """Record that the saved clip was watched and belongs to this shot. No refund, no submission."""
-        with exclusive(self.path):
+        with exclusive(self.path, message=BUSY_MESSAGE):
             self.load()
             if not self.data.get("done") or not self.saved() or sha256 != self.data["result"]["sha256"]:
                 raise ValidationError("Accept only the saved clip of this key, by its exact SHA-256.")
@@ -171,13 +172,16 @@ class Shoot:
             return dict(accepted=True, sha256=sha256, submitted=False)
 
     def run(self) -> Row:
-        with exclusive(self.path):
+        with exclusive(self.path, message=BUSY_MESSAGE):
             try:
                 return self._run()
             except GFlowError as exc:
                 if self.store.path.exists():
                     # A later page or file check says nothing about the charge.
-                    exc.charged, exc.next_action = "maybe", "reconcile"
+                    exc.charged = "maybe"
+                    # A busy local lock says nothing about the shot either. Rerunning resumes it.
+                    if exc.details.get("cause") != BUSY:
+                        exc.next_action = "reconcile"
                 raise
 
     def saved(self) -> bool:

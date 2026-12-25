@@ -100,7 +100,8 @@ def setup(profile: str, action: str, *, allow_generation: bool = False) -> dict:
         return _doctor(profile, registration, spec, base, script, enabled)
     if allow_generation and action != "upgrade":
         raise ValidationError("Opt in with upgrade only.")
-    with exclusive(base), exclusive(address()):
+    busy = "The extension is connected or being set up. Disconnect it in Chrome, then try again."
+    with exclusive(base, message=busy), exclusive(address(), message=busy):
         if registration.is_symlink() or base.is_symlink() or folder.is_symlink():
             raise ValidationError("Refusing a linked extension destination.")
         if action == "install" and (registration.exists() or base.exists()):

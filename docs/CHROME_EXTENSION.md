@@ -122,6 +122,9 @@ saved clip and accept it. Until then no other shot can be submitted.
 `shoot` needs the generation opt-in and a daily limit. It stops before the click if
 the price differs from `--credits`, another result is pending or the limit would be
 passed. After an interruption run the same command again. It resumes the same shot.
+While it waits for the clip, another local `gflow web` command can use the page. A read-only
+check waits up to 35 s for its turn. After that the command stops and asks you to
+rerun it, which resumes the shot without another click.
 Keep the project gallery in front until it finishes. Record credits spent by hand
 with `gflow web budget --add N`, otherwise the local count is too low.
 
