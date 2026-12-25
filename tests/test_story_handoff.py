@@ -370,3 +370,18 @@ def test_explicit_full_movie(plan, prepared, monkeypatch, failure):
     with pytest.raises(GFlowError):
         run()
     assert len(clicks)==6
+
+
+def test_a_card_id_is_checked_and_passed_to_the_page(monkeypatch, tmp_path):
+    from gflow._story_bridge import envelope
+
+    monkeypatch.setenv("GFLOW_HOME", str(tmp_path))
+    monkeypatch.setenv("GFLOW_EXTENSION_GENERATE", "1")
+    media, editor = str(UUID(int=41)), str(UUID(int=42))
+    find = dict(project=PROJECT, action="find", title="Clip", prompt="A puppy waits")
+    save = dict(project=PROJECT, action="editor-download", title="Clip", editor=editor)
+    for task in (find, save):
+        assert "card" not in envelope(task, "demo", PROJECT, "t")
+        assert envelope(dict(task, card=media), "demo", PROJECT, "t")["card"] == media
+        with pytest.raises(ValidationError, match="card ID"):
+            envelope(dict(task, card="x"), "demo", PROJECT, "t")

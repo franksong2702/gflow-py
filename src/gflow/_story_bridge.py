@@ -104,6 +104,15 @@ def _named_card(message: Row, title, prompt) -> Row:
     return dict(message, prompt=prompt, title=title)
 
 
+def _picked(task: Row, message: Row) -> Row:
+    """A media ID from the result list picks one of several cards with the same title."""
+    if "card" not in task:
+        return message
+    if not _valid_id(task["card"]):
+        raise ValidationError("Invalid card ID.")
+    return dict(message, card=task["card"])
+
+
 def _editor_message(task: Row, message: Row) -> Row:
     if message["action"] == "references":
         names = task.get("names")
@@ -112,7 +121,7 @@ def _editor_message(task: Row, message: Row) -> Row:
     if message["action"] == "find":
         prompt = task.get("prompt")
         if "title" in task:
-            return _named_card(message, task["title"], prompt)
+            return _named_card(_picked(task, message), task["title"], prompt)
         if isinstance(prompt, str) and re.search(r"\n\[Shot ID: [0-9a-f]{32}\]\Z", prompt):
             if "media" in task:
                 if not _valid_id(task["media"]):
@@ -122,7 +131,7 @@ def _editor_message(task: Row, message: Row) -> Row:
     if message["action"] == "editor-download":
         title = task.get("title")
         if isinstance(title, str) and title.strip() and _valid_id(task.get("editor", "")):
-            return dict(message, editor=task["editor"], title=title, download=True)
+            return dict(_picked(task, message), editor=task["editor"], title=title, download=True)
     raise ValidationError("Invalid editor request.")
 
 

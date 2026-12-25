@@ -5,11 +5,13 @@ clip is therefore a candidate. The project guard stays until its pictures are re
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 import json
 from pathlib import Path
 import re
 import time
+from typing import Any
 
 from . import _daily_budget, _pacing
 from . import _extension_host as bridge
@@ -30,6 +32,30 @@ BUSY_MESSAGE = "Another local gflow command is working on this shot. Wait for it
 
 def _cards(profile: str, project: str) -> list[Row]:
     return bridge.control(profile, project, "results")["results"]
+
+
+def _sort_cards(cards: list[Row], baseline: list[Any]) -> tuple[list[Row], bool]:
+    """Cards added since the baseline, and whether the newest one repeats a title without proof.
+
+    A repeated title counts as new only if the project gained a card of that title and
+    this one shows a media ID that no baseline card had. The ID can load late, so a
+    baseline card of that title without one leaves the question open.
+    """
+    # Shots saved by older versions list titles only.
+    known = [(b, None) if isinstance(b, str) else (b[0], b[1]) for b in baseline]
+    before = Counter(title for title, _ in known)
+    now = Counter(c["title"] for c in cards)
+    ids = {media for _, media in known}
+    unproven = {title for title, media in known if media is None}
+
+    def added(card: Row) -> bool:
+        title, media = card["title"], card["media"]
+        if title not in before:
+            return True
+        return now[title] > before[title] and title not in unproven and media is not None and media not in ids
+    new = [c for c in cards if added(c)]
+    top = cards[0]["title"] if cards else None
+    return new, not new and 0 < before[top] < now[top]
 
 
 def _candidates(title: str, media: str | None) -> list[tuple[Path, str]]:
@@ -58,16 +84,20 @@ def _downloaded(title: str, media: str | None, before: set[Path], dispatched: in
 
 
 def fetch(profile: str, project: str, title: str, prompt: str, duration: int, output: Path,
-          *, dispatched: int | None = None, checkpoint: Callable[[Row], None] = lambda result: None) -> Row:
-    """Open one titled card, require the exact prompt, then save its 720p original."""
+          *, card: str | None = None, dispatched: int | None = None, checkpoint: Callable[[Row], None] = lambda result: None) -> Row:
+    """Open one titled card, require the exact prompt, then save its 720p original.
+
+    ``card`` is its media ID in the result list, for titles that appear more than once.
+    """
     check_profile(profile)
     if output.suffix != ".mp4" or output.exists() or not output.parent.is_dir():
         raise ValidationError("Choose a new .mp4 path in an existing folder.")
-    found = bridge.control(profile, project, "find", title=title, prompt=prompt)
+    pick: Row = {"card": card} if card else {}
+    found = bridge.control(profile, project, "find", title=title, prompt=prompt, **pick)
     if found.get("state") != "found" or found["title"] != title:
         raise ValidationError("That card does not match the prompt.")
     before = {p for p, _ in _candidates(title, None)}
-    bridge.control(profile, project, "editor-download", title=title, editor=found["editor"])
+    bridge.control(profile, project, "editor-download", title=title, editor=found["editor"], **pick)
     source, prefix = _downloaded(title, found.get("media"), before, dispatched)
     checksum = file_hash(source)
     _verify(source, duration)
@@ -86,6 +116,7 @@ class Shoot:
         self.identity = digest(["shoot-v1", profile, project, key, task, str(output)])
         self.path = self.store.path.with_suffix(".shoot")
         self.data: Row = {}
+        self.unclear = False
 
     @classmethod
     def saved_as(cls, profile: str, project: str, key: str) -> Shoot:
@@ -115,7 +146,7 @@ class Shoot:
         if any(c["pending"] or not c["complete"] for c in cards):
             raise ValidationError("Another result is still pending in this project.")
         # No durable submission exists for this key, so the baseline can be renewed.
-        self.data = dict(baseline=[c["title"] for c in cards], dispatched=time.time_ns())
+        self.data = dict(baseline=[[c["title"], c["media"]] for c in cards], dispatched=time.time_ns())
         self.save()
         task = self.task
         quote = bridge.request(self.profile, self.project, task["assets"], task["duration"])
@@ -136,19 +167,26 @@ class Shoot:
     def fresh(self) -> Row | None:
         """Flow lists the newest card first. Anything else changing is ambiguous."""
         cards = _cards(self.profile, self.project)
-        new = [c for c in cards if c["title"] not in self.data["baseline"]]
+        new, self.unclear = _sort_cards(cards, self.data["baseline"])
         if len(new) > 1 or any(c["failed"] for c in new) or (new and cards[0] is not new[0]):
             raise uncertain()
         return new[0] if new and new[0]["complete"] and not any(c["pending"] for c in cards) else None
 
-    def wait(self) -> str:
-        last = None
+    def wait(self) -> Row:
+        last, unclear = None, 0
         for _ in range(POLL_LIMIT):
             time.sleep(POLL_SECONDS)
             card = self.fresh()
-            if card and card["title"] == last:
-                return card["title"]
-            last = card["title"] if card else None
+            if card and card == last:
+                return card
+            last = card
+            # One odd list can be a page still loading. Two in a row will not improve.
+            unclear = unclear + 1 if self.unclear else 0
+            if unclear > 1:
+                raise GFlowError(
+                    "The newest card has the title of an older one and nothing tells them apart. "
+                    "No clip was claimed. Save it by hand in Flow, then reconcile this key.",
+                    retriable=False, charged="maybe", next_action="reconcile", details={"resume": False})
         raise uncertain()
 
     def accept(self, sha256: str) -> Row:
@@ -201,10 +239,12 @@ class Shoot:
             self.submit()
             self.require_click()
             if not self.data.get("title"):
-                self.data["title"] = self.wait()
+                card = self.wait()
+                repeated = card["title"] in {b if isinstance(b, str) else b[0] for b in self.data["baseline"]}
+                self.data.update(title=card["title"], card=card["media"] if repeated else None)
                 self.save()
             fetch(self.profile, self.project, self.data["title"], self.task["prompt"], self.task["duration"],
-                  self.output, dispatched=self.data["dispatched"], checkpoint=self._checkpoint)
+                  self.output, card=self.data.get("card"), dispatched=self.data["dispatched"], checkpoint=self._checkpoint)
         self.data["done"] = True
         self.save()
         return dict(self.data["result"], status="review", next="Watch the clip, then run gflow web accept.", estimated_credits=self.task["credits"], **_daily_budget.status())

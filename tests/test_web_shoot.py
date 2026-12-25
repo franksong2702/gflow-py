@@ -187,6 +187,96 @@ def test_no_clip_is_claimed_without_a_reported_click(flow, tmp_path):
     assert flow.clicks == 1 and not list(tmp_path.glob("*.mp4"))
 
 
+OLD, RETAKE, THIRD = (f"{n}0000000-0000-4000-8000-000000000009" for n in (4, 5, 6))
+
+
+def pick(flow, monkeypatch):
+    """Record which card each editor action names."""
+    seen, real = [], flow.control
+
+    def control(profile, project, action, **kw):
+        if action != "results":
+            seen.append((action, kw.pop("card", None)))
+        return real(profile, project, action, **kw)
+    monkeypatch.setattr(flow, "control", control)
+    return seen
+
+
+def shown(flow, *lists):
+    """After the click the page shows these lists in turn, without adding older cards."""
+    real, lists = flow.control, list(lists)
+
+    def control(profile, project, action, **kw):
+        if action == "results" and flow.clicks:
+            return dict(results=lists.pop(0) if len(lists) > 1 else lists[0])
+        return real(profile, project, action, **kw)
+    flow.control = control
+
+
+def test_retake_with_an_existing_title_is_claimed_by_id(flow, tmp_path, monkeypatch):
+    flow.cards = [card("Old", media=OLD)]
+    shown(flow, [card("Old", media=OLD)],
+          [card("Old", media=RETAKE, pending=True), card("Old", media=OLD)],
+          [card("Old", media=RETAKE), card("Old", media=OLD)])
+    picked = pick(flow, monkeypatch)
+    assert shoot(tmp_path)["title"] == "Old" and flow.clicks == 1
+    assert picked == [("find", RETAKE), ("editor-download", RETAKE)]
+
+
+def test_a_new_title_needs_no_id(flow, tmp_path, monkeypatch):
+    picked = pick(flow, monkeypatch)
+    shoot(tmp_path)
+    assert picked == [("find", None), ("editor-download", None)]
+
+
+@pytest.mark.parametrize("before,after", [
+    ([None], [None, None]),  # the page shows no IDs at all
+    ([OLD], [None, OLD]),  # the new card shows none
+    ([None], [RETAKE, OLD]),  # the old card's ID loaded late, so either could be new
+    ([OLD], [OLD, OLD]),
+])
+def test_same_title_without_proof_stops_early(flow, tmp_path, monkeypatch, before, after):
+    flow.cards = [card("Old", media=m) for m in before]
+    shown(flow, [card("Old", media=m) for m in after])
+    naps = []
+    monkeypatch.setattr(_web_shoot.time, "sleep", naps.append)
+    with pytest.raises(GFlowError, match="nothing tells them apart") as err:
+        shoot(tmp_path)
+    assert flow.clicks == 1 and naps.count(_web_shoot.POLL_SECONDS) == 2
+    assert err.value.charged == "maybe" and "by hand" in _advice(err.value)
+    with pytest.raises(GFlowError, match="nothing tells them apart"):
+        shoot(tmp_path)
+    assert flow.clicks == 1 and not (tmp_path / "one.mp4").exists()
+
+
+def test_two_new_cards_with_an_existing_title_stop(flow, tmp_path):
+    flow.cards = [card("Old", media=OLD)]
+    shown(flow, [card("Old", media=m) for m in (RETAKE, THIRD, OLD)])
+    with pytest.raises(GFlowError, match="cannot be ruled out"):
+        shoot(tmp_path)
+    assert flow.clicks == 1
+
+
+@pytest.mark.parametrize("before,after", [
+    ([None], [OLD]),  # an ID that loads late
+    ([OLD], [None]),
+    ([OLD], [RETAKE]),  # an ID that changes while the count does not
+])
+def test_an_old_card_with_another_id_is_not_new(before, after):
+    cards = [card("Old", media=m) for m in after]
+    assert _web_shoot._sort_cards(cards, [["Old", m] for m in before]) == ([], False)
+
+
+def test_a_shot_saved_with_titles_only_still_resumes(flow, tmp_path):
+    flow.lost = True
+    with pytest.raises(GFlowError):
+        shoot(tmp_path)
+    path = _web_shoot.Shoot.saved_as("demo", PROJECT, "one").path
+    data = json.loads(path.read_text())
+    path.write_text(json.dumps(dict(data, baseline=["Old"])))
+    assert shoot(tmp_path)["title"] == "New" and flow.clicks == 1
+
+
 def test_old_card_scrolling_into_view_is_not_the_result(flow, tmp_path):
     flow.queue = [[card("Old"), card("Older")]]
     with pytest.raises(GFlowError, match="cannot be ruled out"):

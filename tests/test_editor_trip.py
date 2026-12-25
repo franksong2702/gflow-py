@@ -15,7 +15,8 @@ SOURCE = (Path(__file__).parents[1]/"extension/editor.js").read_text().replace("
 URL = "https://flow.google.com/u/1/project/" + str(UUID(int=11))
 
 
-@pytest.mark.parametrize("mode", ["six", "wrong-id", "duplicate", "changed", "risk", "only-upscale", "find", "find-two", "find-none"])
+@pytest.mark.parametrize("mode", ["six", "wrong-id", "duplicate", "changed", "risk", "only-upscale", "find", "find-two", "find-none",
+                                  "retake", "retake-unknown"])
 async def test_editor_trip(scene, mode):
     page, _ = scene
     result = await page.evaluate("""async ([expectedURL,mode,keys])=>{
@@ -35,6 +36,11 @@ async def test_editor_trip(scene, mode):
           card.onclick=()=>editor(name,key);
           document.body.append(card);
           if(mode==="duplicate")document.body.append(card.cloneNode(true));
+          if(mode.startsWith("retake")){
+            card.setAttribute("aria-label","Clip 0");
+            card.setAttribute("data-media-id","media-"+i);
+            card.onclick=()=>editor("Clip 0",key);
+          }
         }
       }
       function editor(name,key){
@@ -68,7 +74,7 @@ async def test_editor_trip(scene, mode):
     """ + SOURCE + """
       const results=[];
       for(const [i,editor] of keys.entries()){
-        const args=mode.startsWith("find")?{prompt}:{title:'Clip '+i,editor:mode==="wrong-id"?keys[1]:editor,download:true};
+        const args=mode.startsWith("retake")?{title:"Clip 0",editor:keys[2],download:true,card:mode==="retake"?"media-2":"media-9"}:mode.startsWith("find")?{prompt}:{title:'Clip '+i,editor:mode==="wrong-id"?keys[1]:editor,download:true};
         results.push(await editorTrip({...args,expectedURL,id:"test"}));
         if(mode!=="six")break;
       }
@@ -78,6 +84,9 @@ async def test_editor_trip(scene, mode):
         assert result["returned"]
         assert result["calls"] == [[str(UUID(int=i+1)), "720p 原始尺寸"] for i in range(6)]
         assert all(r["state"] == "requested" for r in result["results"])
+    elif mode == "retake":
+        assert result["returned"] and result["results"][0]["state"] == "requested"
+        assert result["calls"] == [[str(UUID(int=3)), "720p 原始尺寸"]]
     elif mode == "find-none":
         assert result["returned"] and result["results"][0]["state"] == "not-found" and not result["calls"]
     elif mode == "find":

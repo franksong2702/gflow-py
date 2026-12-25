@@ -317,17 +317,18 @@ def _prompt() -> str:
 
 @web.command("fetch")
 @click.option("--title", required=True, help="Exact card title from web results.")
+@click.option("--media", "card", help="Media ID from web results, when several cards share the title.")
 @click.option("--duration", type=click.IntRange(3, 15), required=True)
 @click.option("--output", type=click.Path(path_type=Path), required=True)
 @click.pass_obj
-def fetch(state: CliState, title: str, duration: int, output: Path) -> None:
+def fetch(state: CliState, title: str, card: str | None, duration: int, output: Path) -> None:
     """Save the 720p original of one finished card whose prompt matches stdin. No credits."""
     from .._web_shoot import fetch as run
 
     def work(profile: str, project: str) -> dict[str, Any]:
         prompt = _prompt()
         _guard(profile, project, render=True, resume=True)
-        return run(profile, project, title, prompt, duration, output.expanduser().absolute())
+        return run(profile, project, title, prompt, duration, output.expanduser().absolute(), card=card)
 
     _emitted(state, work)
 
