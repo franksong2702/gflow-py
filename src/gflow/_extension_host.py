@@ -548,3 +548,6 @@ if __name__ == "__main__":
         sys.exit(1)
     except (OSError, EOFError, ValueError, struct.error):
         sys.exit(1)
+    finally:
+        # Chrome ends the host when the page disconnects. Keep the last local events.
+        _stats.flush()
