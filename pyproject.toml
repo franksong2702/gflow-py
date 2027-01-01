@@ -37,10 +37,10 @@ dependencies = [
 
 [project.optional-dependencies]
 browser = [
-    "playwright>=1.48.0,<1.66",  # widen only after a live reCAPTCHA check on the new minor
+    "playwright>=1.48.0,<1.67",  # widen only after a live reCAPTCHA check on the new minor
 ]
 patchright = [
-    "patchright>=1.48.0,<1.66",  # patched Chromium that handles live Google cookies: bump deliberately
+    "patchright>=1.48.0,<1.67",  # patched Chromium that handles live Google cookies: bump deliberately
 ]
 mcp = [
     "fastmcp>=3.0.0,<5",  # we import fastmcp.server.auth / .http internals
